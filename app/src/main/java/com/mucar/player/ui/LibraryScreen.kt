@@ -1,0 +1,1025 @@
+package com.mucar.player.ui
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import com.mucar.player.ui.theme.hyperOsTopSafe
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.mucar.player.data.AlbumGroup
+import com.mucar.player.data.ArtistGroup
+import com.mucar.player.data.Playlist
+import com.mucar.player.data.Prefs
+import com.mucar.player.data.Song
+import com.mucar.player.data.online.OnlineSearch
+import com.mucar.player.data.online.OnlineSearch.Result
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import com.mucar.player.ui.theme.Dimens
+import java.io.File
+
+private const val PL_RECENT = "最近播放"
+private const val PL_TOP = "最常播放"
+
+@Composable
+fun LibraryScreen(
+    songs: List<Song>,
+    favorites: Set<Long>,
+    favOnly: Boolean,
+    sortMode: Int,
+    loading: Boolean,
+    hasPermission: Boolean,
+    query: String,
+    playlists: List<Playlist>,
+    playlistImportStatus: String?,
+    onImportPlaylist: () -> Unit,
+    playCounts: Map<Long, Int>,
+    recentIds: List<Long>,
+    isPlaying: Boolean,
+    onQueryChange: (String) -> Unit,
+    onRequestPermission: () -> Unit,
+    currentSongId: Long?,
+    onPlay: (List<Song>, Int) -> Unit,
+    onShuffleAll: () -> Unit,
+    onCreatePlaylist: (String) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
+    onSongDetail: (Song) -> Unit,
+    onOpenEffects: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onToggleFavOnly: () -> Unit,
+    onToggleFavorite: (Song) -> Unit,
+    onSortChange: (Int) -> Unit,
+    onPlayOnline: (String, String, String, String, String) -> Unit = { url, title, artist, album, platform -> },
+    modifier: Modifier = Modifier,
+) {
+    var tab by remember { mutableStateOf(0) }
+    var albumFilter by remember { mutableStateOf<Long?>(null) }
+    var artistFilter by remember { mutableStateOf<String?>(null) }
+    var folderFilter by remember { mutableStateOf<String?>(null) }
+    var openPlaylist by remember { mutableStateOf<String?>(null) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
+    var showNewPlaylistDialog by remember { mutableStateOf(false) }
+    var deleteCandidate by remember { mutableStateOf<String?>(null) }
+    // 3.4.19：网络搜索合并到曲库搜索
+    var netResults by remember { mutableStateOf<List<OnlineSearch.Result>>(emptyList()) }
+    var netLoading by remember { mutableStateOf(false) }
+    var netSearched by remember { mutableStateOf(false) }
+    var playingKey by remember { mutableStateOf<String?>(null) } // 正在解析播放的行
+    val scope = rememberCoroutineScope()
+    var netSearchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    val songsById = remember(songs) { songs.associateBy { it.id } }
+
+    val filtered = remember(songs, query, albumFilter, artistFilter, folderFilter, favOnly, favorites) {
+        songs.filter { song ->
+            (!favOnly || song.id in favorites) &&
+                (albumFilter == null || song.albumId == albumFilter) &&
+                (artistFilter == null || song.artist == artistFilter) &&
+                (folderFilter == null || File(song.path).parent == folderFilter) &&
+                (
+                    query.isBlank() ||
+                        song.title.contains(query, ignoreCase = true) ||
+                        song.artist.contains(query, ignoreCase = true) ||
+                        song.album.contains(query, ignoreCase = true)
+                    )
+        }
+    }
+
+    // 3.4.19：搜索框有内容时，并发搜索网络歌曲
+    LaunchedEffect(query) {
+        val keyword = query.trim()
+        netSearchJob?.cancel()
+        if (keyword.isBlank()) {
+            netResults = emptyList()
+            netSearched = false
+            return@LaunchedEffect
+        }
+        netSearchJob = scope.launch {
+            delay(400) // 防抖
+            netLoading = true
+            netSearched = true
+            netResults = OnlineSearch.search(keyword)
+            netLoading = false
+        }
+    }
+
+    val albums = remember(filtered) {
+        filtered.groupBy { it.albumId }
+            .map { (albumId, list) ->
+                AlbumGroup(albumId, list.first().album, list.first().artist, list)
+            }
+            .sortedBy { it.name }
+    }
+
+    val artists = remember(filtered) {
+        filtered.groupBy { it.artist }
+            .map { (name, list) -> ArtistGroup(name, list, list.map { it.albumId }.distinct().size) }
+            .sortedBy { it.name }
+    }
+
+    val folders = remember(filtered) {
+        filtered.groupBy { File(it.path).parent ?: "未知目录" }
+            .map { (dir, list) -> Triple(dir, list, dir.substringAfterLast('/')) }
+            .sortedBy { it.first }
+    }
+
+    val playlistSongs = remember(openPlaylist, songsById, recentIds, playCounts, playlists) {
+        when (openPlaylist) {
+            PL_RECENT -> recentIds.mapNotNull { songsById[it] }
+            PL_TOP -> songs
+                .filter { (playCounts[it.id] ?: 0) > 0 }
+                .sortedByDescending { playCounts[it.id] ?: 0 }
+            null -> null
+            else -> playlists.find { it.name == openPlaylist }
+                ?.let { p -> p.songIds.mapNotNull { songsById[it] } }
+        }
+    }
+
+    Column(modifier = modifier.fillMaxSize().hyperOsTopSafe()) {
+        // ---------- 顶栏 ----------
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 4.dp, top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (favOnly) "我喜欢的音乐" else "我的音乐",
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                Text(
+                    text = when {
+                        openPlaylist != null -> "$openPlaylist · ${playlistSongs?.size ?: 0} 首"
+                        else -> "${filtered.size} 首本地歌曲"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            IconButton(onClick = onShuffleAll) {
+                Icon(
+                    imageVector = Icons.Rounded.Shuffle,
+                    contentDescription = "随机播放全部",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            IconButton(onClick = onToggleFavOnly) {
+                Icon(
+                    imageVector = if (favOnly) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    contentDescription = "只看收藏",
+                    tint = if (favOnly) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Box {
+                IconButton(onClick = { sortMenuOpen = true }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Sort,
+                        contentDescription = "排序",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                    val options = listOf(
+                        "按标题" to Prefs.SORT_TITLE,
+                        "按艺术家" to Prefs.SORT_ARTIST,
+                        "按时长" to Prefs.SORT_DURATION,
+                        "最近添加" to Prefs.SORT_RECENT,
+                    )
+                    options.forEach { (label, mode) ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                        text = if (sortMode == mode) "· $label" else label,
+                                    color = if (sortMode == mode) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface,
+                                )
+                            },
+                            onClick = {
+                                onSortChange(mode)
+                                sortMenuOpen = false
+                            },
+                        )
+                    }
+                }
+            }
+
+            IconButton(onClick = onOpenEffects) {
+                Icon(
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = "音效",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            IconButton(onClick = onOpenSettings) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = "设置",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            placeholder = { Text("搜索歌曲、歌手、专辑") },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            singleLine = true,
+            shape = RoundedCornerShape(Dimens.RadiusPill),
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onImportPlaylist) { Text("导入 M3U/M3U8 歌单") }
+            Spacer(Modifier.weight(1f))
+            Text(
+                "本地 + 网络歌曲",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        playlistImportStatus?.let { status ->
+            Text(
+                text = status,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (playlists.isNotEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                itemsIndexed(playlists) { _, playlist ->
+                    PillChip(text = "${playlist.name} · ${playlist.songIds.size} 首", selected = openPlaylist == playlist.name) {
+                        openPlaylist = playlist.name
+                        albumFilter = null
+                        artistFilter = null
+                        folderFilter = null
+                    }
+                }
+            }
+        }
+
+        // ---------- 分页 ----------
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf("歌曲", "专辑", "歌手", "文件夹").forEachIndexed { i, label ->
+                PillChip(text = label, selected = tab == i) { tab = i }
+            }
+        }
+
+        // ---------- 筛选提示 ----------
+        if (albumFilter != null || artistFilter != null || folderFilter != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val label = when {
+                    folderFilter != null -> "文件夹：${folderFilter!!.substringAfterLast('/')}"
+                    artistFilter != null -> "歌手：$artistFilter"
+                    else -> "专辑筛选"
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                PillChip(text = "清除筛选", selected = false) {
+                    albumFilter = null
+                    artistFilter = null
+                    folderFilter = null
+                }
+            }
+        } else if (openPlaylist != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                    PillChip(text = "< $openPlaylist", selected = true) { openPlaylist = null }
+                TextButton(onClick = {
+                    playlistSongs?.let { if (it.isNotEmpty()) onPlay(it, 0) }
+                }) {
+                    Text("播放全部")
+                }
+            }
+        }
+
+        // ---------- 内容 ----------
+        Box(modifier = Modifier.fillMaxSize().padding(top = 4.dp)) {
+            when {
+                !hasPermission -> PermissionHint(onRequestPermission)
+                loading -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                songs.isEmpty() -> EmptyHint()
+                openPlaylist != null -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                ) {
+                    itemsIndexed(playlistSongs ?: emptyList(), key = { _, s -> s.id }, contentType = { _, _ -> "song" }) { index, song ->
+                        SongRow(
+                            song = song,
+                            isCurrent = song.id == currentSongId,
+                            isCurrentPlaying = song.id == currentSongId && isPlaying,
+                            isFavorite = song.id in favorites,
+                            onClick = { onPlay(playlistSongs ?: emptyList(), index) },
+                            onLongPress = { onSongDetail(song) },
+                            onToggleFavorite = { onToggleFavorite(song) },
+                        )
+                    }
+                }
+                tab == 0 -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                ) {
+                    itemsIndexed(filtered, key = { _, s -> "local-" + s.id }, contentType = { _, _ -> "song" }) { index, song ->
+                        SongRow(
+                            song = song,
+                            isCurrent = song.id == currentSongId,
+                            isCurrentPlaying = song.id == currentSongId && isPlaying,
+                            isFavorite = song.id in favorites,
+                            onClick = { onPlay(filtered, index) },
+                            onLongPress = { onSongDetail(song) },
+                            onToggleFavorite = { onToggleFavorite(song) },
+                        )
+                    }
+                    // 3.4.19：网络搜索结果合并到同一列表
+                    if (query.isNotBlank()) {
+                        if (netLoading) {
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "正在搜索网络歌曲...?",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        } else if (netSearched && netResults.isNotEmpty()) {
+                            item {
+                                Text(
+                                    "网络歌曲 (${netResults.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp),
+                                )
+                            }
+                            itemsIndexed(netResults, key = { _, it -> "net-" + it.source + it.songId }) { _, item ->
+                                NetSongRow(
+                                    item = item,
+                                    isPlaying = playingKey == "net-" + item.source + item.songId,
+                                    onClick = {
+                                        val key = "net-" + item.source + item.songId
+                                        playingKey = key
+                                        scope.launch {
+                                            val resolved = OnlineSearch.resolveUrl(item)
+                                            playingKey = null
+                                            if (resolved != null) {
+                                                onPlayOnline(resolved.first, item.title, item.artist, item.album, resolved.second)
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                tab == 1 -> LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(albums, key = { it.albumId }, contentType = { "album" }) { album ->
+                        AlbumCard(album) {
+                            albumFilter = album.albumId
+                            artistFilter = null
+                            folderFilter = null
+                            tab = 0
+                        }
+                    }
+                }
+                tab == 2 -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    itemsIndexed(artists, key = { _, a -> a.name }) { _, artist ->
+                        ArtistRow(artist) {
+                            artistFilter = artist.name
+                            albumFilter = null
+                            folderFilter = null
+                            tab = 0
+                        }
+                    }
+                }
+                else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    itemsIndexed(folders, key = { _, f -> f.first }) { _, folder ->
+                        FolderRow(folder.second.size, folder.third, folder.first) {
+                            folderFilter = folder.first
+                            albumFilter = null
+                            artistFilter = null
+                            tab = 0
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- 对话框 ----------
+    if (showNewPlaylistDialog) {
+        var name by remember { mutableStateOf(TextFieldValue("")) }
+        AlertDialog(
+            onDismissRequest = { showNewPlaylistDialog = false },
+            title = { Text("新建歌单") },
+            text = {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    placeholder = { Text("歌单名称") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onCreatePlaylist(name.text)
+                    showNewPlaylistDialog = false
+                }) { Text("创建") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewPlaylistDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
+    deleteCandidate?.let { name ->
+        AlertDialog(
+            onDismissRequest = { deleteCandidate = null },
+            title = { Text("删除歌单") },
+            text = { Text("确定删除歌单'$name'吗？歌单里的歌曲文件不受影响。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeletePlaylist(name)
+                    if (openPlaylist == name) openPlaylist = null
+                    deleteCandidate = null
+                }) { Text("删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteCandidate = null }) { Text("取消") }
+            },
+        )
+    }
+}
+
+// ---------- 歌单横条 ----------
+
+@Composable
+private fun PlaylistStrip(
+    playlists: List<Playlist>,
+    recentCount: Int,
+    topCount: Int,
+    onOpen: (String) -> Unit,
+    onCreate: () -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.padding(vertical = 4.dp),
+    ) {
+        item {
+            PlaylistCard(
+                icon = Icons.Rounded.History,
+                name = PL_RECENT,
+                count = recentCount,
+                tint = MaterialTheme.colorScheme.secondary,
+                onClick = { onOpen(PL_RECENT) },
+                onLongPress = null,
+            )
+        }
+        item {
+            PlaylistCard(
+                icon = Icons.Rounded.LocalFireDepartment,
+                name = PL_TOP,
+                count = topCount,
+                tint = Color(0xFFFF7043),
+                onClick = { onOpen(PL_TOP) },
+                onLongPress = null,
+            )
+        }
+        items(playlists.size, key = { playlists[it].name }) { i ->
+            val p = playlists[i]
+            PlaylistCard(
+                icon = Icons.Rounded.QueueMusic,
+                name = p.name,
+                count = p.songIds.size,
+                tint = MaterialTheme.colorScheme.primary,
+                onClick = { onOpen(p.name) },
+                onLongPress = { onDelete(p.name) },
+            )
+        }
+        item {
+            PlaylistCard(
+                icon = Icons.Rounded.Add,
+                name = "新建歌单",
+                count = -1,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                onClick = onCreate,
+                onLongPress = null,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PlaylistCard(
+    icon: ImageVector,
+    name: String,
+    count: Int,
+    tint: Color,
+    onClick: () -> Unit,
+    onLongPress: (() -> Unit)?,
+) {
+    Box(
+        modifier = Modifier
+            .width(104.dp)
+            .shadow(6.dp, RoundedCornerShape(Dimens.RadiusLarge))
+            .clip(RoundedCornerShape(Dimens.RadiusLarge))
+            .background(
+                Brush.verticalGradient(
+                    listOf(tint.copy(alpha = 0.30f), tint.copy(alpha = 0.10f)),
+                )
+            )
+            .border(0.8.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(Dimens.RadiusLarge))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongPress ?: {},
+            ),
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(vertical = 14.dp, horizontal = 8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(tint.copy(alpha = 0.28f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = name,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = if (count >= 0) "$count 首" else "",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SongRow(
+    song: Song,
+    isCurrent: Boolean,
+    isCurrentPlaying: Boolean,
+    isFavorite: Boolean,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit,
+    onToggleFavorite: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                else Color.Transparent
+            )
+            .combinedClickable(onClick = onClick, onLongClick = onLongPress)
+            .padding(start = 8.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AlbumArt(song = song, modifier = Modifier.size(50.dp), corner = 12.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = song.title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = "${song.artist} · ${song.album}",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (isCurrentPlaying) {
+            EqualizerBars(
+                color = MaterialTheme.colorScheme.primary,
+                playing = true,
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .size(width = 18.dp, height = 18.dp),
+            )
+        } else {
+            Text(
+                text = formatDuration(song.durationMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        IconButton(onClick = onToggleFavorite) {
+            Icon(
+                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = "收藏",
+                tint = if (isFavorite) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlbumCard(album: AlbumGroup, onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .shadow(10.dp, RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onClick),
+    ) {
+        AlbumArt(
+            song = album.coverSong,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f),
+            corner = 20.dp,
+        )
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(
+                text = album.name,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = "${album.songs.size} 首 · ${album.artist}",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArtistRow(artist: ArtistGroup, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = artist.name.take(1).ifBlank { "?" },
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = artist.name,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = "${artist.songs.size} 首 · ${artist.albumCount} 张专辑",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FolderRow(count: Int, name: String, path: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Folder,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = name,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = path,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Text(
+            text = "$count 首",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun PermissionHint(onRequestPermission: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = "需要读取本机音乐",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "只读取媒体库里的音乐文件，不联网、不上传。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(20.dp))
+        Button(onClick = onRequestPermission) {
+            Text("授权")
+        }
+    }
+}
+
+@Composable
+private fun EmptyHint() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = "没有找到音乐",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "把 mp3 / flac 放到手机 Music 目录，或到设置里重新扫描一下。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/**
+ * 3.4.19：网络搜索结果行。展示歌曲/歌手/专辑/来源/封面，点击解析播放直链。
+ * 用行内加载态显示解析进度，不覆盖列表。
+ */
+@Composable
+private fun NetSongRow(item: Result, isPlaying: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+            if (!item.coverUrl.isNullOrBlank()) {
+                AlbumArt(
+                    song = Song(
+                        id = 0,
+                        uri = item.coverUrl,
+                        title = item.title,
+                        artist = item.artist,
+                        album = item.album,
+                        albumId = 0,
+                        durationMs = item.durationMs,
+                    ),
+                    modifier = Modifier.size(44.dp),
+                    corner = 8.dp,
+                )
+            } else {
+                Icon(
+                    Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "${item.artist} · ${item.album.ifBlank { "未知专辑" }} · ${item.sourceLabel}" +
+                    if (item.alternates.isNotEmpty()) " (+${item.alternates.size}平台可试)" else "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (item.durationMs > 0) {
+            Text(
+                text = formatNetDuration(item.durationMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (isPlaying) {
+            Spacer(Modifier.width(8.dp))
+            CircularProgressIndicator(modifier = Modifier.size(20.dp))
+        } else {
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                Icons.Rounded.PlayCircle,
+                contentDescription = "播放",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+    }
+}
+
+private fun formatNetDuration(ms: Long): String {
+    val s = ms / 1000
+    return "%d:%02d".format(s / 60, s % 60)
+}

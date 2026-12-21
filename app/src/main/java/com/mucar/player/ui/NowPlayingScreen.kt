@@ -1,0 +1,1552 @@
+package com.mucar.player.ui
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import kotlinx.coroutines.launch
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.mucar.player.CommentsUi
+import com.mucar.player.data.Lyrics
+import com.mucar.player.data.Song
+import com.mucar.player.data.online.CommentStore
+import com.mucar.player.data.online.QqStore
+import com.mucar.player.ui.hig.GlassStyle.glassBar
+import com.mucar.player.ui.theme.LocalAccent
+import com.mucar.player.ui.theme.LocalDeviceProfile
+import com.mucar.player.ui.theme.TABULAR_NUM_FONT_FEATURE
+import com.mucar.player.ui.theme.formatDurationTabular
+import com.mucar.player.ui.theme.hyperOsTopSafe
+
+@Composable
+fun NowPlayingScreen(
+    song: Song?,
+    /** 在线补全查到的「年份 · 流派」，没有就不显示 */
+    detailLine: String? = null,
+    isPlaying: Boolean,
+    position: Long,
+    durationMs: Long,
+    shuffle: Boolean,
+    repeatMode: Int,
+    queue: List<Song> = emptyList(),
+    currentIndex: Int = -1,
+    onJumpQueue: (Int) -> Unit = {},
+    isFavorite: Boolean,
+    lyricsColor: Int,
+    lyrics: Lyrics?,
+    sleepRemainSec: Int?,
+    onBack: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onOpenEffects: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onShowDetail: () -> Unit = {},
+    onSleepStart: (Int) -> Unit,
+    onSleepCancel: () -> Unit,
+    lyricOffset: Long = 0L,
+    onNudgeOffset: (Long) -> Unit = {},
+    onResetOffset: () -> Unit = {},
+    onApplyOffsetToAll: () -> Unit = {},
+    /** 在线匹配面板：一次查歌词 + 封面 + 歌曲详情 */
+    matchUi: com.mucar.player.OnlineMatchUi = com.mucar.player.OnlineMatchUi(),
+    /** 发起匹配；两个参数是「本次用于检索的歌名 / 歌手」，可手改 */
+    onMatchOnline: (String, String) -> Unit = { _, _ -> },
+    onDismissMatch: () -> Unit = {},
+    onOpenOnlineSettings: () -> Unit = {},
+    /** 翻译歌词显示开关（歌词区右上角「译」胶囊） */
+    showTranslation: Boolean = true,
+    onToggleTranslation: () -> Unit = {},
+    translationStatus: String = "",
+    onConfirmModel: () -> Unit = {},
+    onDeclineModel: () -> Unit = {},
+    onRetryTranslation: () -> Unit = {},
+    /** 3.2.0：播放页第三页「评论」，QQ音乐单源、联网加载 */
+    commentsUi: CommentsUi = CommentsUi(),
+    onLoadComments: () -> Unit = {},
+    onRefreshComments: () -> Unit = {},
+    onLoadMoreComments: () -> Unit = {},
+    /** 3.2.1：改歌名/歌手重新解析曲目（两个参数是歌名、歌手） */
+    onRetryComments: (String, String) -> Unit = { _, _ -> },
+) {
+    var drag by remember { mutableStateOf<Float?>(null) }
+    var detail by remember(song?.id) { mutableStateOf<com.mucar.player.data.SongDetail?>(null) }
+    LaunchedEffect(song?.id) {
+        detail = song?.let { com.mucar.player.data.SongDetailStore.load(it) }
+    }
+    var showSleepDialog by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    // 3.4.10：封面页显示黑胶唱片（默认开），点「词/碟」按钮可在黑胶与歌词间一键切换。
+    var vinylMode by remember { mutableStateOf(true) }
+    val pagerState = rememberPagerState(initialPage = 1, pageCount = { 4 })
+    val showComments = pagerState.currentPage == 3
+    val scope = rememberCoroutineScope()
+
+    // 切歌时播放页可能先收到新 song、后收到 ViewModel 清理后的评论状态。
+    // 必须同时监听评论状态，并要求 songId 对齐；否则第一次看到旧歌 loaded=true 会跳过，
+    // 清理状态后 effect 不再执行，只有左右滑动/手动刷新才能加载。
+    // 失败后 note 非空，不自动反复重试；移动网络同样正常加载。
+    LaunchedEffect(song?.id, showComments, commentsUi.songId, commentsUi.loading, commentsUi.loaded, commentsUi.note) {
+        if (showComments && song != null && commentsUi.songId == song.id &&
+            !commentsUi.loaded && !commentsUi.loading && commentsUi.note.isBlank()
+        ) {
+            onLoadComments()
+        }
+    }
+    var showOffsetDialog by remember { mutableStateOf(false) }
+    var showMatch by remember { mutableStateOf(false) }
+    var editQuery by remember { mutableStateOf(false) }
+    var matchTitle by remember { mutableStateOf("") }
+    var matchArtist by remember { mutableStateOf("") }
+    // 面板打开时把输入框预填成当前歌曲；用户改过之后不再被覆盖
+    LaunchedEffect(showMatch, song?.id) {
+        if (showMatch) {
+            matchTitle = song?.title.orEmpty()
+            matchArtist = song?.artist.orEmpty()
+            editQuery = false
+        }
+    }
+
+    val total = if (durationMs > 0L) durationMs else (song?.durationMs ?: 0L)
+    val liveProgress = if (total > 0L) (position.toFloat() / total).coerceIn(0f, 1f) else 0f
+    val shown = drag ?: liveProgress
+
+    // 心形收藏弹跳
+    val heartScale = remember { Animatable(1f) }
+    LaunchedEffect(isFavorite) {
+        if (isFavorite) {
+            heartScale.snapTo(0.5f)
+            heartScale.animateTo(
+                1f,
+                spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+            )
+        }
+    }
+
+    // 播放/暂停按钮切换的弹跳
+    val playScale by animateFloatAsState(
+        targetValue = if (isPlaying) 1f else 0.92f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "playScale",
+    )
+
+    // 3.0 流光沉浸：前景用浅色，强调色跟随封面动态取色
+    val accentSwatch = LocalAccent.current
+    val npAccent = accentSwatch.accent
+    val npFg = Color(0xFFF5F5F7)
+    val npDim = Color(0xFFA8A8B0)
+    val profile = LocalDeviceProfile.current
+    Box(modifier = Modifier.fillMaxSize()) {
+        // 背景交给全局 AmbientBackdrop（封面流光），此处不再叠加私有模糊层
+
+        // ---- 可复用片段：顶栏 ----
+        @Composable
+        fun TopBar() {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "收起", tint = npFg)
+                }
+                Box(
+                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    PlayerPageTabs(
+                        selectedPage = pagerState.currentPage,
+                        onSelect = { page -> scope.launch { pagerState.animateScrollToPage(page) } },
+                    )
+                }
+                IconButton(onClick = onToggleFavorite) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = "收藏",
+                        tint = if (isFavorite) npAccent else npDim,
+                        modifier = Modifier.graphicsLayer {
+                            scaleX = heartScale.value
+                            scaleY = heartScale.value
+                        },
+                    )
+                }
+                // 视觉方案 v2：顶栏「···」更多菜单，聚合评论 / 翻译 / 真实音质 / 队列 / 音源切换 / 详情
+                Box {
+                    IconButton(onClick = { showMoreMenu = true }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "更多", tint = npFg)
+                    }
+                    DropdownMenu(
+                        expanded = showMoreMenu,
+                        onDismissRequest = { showMoreMenu = false },
+                    ) {
+                        @Composable fun item(label: String, onClick: () -> Unit) {
+                            DropdownMenuItem(
+                                text = { Text(label, style = MaterialTheme.typography.bodyMedium) },
+                                onClick = { showMoreMenu = false; onClick() },
+                            )
+                        }
+                        item("歌曲评论") {
+                            scope.launch { pagerState.animateScrollToPage(3) }
+                            onLoadComments()
+                        }
+                        item(if (vinylMode) "切换为方形封面" else "切换为黑胶封面") {
+                            vinylMode = !vinylMode
+                        }
+                        item(if (showTranslation) "关闭歌词翻译" else "开启歌词翻译 / 双语") { onToggleTranslation() }
+                        HorizontalDivider()
+                        item("队列") { onOpenQueue() }
+                        item("歌曲详情") { onShowDetail() }
+                        item("音效") { onOpenEffects() }
+                        HorizontalDivider()
+                        item("在线设置 / 音源") { onOpenOnlineSettings() }
+                    }
+                }
+            }
+        }
+
+        // ---- 可复用片段：封面（切歌过渡） ----
+        @Composable
+        fun CoverArt(modifier: Modifier = Modifier) {
+            // 3.4.10：黑胶模式 —— 唱片纹路 + 中心封面 + 播放旋转，借鉴 LMplayer 视觉自行实现。
+            // 关掉时退回原来的方形圆角封面。
+            if (vinylMode) {
+                AnimatedContent(
+                    targetState = song,
+                    transitionSpec = {
+                        fadeIn(animationSpec = tween(420)).togetherWith(fadeOut(animationSpec = tween(180)))
+                    },
+                    contentAlignment = Alignment.Center,
+                    label = "vinylSwap",
+                    modifier = modifier,
+                ) { target ->
+                    VinylArt(
+                        song = target,
+                        isPlaying = isPlaying,
+                        accent = npAccent,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            } else {
+                AnimatedContent(
+                    targetState = song,
+                    transitionSpec = {
+                        (
+                            fadeIn(animationSpec = tween(460, delayMillis = 60)) + scaleIn(
+                                initialScale = 1.06f,
+                                animationSpec = tween(560, easing = FastOutSlowInEasing),
+                            )
+                            ).togetherWith(
+                            fadeOut(animationSpec = tween(200)) +
+                                scaleOut(targetScale = 0.94f, animationSpec = tween(220))
+                        )
+                    },
+                    contentAlignment = Alignment.Center,
+                    label = "coverSwap",
+                    modifier = modifier,
+                ) { target ->
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize(0.9f)
+                                .shadow(
+                                    36.dp,
+                                    RoundedCornerShape(28.dp),
+                                    ambientColor = npAccent.copy(alpha = 0.28f),
+                                    spotColor = npAccent.copy(alpha = 0.2f),
+                                ),
+                        ) {
+                            AlbumArt(
+                                song = target,
+                                modifier = Modifier.fillMaxSize(),
+                                corner = 28.dp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- 可复用片段：歌词面板（含右上角译文/对轴胶囊） ----
+        @Composable
+        fun LyricsPanel(modifier: Modifier = Modifier) {
+            Box(modifier = modifier, contentAlignment = Alignment.Center) {
+                LyricsView(
+                    lyrics = lyrics,
+                    positionMs = position,
+                    isPlaying = isPlaying,
+                    colorIndex = lyricsColor,
+                    offsetMs = lyricOffset,
+                    showTranslation = showTranslation,
+                    onSeek = onSeek,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                if (lyrics != null && (translationStatus.startsWith("等待确认") || translationStatus.contains("失败"))) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
+                            .padding(12.dp),
+                    ) {
+                        Text(translationStatus, style = MaterialTheme.typography.bodySmall)
+                        if (translationStatus.startsWith("等待确认")) {
+                            Text("首次约 30MB/语言；确认后允许移动网络下载。", style = MaterialTheme.typography.labelSmall)
+                            Row {
+                                TextButton(onClick = onConfirmModel) { Text("同意下载") }
+                                TextButton(onClick = onDeclineModel) { Text("取消") }
+                            }
+                        } else {
+                            TextButton(onClick = onRetryTranslation) { Text("重试翻译") }
+                        }
+                    }
+                }
+                if (lyrics != null) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 2.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        TranslationBadge(enabled = showTranslation, onClick = onToggleTranslation)
+                        OffsetBadge(
+                            offsetMs = lyricOffset,
+                            onClick = { showOffsetDialog = true },
+                        )
+                    }
+                }
+            }
+        }
+
+        // ---- 可复用片段：歌曲评论（播放页第三页，联网加载） ----
+        @Composable
+        fun CommentsPanel(modifier: Modifier = Modifier) {
+            // 3.2.1：「改歌名·歌手」折叠编辑区。切歌时收起；展开时回填本次实际检索词
+            var editOpen by remember(commentsUi.songId) { mutableStateOf(false) }
+            var editTitle by remember(commentsUi.songId) { mutableStateOf(commentsUi.queryTitle) }
+            var editArtist by remember(commentsUi.songId) { mutableStateOf(commentsUi.queryArtist) }
+            LaunchedEffect(commentsUi.queryTitle, commentsUi.queryArtist) {
+                if (!editOpen) {
+                    editTitle = commentsUi.queryTitle
+                    editArtist = commentsUi.queryArtist
+                }
+            }
+
+            Column(
+                modifier = modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(npFg.copy(alpha = 0.06f))
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "歌曲评论",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = npFg,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = when {
+                                commentsUi.hitTitle.isNotBlank() ->
+                                    "已匹配：${commentsUi.hitTitle}" +
+                                        (if (commentsUi.hitArtist.isNotBlank()) " · ${commentsUi.hitArtist}" else "")
+                                commentsUi.total > 0 ->
+                                    "共 ${commentsUi.total} 条 · 来自 " +
+                                        commentsUi.sources.ifBlank { "QQ音乐 + 网易云 + 酷狗音乐" }
+                                else -> "来自 QQ音乐 + 网易云 + 酷狗音乐 · 联网加载，不缓存"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (commentsUi.hitTitle.isNotBlank()) npAccent else npDim,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = onRefreshComments) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = "刷新评论",
+                            tint = npAccent,
+                        )
+                    }
+                }
+                // 匹配不到 / 想换一版时，给用户手动改检索词的入口（拾音 / XM Music 的做法）
+                TextButton(
+                    onClick = {
+                        if (editOpen) {
+                            onRetryComments(editTitle, editArtist)
+                            editOpen = false
+                        } else {
+                            editTitle = commentsUi.queryTitle
+                            editArtist = commentsUi.queryArtist
+                            editOpen = true
+                        }
+                    },
+                    enabled = !commentsUi.loading,
+                ) {
+                    Text(if (editOpen) "用这两个词重新匹配" else "改歌名 · 歌手")
+                }
+                if (editOpen) {
+                    OutlinedTextField(
+                        value = editTitle,
+                        onValueChange = { editTitle = it },
+                        label = { Text("歌名") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = editArtist,
+                        onValueChange = { editArtist = it },
+                        label = { Text("歌手(可留空)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "本地文件名常带序号、音质标记或未知歌手，改成正确的歌名/歌手能大幅提高命中率。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = npDim,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+
+                val empty = commentsUi.hot.isEmpty() && commentsUi.latest.isEmpty()
+                when {
+                    commentsUi.loading && empty -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = npAccent,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "正在匹配曲目并加载评论...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = npDim,
+                        )
+                    }
+                    commentsUi.note.isNotBlank() && empty -> {
+                        Text(
+                            text = commentsUi.note,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = npDim,
+                        )
+                        if (commentsUi.resolveNote.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "原因：${commentsUi.resolveNote}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = npDim.copy(alpha = 0.8f),
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Row {
+                            TextButton(onClick = onRefreshComments) { Text("重新加载") }
+                            TextButton(onClick = { editOpen = true }) { Text("改词重试") }
+                        }
+                    }
+                    else -> {
+                        if (commentsUi.hot.isNotEmpty()) {
+                            CommentSectionLabel("精彩评论", npAccent)
+                            commentsUi.hot.forEach { item ->
+                                CommentCard(item, true, npFg, npDim, npAccent)
+                            }
+                            Spacer(Modifier.height(14.dp))
+                        }
+                        if (commentsUi.latest.isNotEmpty()) {
+                            CommentSectionLabel(
+                                if (commentsUi.hot.isEmpty()) "全部评论" else "最新评论",
+                                npAccent,
+                            )
+                            commentsUi.latest.forEach { item ->
+                                CommentCard(item, false, npFg, npDim, npAccent)
+                            }
+                        }
+                        if (commentsUi.note.isNotBlank()) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = commentsUi.note,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = npDim,
+                            )
+                        }
+                        if (commentsUi.hasMore) {
+                            Spacer(Modifier.height(6.dp))
+                            TextButton(
+                                onClick = onLoadMoreComments,
+                                enabled = !commentsUi.loading,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(if (commentsUi.loading) "加载中..." else "加载更多评论")
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "评论内容来自 QQ音乐 / 网易云，仅在线展示；不落盘、不上传本机文件。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = npDim.copy(alpha = 0.75f),
+                        )
+                    }
+                }
+            }
+        }
+
+        // ---- 可复用片段：曲目信息 ----
+        @Composable
+        fun TrackInfo() {
+            AnimatedContent(
+                targetState = song,
+                transitionSpec = {
+                    (
+                        fadeIn(animationSpec = tween(320, delayMillis = 70)) +
+                            slideInVertically(animationSpec = tween(360, delayMillis = 70)) { it / 5 }
+                        ).togetherWith(
+                        fadeOut(animationSpec = tween(130)) +
+                            slideOutVertically(animationSpec = tween(160)) { -it / 6 }
+                    )
+                },
+                contentAlignment = Alignment.CenterStart,
+                label = "trackInfo",
+                modifier = Modifier.fillMaxWidth(),
+            ) { target ->
+                Column(horizontalAlignment = Alignment.Start) {
+                    Text(
+                        text = target?.title ?: "还没有播放",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Start,
+                        color = npFg,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        text = target?.let { "${it.artist} · ${it.album}" } ?: "从音乐库里挑一首",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = npDim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Start,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (detail?.isHiRes == true || detail?.isLossless == true || detailLine != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // 3.4.10：无损格式显示「FLAC 无损」类胶囊，借鉴 LMplayer 的音质标签
+                            if (detail?.isLossless == true) {
+                                QualityBadge(format = detail?.format.orEmpty())
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            if (detail?.isHiRes == true) HiResBadge()
+                            if (detail?.isHiRes == true && detailLine != null) Spacer(Modifier.width(8.dp))
+                            if (detailLine != null && target != null) {
+                                Text(
+                                    text = detailLine,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = npAccent.copy(alpha = 0.9f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- 可复用片段：进度条 + 等宽时间 ----
+        @Composable
+        fun ProgressSection() {
+            Slider(
+                value = shown,
+                onValueChange = { drag = it },
+                onValueChangeFinished = {
+                    val target = drag
+                    drag = null
+                    if (target != null && total > 0L) onSeek((target * total).toLong())
+                },
+                enabled = total > 0L,
+                colors = SliderDefaults.colors(
+                    thumbColor = npAccent,
+                    activeTrackColor = npAccent,
+                    inactiveTrackColor = npFg.copy(alpha = 0.12f),
+                ),
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    text = formatDurationTabular(drag?.let { (it * total).toLong() } ?: position),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = TABULAR_NUM_FONT_FEATURE,
+                    ),
+                    color = npDim,
+                )
+                Text(
+                    text = formatDurationTabular(total),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = TABULAR_NUM_FONT_FEATURE,
+                    ),
+                    color = npDim,
+                )
+            }
+        }
+
+        // ---- 可复用片段：播放控制 ----
+        @Composable
+        fun Controls() {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onToggleShuffle) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shuffle,
+                        contentDescription = "随机播放",
+                        tint = if (shuffle) npAccent else npDim,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+                IconButton(onClick = onPrevious) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipPrevious,
+                        contentDescription = "上一首",
+                        tint = npFg,
+                        modifier = Modifier.size(46.dp),
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(76.dp)
+                        .shadow(24.dp, CircleShape, ambientColor = npAccent.copy(alpha = 0.5f))
+                        .graphicsLayer {
+                            scaleX = playScale
+                            scaleY = playScale
+                        }
+                        .background(npAccent, CircleShape)
+                        .clickable(onClick = onTogglePlay),
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "暂停" else "播放",
+                        tint = Color.White,
+                        modifier = Modifier.size(38.dp),
+                    )
+                }
+                IconButton(onClick = onNext) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = "下一首",
+                        tint = npFg,
+                        modifier = Modifier.size(46.dp),
+                    )
+                }
+                IconButton(onClick = onCycleRepeat) {
+                    Icon(
+                        imageVector = if (repeatMode == 1) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        contentDescription = "循环模式",
+                        tint = if (repeatMode == 0) npDim else npAccent,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            }
+        }
+
+        // ---- 可复用片段：底部液态玻璃动作条（列表/页签/在线已移到顶部或更多菜单） ----
+        @Composable
+        fun ActionBar() {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glassBar(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    NpAction(
+                        icon = Icons.Rounded.GraphicEq,
+                        label = "音效",
+                        active = true,
+                        onClick = onOpenEffects,
+                        modifier = Modifier.weight(1f),
+                    )
+                    NpAction(
+                        icon = Icons.Rounded.CloudDownload,
+                        label = if (matchUi.running) "匹配中" else "匹配",
+                        active = matchUi.running || matchUi.hasAny,
+                        onClick = {
+                            showMatch = true
+                            matchTitle = song?.title.orEmpty()
+                            matchArtist = song?.artist.orEmpty()
+                            editQuery = false
+                            onMatchOnline(matchTitle, matchArtist)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    NpAction(
+                        icon = Icons.Rounded.Info,
+                        label = "详情",
+                        active = false,
+                        onClick = onShowDetail,
+                        modifier = Modifier.weight(1f),
+                    )
+                    NpAction(
+                        icon = Icons.Rounded.Timer,
+                        label = if (sleepRemainSec != null) formatDuration(sleepRemainSec * 1000L) else "定时",
+                        active = sleepRemainSec != null,
+                        onClick = { showSleepDialog = true },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        if (profile.isLandscape) {
+            // ===== 横屏「专辑流」：左封面+信息，右歌词+进度+控制+动作条 =====
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .hyperOsTopSafe()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp),
+            ) {
+                TopBar()
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    // 左：封面（专辑流主体）+ 曲目信息
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        CoverArt(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false),
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        TrackInfo()
+                    }
+                    // 右：歌词 / 进度 / 控制 / 动作条
+                    Column(
+                        modifier = Modifier
+                            .weight(1.15f)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        when (pagerState.currentPage) {
+                            0 -> QueueList(
+                                queue = queue,
+                                currentIndex = currentIndex,
+                                onJump = onJumpQueue,
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                showCount = true,
+                            )
+                            2 -> LyricsPanel(modifier = Modifier.fillMaxWidth().weight(1f))
+                            3 -> CommentsPanel(modifier = Modifier.fillMaxWidth().weight(1f))
+                            else -> Spacer(Modifier.weight(1f))
+                        }
+                        ProgressSection()
+                        Controls()
+                        ActionBar()
+                    }
+                }
+            }
+        } else {
+            // ===== 竖屏：封面与歌词左右滑动，进度/控制/动作条固定底部 =====
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .hyperOsTopSafe()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp),
+            ) {
+                TopBar()
+                Spacer(Modifier.height(8.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize(),
+                    ) { page ->
+                        when (page) {
+                            0 -> QueueList(
+                                queue = queue,
+                                currentIndex = currentIndex,
+                                onJump = onJumpQueue,
+                                modifier = Modifier.fillMaxSize(),
+                                showCount = true,
+                            )
+                            1 -> CoverArt(Modifier.fillMaxSize())
+                            2 -> LyricsPanel(Modifier.fillMaxSize())
+                            3 -> CommentsPanel(Modifier.fillMaxSize())
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                TrackInfo()
+                Spacer(Modifier.height(20.dp))
+                ProgressSection()
+                Spacer(Modifier.height(8.dp))
+                Controls()
+                Spacer(Modifier.height(10.dp))
+                ActionBar()
+            }
+        }
+    }
+
+    if (showSleepDialog) {
+        AlertDialog(
+            onDismissRequest = { showSleepDialog = false },
+            title = { Text("睡眠定时") },
+            text = {
+                Column {
+                    if (sleepRemainSec != null) {
+                        Text(
+                            text = "剩余 ${formatDuration(sleepRemainSec * 1000L)}，到点自动暂停播放。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        TextButton(onClick = {
+                            onSleepCancel()
+                            showSleepDialog = false
+                        }) {
+                            Text("取消定时")
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(15, 30, 45, 60, 90).forEach { min ->
+                            TextButton(onClick = {
+                                onSleepStart(min)
+                                showSleepDialog = false
+                            }) {
+                                Text("$min")
+                            }
+                        }
+                    }
+                    Text(
+                        text = "选择分钟后，到点自动暂停播放",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSleepDialog = false }) { Text("关闭") }
+            },
+        )
+    }
+
+    if (showOffsetDialog) {
+        LyricOffsetDialog(
+            offsetMs = lyricOffset,
+            onNudge = onNudgeOffset,
+            onReset = onResetOffset,
+            onApplyAll = onApplyOffsetToAll,
+            onDismiss = { showOffsetDialog = false },
+        )
+    }
+
+    if (showMatch) {
+        OnlineMatchDialog(
+            ui = matchUi,
+            song = song,
+            queryTitle = matchTitle,
+            queryArtist = matchArtist,
+            editQuery = editQuery,
+            onQueryTitle = { matchTitle = it },
+            onQueryArtist = { matchArtist = it },
+            onToggleEdit = { editQuery = !editQuery },
+            onRetry = { onMatchOnline(matchTitle, matchArtist) },
+            onOpenSettings = {
+                showMatch = false
+                onDismissMatch()
+                onOpenOnlineSettings()
+            },
+            onDismiss = {
+                showMatch = false
+                onDismissMatch()
+            },
+        )
+    }
+}
+
+/**
+ * 3.4.10：无损音质胶囊（借鉴 LMplayer 的「FLAC 无损」标签，MuCar 自有实现）。
+ * 只在SongDetail 判定为无损（FLAC/WAV/ALAC/APE）时显示，格式名取文件扩展名。
+ */
+@Composable
+private fun QualityBadge(format: String) {
+    val accent = LocalAccent.current.accent
+    val label = if (format.isBlank() || format == "?") "无损" else "${format.uppercase()} 无损"
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(accent.copy(alpha = 0.16f))
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = accent,
+        )
+    }
+}
+
+/** 译文显示开关：歌词区右上角，和「对轴」并排，不进底部动作栏（那里已经七个入口） */
+@Composable
+private fun TranslationBadge(enabled: Boolean, onClick: () -> Unit) {
+    val accent = LocalAccent.current.accent
+    val fg = Color(0xFFF5F5F7)
+    val dim = Color(0xFFA8A8B0)
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(
+                if (enabled) accent.copy(alpha = 0.16f)
+                else fg.copy(alpha = 0.09f)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = if (enabled) "译 开" else "译 关",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = if (enabled) accent else dim,
+        )
+    }
+}
+
+/**
+ * 歌词对轴入口：右上角小胶囊，只显示当前偏移，点开才出现调整面板。
+ * 原来的整条按钮栏太占地方，把歌词挤掉一行。
+ */
+@Composable
+private fun OffsetBadge(
+    offsetMs: Long,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val accent = LocalAccent.current.accent
+    val fg = Color(0xFFF5F5F7)
+    val dim = Color(0xFFA8A8B0)
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(fg.copy(alpha = 0.09f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = if (offsetMs == 0L) "对轴" else "%+.1fs".format(offsetMs / 1000f),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = if (offsetMs == 0L) dim else accent,
+        )
+    }
+}
+
+/**
+ * 歌词时间轴微调。
+ * 「＋」把歌词整体提前（歌还没唱到、词先到），「−」延后；按歌曲单独记住。
+ */
+@Composable
+private fun LyricOffsetDialog(
+    offsetMs: Long,
+    onNudge: (Long) -> Unit,
+    onReset: () -> Unit,
+    onApplyAll: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("歌词对轴") },
+        text = {
+            Column {
+                Text(
+                    text = "当前偏移 %+.1fs".format(offsetMs / 1000f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (offsetMs == 0L) MaterialTheme.colorScheme.onSurfaceVariant else LocalAccent.current.accent,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "歌词比歌声早 -> 点'−'；歌词比歌声晚 -> 点'＋'。按歌曲单独记住。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DialogOffsetChip("−0.5") { onNudge(-500L) }
+                    DialogOffsetChip("−0.1") { onNudge(-100L) }
+                    DialogOffsetChip("+0.1") { onNudge(100L) }
+                    DialogOffsetChip("+0.5") { onNudge(500L) }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DialogOffsetChip("归零") { onReset() }
+                    DialogOffsetChip("应用到全部") { onApplyAll() }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        },
+    )
+}
+
+@Composable
+private fun DialogOffsetChip(text: String, onClick: () -> Unit) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.clickable(onClick = onClick),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun PlayerPageTabs(
+    selectedPage: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val labels = listOf("列表", "封面", "歌词", "评论")
+    val current = selectedPage.coerceIn(0, labels.lastIndex)
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .height(36.dp)
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .glassBar(shape = CircleShape),
+    ) {
+        val tabWidth = (maxWidth / labels.size).coerceIn(44.dp, 80.dp)
+        val indicatorX by animateDpAsState(
+            targetValue = tabWidth * current,
+            animationSpec = tween(220, easing = FastOutSlowInEasing),
+            label = "playerPageTabIndicator",
+        )
+
+        Box(
+            modifier = Modifier
+                .offset(x = indicatorX)
+                .padding(3.dp)
+                .width(tabWidth)
+                .fillMaxHeight()
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.16f)),
+        )
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            labels.forEachIndexed { i, label ->
+                Box(
+                    modifier = Modifier
+                        .width(tabWidth)
+                        .fillMaxHeight()
+                        .clickable { onSelect(i) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (i == current) FontWeight.Bold else FontWeight.Medium,
+                        color = if (i == current) Color.White else Color(0xFFB8B8C0),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+
+
+@Composable
+private fun NpAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = LocalAccent.current.accent
+    val dim = Color(0xFFA8A8B0)
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (active) accent else dim,
+            modifier = Modifier.size(23.dp),
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) accent else dim,
+            maxLines = 1,
+            overflow = TextOverflow.Clip,
+            modifier = Modifier.alpha(1f),
+        )
+    }
+}
+
+/**
+ * 播放页「在线匹配」结果面板。
+ * 借鉴 SongSync / Halcyon 的单曲手动搜索：三项结果分开显示 + 允许改检索词重查，
+ * 而不是只给一句「完成/失败」。
+ */
+@Composable
+private fun OnlineMatchDialog(
+    ui: com.mucar.player.OnlineMatchUi,
+    song: Song?,
+    queryTitle: String,
+    queryArtist: String,
+    editQuery: Boolean,
+    onQueryTitle: (String) -> Unit,
+    onQueryArtist: (String) -> Unit,
+    onToggleEdit: () -> Unit,
+    onRetry: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("在线匹配") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = song?.title ?: "当前没有播放的歌曲",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "一次补齐：同步歌词 · 翻译 · 封面 · 年份与流派",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+
+                when {
+                    ui.running -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "正在查 QQ音乐 与网易云...",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    ui.disabled -> {
+                        Text(text = ui.note, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = onOpenSettings) { Text("去设置开启") }
+                    }
+                    ui.aborted -> Text(text = ui.note, style = MaterialTheme.typography.bodySmall)
+                    ui.finished -> {
+                        MatchResultRow("歌词", ui.lyricLine, ui.lyricLine != "未找到")
+                        MatchResultRow(
+                            label = "封面",
+                            value = ui.coverLine +
+                                if (ui.storefront != null) "(" + (when (ui.storefront) {
+                                    "163" -> "网易云"
+                                    "QQ" -> "QQ音乐"
+                                    else -> ui.storefront
+                                }) + ")" else "",
+                            ok = ui.coverLine == "已找到",
+                        )
+                        MatchResultRow("详情", ui.detailLine, ui.detailLine != "未找到")
+                        MatchResultRow(
+                            label = "译文",
+                            value = ui.translationLine,
+                            ok = ui.translationLine.startsWith("已找到"),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = ui.note,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                if (ui.finished && !ui.disabled && !ui.aborted) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "检索词：$queryTitle / $queryArtist",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    TextButton(onClick = onToggleEdit) {
+                        Text(if (editQuery) "收起关键词" else "换个关键词")
+                    }
+                    if (editQuery) {
+                        OutlinedTextField(
+                            value = queryTitle,
+                            onValueChange = onQueryTitle,
+                            label = { Text("歌名") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = queryArtist,
+                            onValueChange = onQueryArtist,
+                            label = { Text("歌手") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "文件名带括号、译名或'- 歌手'时手填更准；只影响这次检索，不改曲库里的标签。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(onClick = onRetry) { Text("按这个重查") }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "来源 QQ音乐 / 网易云(歌词、译文、封面、详情)，免费无账号。结果缓存在手机里，断网仍可用；本地 .lrc 与内嵌封面始终优先。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onRetry,
+                enabled = !ui.running && !ui.disabled,
+            ) { Text("重新匹配") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
+}
+
+@Composable
+private fun MatchResultRow(label: String, value: String, ok: Boolean) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = if (ok) "·" else "—",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            color = if (ok) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(22.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.width(40.dp),
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (ok) MaterialTheme.colorScheme.onSurface
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+// ---------- 播放页评论组件（3.2.0） ----------
+
+@Composable
+private fun CommentSectionLabel(text: String, accent: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(width = 3.dp, height = 14.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(accent),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFFF5F5F7),
+        )
+    }
+    Spacer(Modifier.height(4.dp))
+}
+
+@Composable
+private fun CommentCard(
+    item: QqStore.CommentItem,
+    isHot: Boolean,
+    fg: Color,
+    dim: Color,
+    accent: Color,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 9.dp),
+    ) {
+        CommentAvatar(url = item.avatarUrl, nick = item.nick, accent = accent)
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = item.nick,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = fg.copy(alpha = 0.92f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (isHot) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "热评",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                    )
+                }
+            }
+            if (item.timeSec > 0L || item.platform.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = if (item.timeSec > 0L) {
+                        "${formatCommentTime(item.timeSec)} · ${item.platform}"
+                    } else {
+                        item.platform
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = dim,
+                )
+            }
+            if (item.replyTo != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "回复 @${item.replyTo}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent.copy(alpha = 0.85f),
+                )
+            }
+            Spacer(Modifier.height(5.dp))
+            Text(
+                text = item.content,
+                style = MaterialTheme.typography.bodySmall,
+                color = fg.copy(alpha = 0.88f),
+            )
+            if (item.likeCount > 0) {
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Rounded.Favorite,
+                        contentDescription = null,
+                        tint = accent.copy(alpha = 0.85f),
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = item.likeCount.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = dim,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 头像走短时内存缓存；下载失败时退回昵称首字，不留空白 */
+@Composable
+private fun CommentAvatar(url: String?, nick: String, accent: Color) {
+    var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(url) {
+        bitmap = null
+        val bytes = CommentStore.avatarBytes(url)
+        bitmap = bytes?.let {
+            runCatching {
+                android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)
+            }.getOrNull()?.asImageBitmap()
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(accent.copy(alpha = 0.18f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                text = nick.trim().take(1).ifBlank { "匿" },
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+            )
+        }
+    }
+}
+
+private fun formatCommentTime(sec: Long): String {
+    if (sec <= 0L) return ""
+    val ms = sec * 1000L
+    val now = System.currentTimeMillis()
+    val dayFmt = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.CHINA)
+    val d = java.util.Date(ms)
+    val hm = java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINA).format(d)
+    return when (dayFmt.format(d)) {
+        dayFmt.format(java.util.Date(now)) -> "今天 $hm"
+        dayFmt.format(java.util.Date(now - 86_400_000L)) -> "昨天 $hm"
+        else -> java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.CHINA).format(d)
+    }
+}

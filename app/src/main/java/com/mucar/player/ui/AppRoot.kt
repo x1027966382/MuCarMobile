@@ -1,0 +1,889 @@
+package com.mucar.player.ui
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateIntOffsetAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.mucar.player.MainViewModel
+import com.mucar.player.data.Song
+import com.mucar.player.ui.glass.AmbientBackdrop
+import com.mucar.player.ui.glass.ProgressiveBottomScrim
+import com.mucar.player.ui.glass.ProvideLiquidGlass
+import com.mucar.player.ui.hig.GlassStyle.glassBar
+import com.mucar.player.ui.theme.Dimens
+import com.mucar.player.ui.theme.LocalAccent
+import com.mucar.player.ui.theme.LocalIsDarkTheme
+import com.mucar.player.ui.theme.LocalDeviceProfile
+import com.mucar.player.ui.theme.rememberDeviceProfile
+
+private enum class Route { Home, Search, Library, Player, Effects, Settings, SubsonicBrowse }
+
+private fun audioPermission(): String =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+
+private fun hasAudioPermission(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, audioPermission()) == PackageManager.PERMISSION_GRANTED
+
+@Composable
+fun AppRoot(vm: MainViewModel = viewModel()) {
+    val context = LocalContext.current
+    val dlScope = rememberCoroutineScope()
+
+    var hasPermission by remember { mutableStateOf(hasAudioPermission(context)) }
+    var query by remember { mutableStateOf("") }
+    var route by remember { mutableStateOf(Route.Home) }
+    /** 从播放页/覆盖页返回时应回到的主 tab（首页或曲库） */
+    var mainTab by remember { mutableStateOf(Route.Home) }
+    var overlayReturn by remember { mutableStateOf(Route.Home) }
+    var showQueue by remember { mutableStateOf(false) }
+    var detailSong by remember { mutableStateOf<com.mucar.player.data.Song?>(null) }
+    // Navidrome 浏览器：服务器 id + 层级 path + 当前条目 + 加载态
+    var sbBrowseServerId by remember { mutableStateOf(0L) }
+    var sbBrowsePath by remember { mutableStateOf("") }
+    var sbBrowseEntries by remember { mutableStateOf<List<com.mucar.player.data.subsonic.SubsonicEntry>>(emptyList()) }
+    var sbBrowseLoading by remember { mutableStateOf(false) }
+    var sbBrowseError by remember { mutableStateOf("") }
+    var sbBrowseOffset by remember { mutableStateOf(0) }
+    var sbBrowsePageSize by remember { mutableStateOf(100) }
+    var sbBrowseHasMore by remember { mutableStateOf(false) }
+    var sbBrowseReqId by remember { mutableIntStateOf(0) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasPermission = granted
+        if (granted) vm.loadSongs()
+    }
+
+    val playlistLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val name = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+            }.getOrNull() ?: "导入歌单.m3u"
+            if (name.endsWith(".m3u", ignoreCase = true) || name.endsWith(".m3u8", ignoreCase = true)) {
+                vm.importPlaylist(uri, name)
+            } else {
+                android.widget.Toast.makeText(context, "请选择 .m3u 或 .m3u8 文件", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    // 3.4.19：数据迁移——导出/导入备份（跨包名迁移用）
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val json = com.mucar.player.data.DataMigration.export(context)
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                android.widget.Toast.makeText(context, "备份已导出", android.widget.Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                android.widget.Toast.makeText(context, "导出失败：${it.message}", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val json = com.mucar.player.data.DataMigration.readUri(context, uri)
+            val info = if (json != null) com.mucar.player.data.DataMigration.import(context, json) else null
+            if (info != null) {
+                android.widget.Toast.makeText(context, "已导入备份（${info.exportedAt}），请重新扫描本地库", android.widget.Toast.LENGTH_LONG).show()
+                vm.refreshLibrary()
+            } else {
+                android.widget.Toast.makeText(context, "导入失败：文件格式不对或版本不兼容", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(hasPermission) {
+        if (hasPermission) vm.loadSongs()
+    }
+
+    val songs by vm.songs.collectAsState()
+    val loading by vm.loading.collectAsState()
+    val current by vm.currentSong.collectAsState()
+    val isPlaying by vm.isPlaying.collectAsState()
+    val position by vm.position.collectAsState()
+    val duration by vm.duration.collectAsState()
+    val shuffle by vm.shuffle.collectAsState()
+    val repeatMode by vm.repeatMode.collectAsState()
+    val effectState by vm.effectState.collectAsState()
+    val favorites by vm.favorites.collectAsState()
+    val favOnly by vm.favOnly.collectAsState()
+    val sortMode by vm.sortMode.collectAsState()
+    val queue by vm.queue.collectAsState()
+    val currentIndex by vm.currentIndex.collectAsState()
+    val lyrics by vm.lyrics.collectAsState()
+    val lyricOffset by vm.lyricOffset.collectAsState()
+    val sleepRemainSec by vm.sleepRemainSec.collectAsState()
+    val themeMode by vm.themeMode.collectAsState()
+    val dynamicColor by vm.dynamicColor.collectAsState()
+    val lyricsColor by vm.lyricsColor.collectAsState()
+    val playlists by vm.playlists.collectAsState()
+    val playlistImportStatus by vm.playlistImportStatus.collectAsState()
+    val playCounts by vm.playCounts.collectAsState()
+    val recentIds by vm.recentIds.collectAsState()
+    val floatingLyrics by vm.floatingLyrics.collectAsState()
+    val hiResFloat by vm.hiResFloatOutput.collectAsState()
+    val focusNotification by vm.focusNotification.collectAsState()
+    val lyricInNotification by vm.lyricInNotification.collectAsState()
+    val lyricReplaceArtist by vm.lyricReplaceArtist.collectAsState()
+    val lyricToBluetooth by vm.lyricToBluetooth.collectAsState()
+    val lyricLockscreenPriorityOnBluetooth by vm.lyricLockscreenPriorityOnBluetooth.collectAsState()
+    val restoreLastSession by vm.restoreLastSession.collectAsState()
+    val crossfadeSeconds by vm.crossfadeSeconds.collectAsState()
+    val transitionMode by vm.transitionMode.collectAsState()
+    val albumGapless by vm.albumGapless.collectAsState()
+    val headsetButtons by vm.headsetButtons.collectAsState()
+    val onlineEnabled by vm.onlineEnabled.collectAsState()
+    val onlineAutoLyrics by vm.onlineAutoLyrics.collectAsState()
+    val onlineAutoCover by vm.onlineAutoCover.collectAsState()
+    val onlineDetail by vm.onlineDetail.collectAsState()
+    val onlineMatchUi by vm.onlineMatch.collectAsState()
+    val showTranslation by vm.showTranslation.collectAsState()
+    val onlineTranslation by vm.onlineTranslation.collectAsState()
+    val translationStatus by vm.translationStatus.collectAsState()
+    val pauseOnBtDisconnect by vm.pauseOnBtDisconnect.collectAsState()
+    val resumeOnBtReconnect by vm.resumeOnBtReconnect.collectAsState()
+    val playError by vm.playError.collectAsState()
+    val commentsUi by vm.comments.collectAsState()
+    val scrapeStatus by vm.scrapeStatus.collectAsState()
+    val subsonicServers by vm.subsonicServers.collectAsState()
+    val subsonicPlayLoading by vm.subsonicPlayLoading.collectAsState()
+    val subsonicPageSizeState by vm.subsonicPageSize.collectAsState()
+
+    // 切歌时加载歌词
+    val currentId = current?.id
+    LaunchedEffect(currentId) {
+        vm.loadLyrics(current)
+    }
+
+    BackHandler(enabled = !(route == Route.Home || route == Route.Library) || showQueue) {
+        if (showQueue) showQueue = false
+        else when (route) {
+            Route.Settings, Route.Effects -> route = overlayReturn
+            Route.Search -> route = mainTab
+            Route.Player -> route = mainTab
+            Route.SubsonicBrowse -> {
+                val parent = subParentPathOf(sbBrowsePath)
+                sbBrowseReqId += 1 // 让正在飞行的 browse 回调失效
+                if (parent == null) {
+                    sbBrowseServerId = 0L
+                    sbBrowseLoading = false
+                    sbBrowseEntries = emptyList()
+                    sbBrowseError = ""
+                    sbBrowseOffset = 0
+                    sbBrowseHasMore = false
+                    route = mainTab
+                } else {
+                    sbBrowsePath = parent
+                    sbBrowseOffset = 0
+                    sbBrowseHasMore = false
+                    sbBrowseEntries = emptyList()
+                    sbBrowseError = ""
+                    sbBrowseLoading = true
+                }
+            }
+            else -> Unit // 主 tab 交给系统默认返回（退出）
+        }
+    }
+
+    // 液态玻璃根：ProvideLiquidGlass 提供共享 state；
+    // AmbientBackdrop 是唯一 liquefiable 采样源（最底层），所有页面内容与其兄弟。
+    val deviceProfile = rememberDeviceProfile()
+    ProvideLiquidGlass {
+        CompositionLocalProvider(LocalDeviceProfile provides deviceProfile) {
+        Box(modifier = Modifier.fillMaxSize()) {
+        AmbientBackdrop(song = current)
+
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = Color.Transparent,
+        ) {
+        val inMainTabs = route == Route.Home || route == Route.Search || route == Route.Library || route == Route.Settings || route == Route.SubsonicBrowse
+        Crossfade(targetState = inMainTabs, label = "root") { main ->
+        if (main) {
+            // 只有内容区占剩余高度；播放器和 Dock 必须在屏幕底部保留独立空间。
+            Column(modifier = Modifier.fillMaxSize()) {
+                Crossfade(targetState = route, modifier = Modifier.weight(1f), label = "tab") { tab ->
+                    when (tab) {
+                        Route.Home -> HomeScreen(
+                            songs = songs,
+                            favorites = favorites,
+                            playCounts = playCounts,
+                            recentIds = recentIds,
+                            hasPermission = hasPermission,
+                            loading = loading,
+                            onPlay = { list, index ->
+                                requestNotificationPermission(context) { perm ->
+                                    notificationLauncher.launch(perm)
+                                }
+                                vm.play(list, index)
+                            },
+                            onShuffleAll = { vm.playAllShuffled(songs) },
+                            onOpenFavorites = {
+                                mainTab = Route.Library
+                                route = Route.Library
+                                vm.setFavOnly(true)
+                            },
+                            onOpenEffects = {
+                                overlayReturn = route
+                                route = Route.Effects
+                            },
+                            onOpenSettings = {
+                                overlayReturn = route
+                                route = Route.Settings
+                            },
+                            onOpenSearch = { mainTab = Route.Search; route = Route.Search },
+                            subsonicServers = subsonicServers,
+                            onOpenSubsonic = { serverId ->
+                                sbBrowseServerId = serverId
+                                sbBrowsePath = ""
+                                sbBrowseEntries = emptyList()
+                                sbBrowseError = ""
+                                sbBrowseOffset = 0
+                                sbBrowsePageSize = 100
+                                sbBrowseHasMore = false
+                                sbBrowseLoading = true
+                                overlayReturn = route
+                                route = Route.SubsonicBrowse
+                            },
+                            onRequestPermission = { permissionLauncher.launch(audioPermission()) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        Route.Search -> SearchScreen(
+                            query = query,
+                            onQueryChange = { query = it },
+                            localSongs = songs,
+                            onPlayLocal = { list, index ->
+                                requestNotificationPermission(context) { perm -> notificationLauncher.launch(perm) }
+                                vm.play(list, index)
+                            },
+                            onPlayOnline = { url, title, artist, album, platform ->
+                                vm.playOnlineUrl(url, title, artist, album, platform)
+                            },
+                            onDownload = { r ->
+                                dlScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    runCatching {
+                                        com.mucar.player.data.online.OnlineDownloader.download(context,
+                                            com.mucar.player.data.online.OnlineDownloader.DownloadJob(
+                                                title = r.title, artist = r.artist, album = r.album,
+                                                durationMs = r.durationMs, sourceLabel = r.sourceLabel,
+                                                coverUrl = r.coverUrl, source = r,
+                                            )
+                                        )
+                                    }.onSuccess {
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                            android.widget.Toast.makeText(context, "下载完成: " + r.title, android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    }.onFailure { e ->
+                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                            android.widget.Toast.makeText(context, "下载失败: " + e.message, android.widget.Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        Route.Library -> Column(modifier = Modifier.fillMaxSize()) {
+                            NotificationPermissionBanner()
+                            LibraryScreen(
+                                songs = songs,
+                                favorites = favorites,
+                                favOnly = favOnly,
+                                sortMode = sortMode,
+                                loading = loading,
+                                hasPermission = hasPermission,
+                                query = query,
+                                onQueryChange = { query = it },
+                                onRequestPermission = { permissionLauncher.launch(audioPermission()) },
+                                currentSongId = current?.id,
+                                playlists = playlists,
+                                playlistImportStatus = playlistImportStatus,
+                                onImportPlaylist = { playlistLauncher.launch(arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "application/x-mpegurl", "text/plain", "*/*")) },
+                                playCounts = playCounts,
+                                recentIds = recentIds,
+                                isPlaying = isPlaying,
+                                onPlay = { list, index ->
+                                    requestNotificationPermission(context) { perm ->
+                                        notificationLauncher.launch(perm)
+                                    }
+                                    vm.play(list, index)
+                                },
+                                onOpenEffects = {
+                                    overlayReturn = route
+                                    route = Route.Effects
+                                },
+                                onOpenSettings = {
+                                    overlayReturn = route
+                                    route = Route.Settings
+                                },
+                                onToggleFavOnly = { vm.setFavOnly(!favOnly) },
+                                onToggleFavorite = { vm.toggleFavorite(it) },
+                                onSortChange = { vm.setSortMode(it) },
+                                onSongDetail = { detailSong = it },
+                                onShuffleAll = { vm.playAllShuffled(songs) },
+                                onCreatePlaylist = { vm.createPlaylist(it) },
+                                onDeletePlaylist = { vm.deletePlaylist(it) },
+                                onPlayOnline = { url, title, artist, album, platform ->
+                                    vm.playOnlineUrl(url, title, artist, album, platform)
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        Route.Settings -> SettingsScreen(
+                            themeMode = themeMode,
+                            dynamicColor = dynamicColor,
+                            lyricsColor = lyricsColor,
+                            floatingLyrics = floatingLyrics,
+                            onThemeMode = { vm.setThemeMode(it) },
+                            onDynamicColor = { vm.setDynamicColor(it) },
+                            onLyricsColor = { vm.setLyricsColor(it) },
+                            onFloatingLyrics = { vm.setFloatingLyrics(it) },
+                            hiResFloat = hiResFloat,
+                            onHiResFloat = { vm.setHiResFloatOutput(it) },
+                            onDiagnostics = { vm.diagnostics() },
+                            onExportLog = { vm.exportDebugLog() },
+                            onExportBackup = { backupExportLauncher.launch(com.mucar.player.data.DataMigration.backupFileName()) },
+                            onImportBackup = { backupImportLauncher.launch(arrayOf("application/json", "*/*")) },
+                            onLyricsStatus = { vm.lyricsStatus() },
+                            focusNotification = focusNotification,
+                            lyricInNotification = lyricInNotification,
+                            lyricReplaceArtist = lyricReplaceArtist,
+                            lyricToBluetooth = lyricToBluetooth,
+                            lyricLockscreenPriorityOnBluetooth = lyricLockscreenPriorityOnBluetooth,
+                            onLyricInNotification = { vm.setLyricInNotification(it) },
+                            onLyricReplaceArtist = { vm.setLyricReplaceArtist(it) },
+                            onLyricToBluetooth = { vm.setLyricToBluetooth(it) },
+                            onLyricLockscreenPriorityOnBluetooth = { vm.setLyricLockscreenPriorityOnBluetooth(it) },
+                            restoreLastSession = restoreLastSession,
+                            onRestoreLastSession = { vm.setRestoreLastSession(it) },
+                            crossfadeSeconds = crossfadeSeconds,
+                            onCrossfadeSeconds = { vm.setCrossfadeSeconds(it) },
+                            transitionMode = transitionMode,
+                            onTransitionMode = { vm.setTransitionMode(it) },
+                            albumGapless = albumGapless,
+                            onAlbumGapless = { vm.setAlbumGapless(it) },
+                            onlineEnabled = onlineEnabled,
+                            onOnlineEnabled = { vm.setOnlineEnabled(it) },
+                            onlineAutoLyrics = onlineAutoLyrics,
+                            onOnlineAutoLyrics = { vm.setOnlineAutoLyrics(it) },
+                            onlineAutoCover = onlineAutoCover,
+                            onOnlineAutoCover = { vm.setOnlineAutoCover(it) },
+                            onlineNote = if (onlineMatchUi.running) "正在联网匹配歌词 / 封面 / 详情..."
+                            else onlineMatchUi.note.ifBlank { onlineDetail?.note.orEmpty() },
+                            onRematchOnline = { vm.rematchOnline() },
+                            scrapeStatus = scrapeStatus,
+                            showTranslation = showTranslation,
+                            onShowTranslation = { vm.setShowTranslation(it) },
+                            onlineTranslation = onlineTranslation,
+                            onOnlineTranslation = { vm.setOnlineTranslation(it) },
+                            translationStatus = translationStatus,
+                            onConfirmModel = { vm.confirmModelDownload() },
+                            onDeclineModel = { vm.declineModelDownload() },
+                            onRetryTranslation = { vm.retryTranslation() },
+                            headsetButtons = headsetButtons,
+                            onHeadsetButtons = { vm.setHeadsetButtons(it) },
+                            pauseOnBtDisconnect = pauseOnBtDisconnect,
+                            onPauseOnBtDisconnect = { vm.setPauseOnBtDisconnect(it) },
+                            resumeOnBtReconnect = resumeOnBtReconnect,
+                            onResumeOnBtReconnect = { vm.setResumeOnBtReconnect(it) },
+                            onFocusNotification = { vm.setFocusNotification(it) },
+                            onNotificationStatus = { vm.notificationStatus() },
+                            onTestNotification = { vm.postTestNotification() },
+                            onRefreshLibrary = { vm.refreshLibrary() },
+                            subsonicServers = subsonicServers,
+                            onAddSubsonicServer = { name, url, user, pass, onDone -> vm.addSubsonicServer(name, url, user, pass, onDone) },
+                            onRemoveSubsonicServer = { vm.removeSubsonicServer(it) },
+                            onToggleSubsonicServer = { id, en -> vm.toggleSubsonicServer(id, en) },
+                            onTestSubsonicServer = { id, onDone -> vm.testSubsonicServer(id, onDone) },
+                            onBack = {
+                                route = overlayReturn
+                                if (overlayReturn == Route.Home || overlayReturn == Route.Library) {
+                                    mainTab = overlayReturn
+                                }
+                            },
+                        )
+                        Route.SubsonicBrowse -> {
+                            val sbServer = subsonicServers.firstOrNull { it.id == sbBrowseServerId }
+                            if (sbServer == null) {
+                                sbBrowseServerId = 0L
+                                route = mainTab
+                            } else {
+                                SubsonicBrowserScreen(
+                                    server = sbServer,
+                                    path = sbBrowsePath,
+                                    entries = sbBrowseEntries,
+                                    error = sbBrowseError,
+                                    loading = sbBrowseLoading,
+                                    playLoading = subsonicPlayLoading,
+                                    offset = sbBrowseOffset,
+                                    pageSize = sbBrowsePageSize,
+                                    manualPageSize = subsonicPageSizeState,
+                                    hasMore = sbBrowseHasMore,
+                                    onOffsetChange = { target ->
+                                        sbBrowseOffset = target.coerceAtLeast(0)
+                                        sbBrowseEntries = emptyList()
+                                        sbBrowseError = ""
+                                        sbBrowseHasMore = false
+                                        sbBrowseReqId += 1
+                                        sbBrowseLoading = true
+                                    },
+                                    onManualPageSizeChange = { newSize ->
+                                        vm.setSubsonicPageSize(newSize)
+                                        // 立即重载当前页，让新的每页条数生效
+                                        sbBrowseEntries = emptyList()
+                                        sbBrowseError = ""
+                                        sbBrowseHasMore = false
+                                        sbBrowseReqId += 1
+                                        sbBrowseLoading = true
+                                    },
+                                    onEnter = { e ->
+                                        sbBrowsePath = when (e.kind) {
+                                            "allartists" -> "artists"
+                                            "artist" -> "artist/${e.id}/${e.name}"
+                                            "album" -> "album/${e.id}/${e.name}"
+                                            else -> sbBrowsePath
+                                        }
+                                        sbBrowseOffset = 0
+                                        sbBrowsePageSize = 100
+                                        sbBrowseHasMore = false
+                                        sbBrowseEntries = emptyList()
+                                        sbBrowseError = ""
+                                        sbBrowseReqId += 1
+                                        sbBrowseLoading = true
+                                    },
+                                    onJumpPath = { p ->
+                                        sbBrowsePath = p
+                                        sbBrowseOffset = 0
+                                        sbBrowsePageSize = 100
+                                        sbBrowseHasMore = false
+                                        sbBrowseEntries = emptyList()
+                                        sbBrowseError = ""
+                                        sbBrowseReqId += 1
+                                        sbBrowseLoading = true
+                                    },
+                                    onPlaySong = { songId, pageEntries ->
+                                        vm.playSubsonicSong(sbServer.id, sbBrowsePath, songId, pageEntries)
+                                    },
+                                    onBack = {
+                                        val parent = subParentPathOf(sbBrowsePath)
+                                        if (parent == null) {
+                                            sbBrowseServerId = 0L
+                                            route = mainTab
+                                        } else {
+                                            sbBrowsePath = parent
+                                            sbBrowseOffset = 0
+                                            sbBrowsePageSize = 100
+                                            sbBrowseHasMore = false
+                                            sbBrowseLoading = true
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                LaunchedEffect(sbServer.id, sbBrowsePath, sbBrowseOffset, sbBrowseLoading) {
+                                    if (sbBrowseLoading) {
+                                        val reqId = sbBrowseReqId
+                                        vm.browseSubsonic(sbServer.id, sbBrowsePath, sbBrowseOffset) { entries, err, more, offset, pageSize ->
+                                            if (reqId == sbBrowseReqId && route == Route.SubsonicBrowse) {
+                                                sbBrowseEntries = entries
+                                                sbBrowseError = err
+                                                sbBrowseHasMore = more
+                                                sbBrowseOffset = offset
+                                                sbBrowsePageSize = pageSize
+                                                sbBrowseLoading = false
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+                ProgressiveBottomScrim(height = 20.dp, tint = MaterialTheme.colorScheme.background)
+                MiniPlayer(
+                    song = current,
+                    isPlaying = isPlaying,
+                    progress = if (duration > 0L) position.toFloat() / duration else 0f,
+                    onTogglePlay = { vm.togglePlay() },
+                    onNext = { vm.next() },
+                    onExpand = {
+                        mainTab = route
+                        route = Route.Player
+                    },
+                )
+                AppBottomBar(
+                    current = route,
+                    onHome = { mainTab = Route.Home; route = Route.Home },
+                    onSearch = { mainTab = Route.Search; route = Route.Search },
+                    onLibrary = { mainTab = Route.Library; route = Route.Library },
+                    onSettings = { overlayReturn = mainTab; route = Route.Settings },
+                )
+            }
+        } else {
+        when (route) {
+            Route.Player -> NowPlayingScreen(
+                song = current,
+                detailLine = onlineDetail?.let { d ->
+                    if (d.year == null && d.genre == null) null
+                    else listOfNotNull(d.year, d.genre).joinToString(" · ")
+                },
+                isPlaying = isPlaying,
+                position = position,
+                durationMs = duration,
+                shuffle = shuffle,
+                repeatMode = repeatMode,
+                queue = queue,
+                currentIndex = currentIndex,
+                onJumpQueue = { index -> vm.jumpTo(index) },
+                isFavorite = currentId != null && currentId in favorites,
+                lyricsColor = lyricsColor,
+                lyrics = lyrics,
+                sleepRemainSec = sleepRemainSec,
+                onBack = { route = mainTab },
+                onTogglePlay = { vm.togglePlay() },
+                onPrevious = { vm.previous() },
+                onNext = { vm.next() },
+                onSeek = { vm.seekTo(it) },
+                onToggleShuffle = { vm.toggleShuffle() },
+                onCycleRepeat = { vm.cycleRepeat() },
+                onOpenEffects = {
+                    overlayReturn = Route.Player
+                    route = Route.Effects
+                },
+                onOpenQueue = { showQueue = true },
+                onToggleFavorite = { current?.let { vm.toggleFavorite(it) } },
+                onShowDetail = { current?.let { detailSong = it } },
+                onSleepStart = { vm.startSleepTimer(it) },
+                onSleepCancel = { vm.cancelSleepTimer() },
+                lyricOffset = lyricOffset,
+                onNudgeOffset = { vm.nudgeLyricOffset(it) },
+                onResetOffset = { vm.resetLyricOffset() },
+                onApplyOffsetToAll = { vm.applyOffsetToAll() },
+                matchUi = onlineMatchUi,
+                onMatchOnline = { title, artist -> vm.matchOnline(title, artist) },
+                onDismissMatch = { vm.dismissOnlineMatch() },
+                onOpenOnlineSettings = {
+                    overlayReturn = Route.Player
+                    route = Route.Settings
+                },
+                showTranslation = showTranslation,
+                onToggleTranslation = { vm.setShowTranslation(!showTranslation) },
+                translationStatus = translationStatus,
+                onConfirmModel = { vm.confirmModelDownload() },
+                onDeclineModel = { vm.declineModelDownload() },
+                onRetryTranslation = { vm.retryTranslation() },
+                commentsUi = commentsUi,
+                onLoadComments = { current?.let { vm.loadComments(it) } },
+                onRefreshComments = { vm.refreshComments() },
+                onLoadMoreComments = { vm.loadMoreComments() },
+                onRetryComments = { t, a -> vm.retryCommentsWithQuery(t, a) },
+            )
+
+            Route.Effects -> EffectsScreen(
+                state = effectState,
+                onSelectPreset = { vm.selectPreset(it) },
+                onCustom = { bass, mid, treble, surround, loudness ->
+                    vm.setCustom(bass, mid, treble, surround, loudness)
+                },
+                onToggleEnabled = { vm.setEffectsEnabled(it) },
+                onBack = { route = overlayReturn },
+            )
+
+            Route.Settings -> Unit // 设置已是主 tab，此分支不可达
+            else -> Unit
+            }
+        }
+        }
+
+        detailSong?.let { song ->
+            SongDetailSheet(
+                song = song,
+                playlistNames = playlists.map { it.name },
+                onDismiss = { detailSong = null },
+                onAddToPlaylist = { name, s -> vm.addToPlaylist(name, s) },
+                onPlayNext = { s -> vm.playNext(s) },
+                onTagsChanged = { vm.refreshSongMetadata() },
+            )
+        }
+
+        if (showQueue) {
+            QueueSheet(
+                queue = queue,
+                currentIndex = currentIndex,
+                onDismiss = { showQueue = false },
+                onJump = { index ->
+                    vm.jumpTo(index)
+                    showQueue = false
+                },
+            )
+        }
+
+        playError?.let { text ->
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { vm.clearPlayError() },
+                title = { androidx.compose.material3.Text("这首播不了") },
+                text = {
+                    androidx.compose.foundation.layout.Column {
+                        androidx.compose.material3.Text(
+                            text = text,
+                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        )
+                        androidx.compose.material3.Text(
+                            text = "\n若是高码率(24bit / 96kHz 以上)文件，可到设置 -> 音频输出 关闭'32bit 浮点输出'后重启 App 再试。",
+                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                            as android.content.ClipboardManager
+                        cm.setPrimaryClip(
+                            android.content.ClipData.newPlainText("play error", text)
+                        )
+                        android.widget.Toast
+                            .makeText(context, "已复制", android.widget.Toast.LENGTH_SHORT)
+                            .show()
+                    }) { androidx.compose.material3.Text("复制详情") }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { vm.clearPlayError() }) {
+                        androidx.compose.material3.Text("关闭")
+                    }
+                },
+            )
+        }
+        }
+        }
+        }
+    }
+}
+
+/** 四入口 Dock（手机端 v1）：首页 / 搜索 / 曲库 / 设置，玻璃底座 + 弹簧选中胶囊。 */
+@Composable
+private fun AppBottomBar(
+    current: Route,
+    onHome: () -> Unit,
+    onSearch: () -> Unit,
+    onLibrary: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    val accent = LocalAccent.current.accent
+    val isDarkDock = LocalIsDarkTheme.current
+    val selectedIndex = when (current) {
+        Route.Search -> 1
+        Route.Library -> 2
+        Route.Settings -> 3
+        else -> 0
+    }
+    var trackWidth by remember { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val sliderWidth = with(density) { 64.dp.roundToPx() }
+    val cellWidth = trackWidth / 4f
+    val targetOffset = IntOffset(x = (cellWidth * (selectedIndex + 0.5f) - sliderWidth / 2f).roundToInt(), y = 0)
+    var dragX by remember { mutableStateOf<Float?>(null) }
+    var dragOriginX by remember { mutableStateOf(0f) }
+    val displayedOffset = dragX?.let { x ->
+        IntOffset((x - sliderWidth / 2f).roundToInt().coerceIn(0, (trackWidth - sliderWidth).coerceAtLeast(0)), 0)
+    } ?: null
+    val sliderOffset by animateIntOffsetAsState(
+        targetValue = targetOffset,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 430f),
+        label = "dockSlider",
+    )
+    val pill = RoundedCornerShape(Dimens.RadiusPill)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp)
+            .shadow(14.dp, pill)
+            .glassBar(shape = pill, fallback = MaterialTheme.colorScheme.surface)
+            .clip(pill)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.80f))
+            .border(1.dp, if (isDarkDock) Color.White.copy(alpha = 0.16f) else Color(0xFF4A5FC1).copy(alpha = 0.14f), pill)
+            .padding(5.dp)
+            .onSizeChanged { trackWidth = it.width }
+            .pointerInput(trackWidth, selectedIndex) {
+                if (trackWidth <= 0) return@pointerInput
+                val segment = trackWidth / 4f
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        dragOriginX = it.x
+                        dragX = (selectedIndex + 0.5f) * segment
+                    },
+                    onDragEnd = {
+                        val destination = ((dragX ?: (selectedIndex + 0.5f) * segment) / segment)
+                            .toInt().coerceIn(0, 3)
+                        dragX = null
+                        when (destination) {
+                            0 -> onHome()
+                            1 -> onSearch()
+                            2 -> onLibrary()
+                            else -> onSettings()
+                        }
+                    },
+                    onDragCancel = { dragX = null },
+                    onHorizontalDrag = { change, _ ->
+                        dragX = ((selectedIndex + 0.5f) * segment + change.position.x - dragOriginX)
+                            .coerceIn(0f, trackWidth.toFloat())
+                        change.consume()
+                    },
+                )
+            },
+    ) {
+        if (trackWidth > 0) {
+            Box(
+                modifier = Modifier
+                    .offset { displayedOffset ?: sliderOffset }
+                    .padding(top = 6.dp)
+                    .size(width = 64.dp, height = 46.dp)
+                    .clip(pill)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.88f))
+                    .border(1.dp, accent.copy(alpha = 0.40f), pill),
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth()) {
+            BottomTab(Icons.Rounded.Home, "首页", selectedIndex == 0, accent, Modifier.weight(1f), onHome)
+            BottomTab(Icons.Rounded.Search, "搜索", selectedIndex == 1, accent, Modifier.weight(1f), onSearch)
+            BottomTab(Icons.Rounded.LibraryMusic, "曲库", selectedIndex == 2, accent, Modifier.weight(1f), onLibrary)
+            BottomTab(Icons.Rounded.Settings, "设置", selectedIndex == 3, accent, Modifier.weight(1f), onSettings)
+        }
+    }
+}
+
+@Composable
+private fun BottomTab(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(Dimens.RadiusPill))
+            .clickable(onClick = onClick)
+            .height(58.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = tint,
+        )
+    }
+}
+
+private fun requestNotificationPermission(context: Context, launch: (String) -> Unit) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val granted = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.POST_NOTIFICATIONS,
+    ) == PackageManager.PERMISSION_GRANTED
+    if (granted) return
+
+    // 已经彻底拒绝（系统不再弹窗）时，launch 只会静默失败，直接把人送到设置页
+    val activity = context as? android.app.Activity
+    val canAsk = activity?.shouldShowRequestPermissionRationale(
+        Manifest.permission.POST_NOTIFICATIONS
+    ) ?: false
+    if (canAsk || !com.mucar.player.data.Prefs.notifAsked) {
+        com.mucar.player.data.Prefs.notifAsked = true
+        launch(Manifest.permission.POST_NOTIFICATIONS)
+    } else {
+        openNotificationSettings(context)
+    }
+}
+
+/** 取 Subsonic 浏览层级的上级；根("")返回 null。
+ *  artists -> ""; artist/{id}/{name} -> "artists"; album/{id}/{name} -> ""。 */
+private fun subParentPathOf(path: String): String? = when {
+    path.isBlank() || path == "/" -> null
+    path == "artists" -> ""
+    path.startsWith("artist/") -> "artists"
+    path.startsWith("album/") -> ""
+    else -> null
+}

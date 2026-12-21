@@ -1,0 +1,404 @@
+package com.mucar.player.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.mucar.player.audio.EffectState
+import org.json.JSONObject
+
+/**
+ * 轻量持久化：收藏、排序、主题、音效参数。
+ * 数据量小，SharedPreferences + org.json 足够，不引入额外依赖。
+ */
+object Prefs {
+
+    const val SORT_TITLE = 0
+    const val SORT_ARTIST = 1
+    const val SORT_DURATION = 2
+    const val SORT_RECENT = 3
+
+    private lateinit var sp: SharedPreferences
+    val ready: Boolean get() = this::sp.isInitialized
+
+    fun init(context: Context) {
+        if (!ready) {
+            sp = context.applicationContext
+                .getSharedPreferences("mucar", Context.MODE_PRIVATE)
+        }
+    }
+
+    // ---------- 通用原始键值（WebDAV 配置等自足 JSON 用） ----------
+    fun rawString(key: String): String? = if (ready) sp.getString(key, null) else null
+    fun setRawString(key: String, value: String) {
+        if (ready) sp.edit().putString(key, value).apply()
+    }
+
+    // ---------- 收藏 ----------
+
+    fun favoriteIds(): Set<Long> {
+        if (!ready) return emptySet()
+        return sp.getStringSet(AccountStore.scopedKey("favorites"), emptySet())
+            ?.mapNotNull { it.toLongOrNull() }
+            ?.toSet()
+            ?: emptySet()
+    }
+
+    fun toggleFavorite(id: Long): Set<Long> {
+        if (!ready) return favoriteIds()
+        val next = run {
+            val cur = favoriteIds()
+            if (id in cur) cur - id else cur + id
+        }
+        sp.edit().putStringSet(AccountStore.scopedKey("favorites"), next.map { it.toString() }.toSet()).apply()
+        return next
+    }
+
+    // ---------- 排序 ----------
+
+    var sortMode: Int
+        get() = if (ready) sp.getInt("sortMode", SORT_TITLE) else SORT_TITLE
+        set(value) { if (ready) sp.edit().putInt("sortMode", value).apply() }
+
+    // ---------- 主题 ----------
+
+    var themeMode: Int
+        get() = if (ready) sp.getInt("themeMode", 2) else 2   // 0 跟随系统 1 深色 2 纯黑（默认纯黑）
+        set(value) { if (ready) sp.edit().putInt("themeMode", value).apply() }
+
+    var dynamicColor: Boolean
+        get() = if (ready) sp.getBoolean("dynamicColor", true) else true   // 3.0 封面动态取色默认开
+        set(value) { if (ready) sp.edit().putBoolean("dynamicColor", value).apply() }
+
+    // ---------- 歌词 ----------
+
+    /** 歌词填色索引，对应 ui.LyricsView.LyricAccentColors */
+    var lyricsColor: Int
+        get() = if (ready) sp.getInt("lyricsColor", 0) else 0
+        set(value) { if (ready) sp.edit().putInt("lyricsColor", value).apply() }
+
+    /** 播放页歌词是否在原文下方显示译文小字（只管显示，不管联网） */
+    var showTranslation: Boolean
+        get() = if (ready) sp.getBoolean("showTranslation", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("showTranslation", value).apply() }
+
+    /** 是否联网找翻译歌词（网易云 tlyric）；关掉就只用本地双语 LRC */
+    var onlineTranslation: Boolean
+        get() = if (ready) sp.getBoolean("onlineTranslation", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("onlineTranslation", value).apply() }
+
+    fun modelApproved(language: String): Boolean = ready && sp.getBoolean("mlModel_$language", false)
+
+    fun approveModel(language: String) {
+        if (ready) sp.edit().putBoolean("mlModel_$language", true).apply()
+    }
+
+    // ---------- 桌面浮动歌词 ----------
+
+    var floatingLyrics: Boolean
+        get() = if (ready) sp.getBoolean("floatingLyrics", false) else false
+        set(value) { if (ready) sp.edit().putBoolean("floatingLyrics", value).apply() }
+
+    // ---------- 系统播放界面歌词（通知栏 / 锁屏 / 蓝牙） ----------
+
+    /** 通知栏卡片第二行显示当前歌词，并把歌词写进副标题 */
+    var lyricInNotification: Boolean
+        get() = if (ready) sp.getBoolean("lyricInNotification", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("lyricInNotification", value).apply() }
+
+    /**
+     * 锁屏歌词「借用」歌手那一行。
+     * Android 13+ 的锁屏播放器由 SystemUI 渲染，只显示 title / artist 两行，
+     * 不认副标题字段，所以要把歌词塞进 artist 才能在锁屏上看到（代价是那一行不再是歌手名）。
+     */
+    var lyricReplaceArtist: Boolean
+        get() = if (ready) sp.getBoolean("lyricReplaceArtist", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("lyricReplaceArtist", value).apply() }
+
+    /** 蓝牙音频播放时仍用歌手行显示锁屏歌词；部分 AVRCP 设备可能因此忽略更新。 */
+    var lyricLockscreenPriorityOnBluetooth: Boolean
+        get() = if (ready) sp.getBoolean("lyricLockscreenPriorityOnBluetooth", false) else false
+        set(value) { if (ready) sp.edit().putBoolean("lyricLockscreenPriorityOnBluetooth", value).apply() }
+
+    /** 把歌词写进专辑字段，让车机 / 蓝牙设备的 AVRCP 能读到（会占用「专辑」那一行） */
+    var lyricToBluetooth: Boolean
+        get() = if (ready) sp.getBoolean("lyricToBluetooth", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("lyricToBluetooth", value).apply() }
+
+    // ---------- 歌词时间轴偏移 ----------
+
+    private fun offsetKey(songId: Long) = "lyricOffset_$songId"
+
+    /** 全局默认偏移（ms）：正值 = 歌词提前显示，负值 = 延后 */
+    var lyricOffsetDefault: Long
+        get() = if (ready) sp.getLong("lyricOffsetDefault", 0L) else 0L
+        set(value) {
+            if (ready) sp.edit().putLong("lyricOffsetDefault", value.coerceIn(-10_000L, 10_000L)).apply()
+        }
+
+    /** 单曲偏移，没单独调过就用全局默认 */
+    fun lyricOffset(songId: Long): Long {
+        if (!ready || songId < 0) return 0L
+        val key = offsetKey(songId)
+        return if (sp.contains(key)) sp.getLong(key, 0L) else lyricOffsetDefault
+    }
+
+    fun setLyricOffset(songId: Long, ms: Long) {
+        if (!ready || songId < 0) return
+        sp.edit().putLong(offsetKey(songId), ms.coerceIn(-10_000L, 10_000L)).apply()
+    }
+
+    fun clearLyricOffset(songId: Long) {
+        if (!ready || songId < 0) return
+        sp.edit().remove(offsetKey(songId)).apply()
+    }
+
+    // ---------- 上次播放（退出后恢复） ----------
+
+    /** 上次播放的队列 / 进度快照 */
+    data class SavedSession(
+        val ids: List<Long>,
+        val index: Int,
+        val position: Long,
+        val playing: Boolean,
+        /** 3.4.9：退出前正在播放的歌曲 id。恢复时按 id 定位，不再只靠 index。 */
+        val currentId: Long = 0L,
+        /** 3.4.13：退出前的随机播放开关。 */
+        val shuffle: Boolean = false,
+        /** 3.4.13：退出前的循环模式（Player.REPEAT_MODE_*）。 */
+        val repeat: Int = 0,
+    )
+
+    /** 启动时恢复上次播放的歌曲（暂停态，不自动出声） */
+    var restoreLastSession: Boolean
+        get() = if (ready) sp.getBoolean("restoreLastSession", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("restoreLastSession", value).apply() }
+
+    /**
+     * 歌曲之间的交叉淡入淡出时长（秒），0 = 关闭（退化成 gapless 无缝直切）。
+     * 上限 12 秒是 Apple Music 的设置范围，超过这个值一首 3 分钟的歌会显得很怪。
+     */
+    var crossfadeSeconds: Int
+        get() = if (ready) sp.getInt("crossfadeSeconds", 3).coerceIn(0, 12) else 3
+        set(value) {
+            if (ready) sp.edit().putInt("crossfadeSeconds", value.coerceIn(0, 12)).apply()
+        }
+
+    /**
+     * 切歌过渡方式：
+     * - [TRANSITION_CUT] 直接切换（gapless，无损格式本身无缝）
+     * - [TRANSITION_FADE] 淡出淡入（上一首自己淡出，下一首从头淡入，中间极短静音）
+     * - [TRANSITION_MIX] 混音衔接（上一首尾与下一首头真正叠在一起，双播放器交叉淡化）
+     */
+    var transitionMode: Int
+        get() = if (ready) sp.getInt("transitionMode", TRANSITION_MIX).coerceIn(0, 2) else TRANSITION_MIX
+        set(value) {
+            if (ready) sp.edit().putInt("transitionMode", value.coerceIn(0, 2)).apply()
+        }
+
+    const val TRANSITION_CUT = 0
+    const val TRANSITION_FADE = 1
+    const val TRANSITION_MIX = 2
+
+    /**
+     * 同一张专辑里的连续曲目不做交叉。
+     *
+     * 这是照搬 Apple Music 的行为（官方说明：连续播放同一张专辑的曲目时会自动关闭 crossfade），
+     * 因为专辑是一个完整的作品，曲目之间的接缝本来就是作者排好的（尤其古典、概念专辑、
+     * 现场录音，很多是首尾相连的）。默认开着。
+     */
+    var albumGapless: Boolean
+        get() = if (ready) sp.getBoolean("albumGapless", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("albumGapless", value).apply() }
+
+    // ---------- 在线补全 ----------
+
+    /** 总开关：允许联网补封面 / 歌词 / 歌曲详情 */
+    var onlineEnabled: Boolean
+        get() = if (ready) sp.getBoolean("onlineEnabled", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("onlineEnabled", value).apply() }
+
+    /** 本地找不到歌词时自动去 QQ音乐 / 网易云查一次 */
+    var onlineAutoLyrics: Boolean
+        get() = if (ready) sp.getBoolean("onlineAutoLyrics", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("onlineAutoLyrics", value).apply() }
+
+    /** 没有内嵌封面时自动去 QQ音乐 / 网易云找封面并缓存 */
+    var onlineAutoCover: Boolean
+        get() = if (ready) sp.getBoolean("onlineAutoCover", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("onlineAutoCover", value).apply() }
+
+    /**
+     * Navidrome 根目录「全部歌曲」每页条数。0 = 自动按网络快慢动态调整（50~200），
+     * 其它值为用户手动指定的固定条数（20~200）。
+     */
+    var subsonicPageSize: Int
+        get() = if (ready) sp.getInt("subsonicPageSize", 0) else 0
+        set(value) { if (ready) sp.edit().putInt("subsonicPageSize", value.coerceIn(0, 200)).apply() }
+    // ---------- 耳机 / 蓝牙 ----------
+
+    /**
+     * 由 App 接管耳机线控与蓝牙（AVRCP）按键：
+     * 单击播放暂停、双击下一首、三击上一首。关掉就交回系统默认（只有单击，没有三击）。
+     */
+    var headsetButtons: Boolean
+        get() = if (ready) sp.getBoolean("headsetButtons", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("headsetButtons", value).apply() }
+
+    /** 蓝牙 / 车机断开时自动暂停（部分车机熄火不发 becoming-noisy，靠设备回调兜底） */
+    var pauseOnBtDisconnect: Boolean
+        get() = if (ready) sp.getBoolean("pauseOnBtDisconnect", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("pauseOnBtDisconnect", value).apply() }
+
+    /** 同一个蓝牙回来时，只有「上次是因为断开才停的」才自动继续，其它情况绝不主动出声 */
+    var resumeOnBtReconnect: Boolean
+        get() = if (ready) sp.getBoolean("resumeOnBtReconnect", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("resumeOnBtReconnect", value).apply() }
+
+    fun transitionModeName(mode: Int): String = when (mode) {
+        TRANSITION_CUT -> "直接切换"
+        TRANSITION_FADE -> "淡出淡入"
+        else -> "混音衔接"
+    }
+
+    /**
+     * 记下当前队列。只存歌曲 id（MediaStore 的 _ID），
+     * 恢复时再到曲库里换成 Song/MediaItem，这样歌曲信息变了也不会错位。
+     *
+     * 3.4.9：
+     * - 不再截断到 600 首——用户曲库可能有几千首，截断会让第 600 首之后的歌
+     *   恢复成错误的歌，播放列表也只剩 600 首（GitHub Musify #956 / Finamp #1785
+     *   同样指出按上限截断队列会丢歌）。
+     * - 队列 id 串只在「队列或当前下标变化」时写；播放中每 5 秒只更新进度，
+     *   几千首的 id 串不会反复落盘。
+     * - 额外保存当前歌曲 id，恢复时按 id 定位，避免歌曲被删后 index 错位。
+     */
+    fun saveSession(
+        ids: List<Long>,
+        index: Int,
+        position: Long,
+        playing: Boolean,
+        shuffle: Boolean = false,
+        repeat: Int = 0,
+    ) {
+        if (!ready || ids.isEmpty()) return
+        runCatching {
+            val raw = ids.joinToString(",")
+            val idx = index.coerceIn(0, ids.lastIndex)
+            val currentId = ids[idx]
+            val queueChanged = sp.getString("lastSessionIds", null) != raw ||
+                sp.getInt("lastSessionIndex", -1) != idx
+            val editor = sp.edit()
+            if (queueChanged) {
+                editor.putString("lastSessionIds", raw)
+                    .putInt("lastSessionIndex", idx)
+                    .putLong("lastSessionCurrentId", currentId)
+            }
+            editor.putLong("lastSessionPosition", position.coerceAtLeast(0L))
+                .putBoolean("lastSessionPlaying", playing)
+                // 3.4.13：随机/循环模式每次都写（切换时切歌/暂停不一定发生），
+                // 且不受 queueChanged 节流影响，否则开着随机退出会存成关。
+                .putBoolean("lastSessionShuffle", shuffle)
+                .putInt("lastSessionRepeat", repeat)
+                .apply()
+        }
+    }
+
+    fun loadSession(): SavedSession? {
+        if (!ready) return null
+        val raw = sp.getString("lastSessionIds", null) ?: return null
+        val ids = raw.split(",").mapNotNull { it.trim().toLongOrNull() }.filter { it > 0 }
+        if (ids.isEmpty()) return null
+        val idx = sp.getInt("lastSessionIndex", 0).coerceIn(0, ids.lastIndex)
+        val savedCurrent = sp.getLong("lastSessionCurrentId", 0L)
+        // 兼容旧存档：没有 currentId 时用 index 处的 id 兜底。
+        val currentId = if (savedCurrent > 0L && ids.contains(savedCurrent)) savedCurrent else ids[idx]
+        return SavedSession(
+            ids = ids,
+            index = idx,
+            position = sp.getLong("lastSessionPosition", 0L).coerceAtLeast(0L),
+            playing = sp.getBoolean("lastSessionPlaying", false),
+            currentId = currentId,
+            shuffle = sp.getBoolean("lastSessionShuffle", false),
+            repeat = sp.getInt("lastSessionRepeat", 0).coerceIn(0, 2),
+        )
+    }
+
+    // ---------- 通知 / 小米焦点通知 ----------
+
+    /** 是否在媒体通知里附带 miui.focus.param（小米焦点通知 / 超级岛） */
+    /**
+     * 是否给通知附加小米 `miui.focus.param`。
+     *
+     * 默认关闭：这个参数只有在系统给了焦点通知权限时才被正确解析，
+     * 侧载包没权限时带上它，部分 HyperOS 版本会把整条通知吞掉——反而连普通播放条都没了。
+     * 想要超级岛的用户自己到设置里打开即可。
+     */
+    var focusNotification: Boolean
+        // key 换了：老版本默认 true，SP 里可能残留 true，会继续把 `miui.focus.param` 塞进通知，
+        // 没有焦点通知权限时部分 HyperOS 会直接吞掉整条通知。换 key 让所有老用户回到 false。
+        get() = if (ready) sp.getBoolean("focusNotificationV2", false) else false
+        set(value) { if (ready) sp.edit().putBoolean("focusNotificationV2", value).apply() }
+
+    /** 通知权限是否已经问过（决定是再弹系统对话框还是直接跳设置页） */
+    var notifAsked: Boolean
+        get() = if (ready) sp.getBoolean("notifAsked", false) else false
+        set(value) { if (ready) sp.edit().putBoolean("notifAsked", value).apply() }
+
+    // ---------- 音频输出 ----------
+
+    /**
+     * 3.4.5：固定关闭 32bit float 输出。
+     * Media3 1.5.1 在 shouldUseFloatOutput()（float 输出 + 24/32bit 高分辨率 PCM）为真时，
+     * configure() 只挂 toFloatPcmAvailableAudioProcessors，完全跳过
+     * audioProcessorChain.getAudioProcessors()，于是 setAudioProcessors() 里的
+     * GainAudioProcessor / DownsampleAudioProcessor 从不 configure（真机日志 0 帧）。
+     * 保留字段仅为兼容旧存档；播放器构建时一律传 false（PlayerHolder / CrossfadeEngine）。
+     */
+    var hiResFloatOutput: Boolean
+        get() = if (ready) sp.getBoolean("hiResFloatOutput", false) else false
+        set(value) { if (ready) sp.edit().putBoolean("hiResFloatOutput", value).apply() }
+
+    // ---------- 音效 ----------
+
+    fun saveEffect(state: EffectState) {
+        if (!ready) return
+        runCatching {
+            val json = JSONObject()
+                .put("presetId", state.presetId)
+                .put("enabled", state.enabled)
+                .put("bass", state.bass)
+                .put("mid", state.mid)
+                .put("treble", state.treble)
+                .put("surround", state.surround)
+                .put("loudness", state.loudness)
+            sp.edit().putString("effect", json.toString()).apply()
+        }
+    }
+
+    fun loadEffect(): EffectState? {
+        if (!ready) return null
+        return runCatching {
+            val json = JSONObject(sp.getString("effect", null) ?: return null)
+            EffectState(
+                presetId = json.getString("presetId"),
+                enabled = json.getBoolean("enabled"),
+                bass = json.getInt("bass"),
+                mid = json.getInt("mid"),
+                treble = json.getInt("treble"),
+                surround = json.getInt("surround"),
+                loudness = json.getInt("loudness"),
+            )
+        }.getOrNull()
+    }
+
+    // ---------- 3.4.15：LX 自定义音源脚本 ----------
+
+    /** 是否启用 JS 音源（默认关闭，用户导入脚本后自行开启） */
+    var jsSourceEnabled: Boolean
+        get() = if (ready) sp.getBoolean("jsSourceEnabled", false) else false
+        set(value) { if (ready) sp.edit().putBoolean("jsSourceEnabled", value).apply() }
+
+    /** 脚本列表：JSON 数组，每项含 id/name/version/author/description/content/enabled */
+    var jsSources: String
+        get() = if (ready) sp.getString("jsSources", "[]") ?: "[]" else "[]"
+        set(value) { if (ready) sp.edit().putString("jsSources", value).apply() }
+}

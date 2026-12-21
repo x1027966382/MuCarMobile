@@ -1,0 +1,82 @@
+plugins {
+    id("com.android.application")
+    // AGP 9.0+ 内置 Kotlin，不再需要 org.jetbrains.kotlin.android
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "com.mucar.player"
+    compileSdk = 37
+    // API 37 仅以 minor 版本平台发布（android-37.0）；compileSdkMinor 需 AGP 9.1.0+
+    compileSdkMinor = 0
+    buildToolsVersion = "37.0.0"
+
+    defaultConfig {
+        applicationId = "com.mucar.player.mobile"
+        minSdk = 26
+        targetSdk = 37
+        versionCode = 27
+        versionName = "1.4.2"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    // AGP 9 内置 Kotlin：jvmTarget 默认跟随 targetCompatibility(17)，无需 kotlinOptions
+
+    buildFeatures {
+        compose = true
+    }
+
+    // lint 仅为静态检查，不影响 APK 功能。
+    // AGP 9 的 lintVitalAnalyzeRelease 会去解析 KMP desktop 变体依赖（*-desktop），
+    // 在国内网络下容易因 DNS/仓库波动导致 release 构建失败，故 release 不跑 lint。
+    lint {
+        checkReleaseBuilds = false
+        disable += listOf("NullSafeMutableLiveData")
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    implementation("androidx.activity:activity-compose:1.9.3")
+
+    implementation(platform("androidx.compose:compose-bom:2025.10.00"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
+
+    implementation("androidx.media3:media3-exoplayer:1.5.1")
+    implementation("androidx.media3:media3-session:1.5.1")
+
+    // 液态玻璃（真 AGSL 折射/色散/边缘高光），Apache-2.0，AndroidX Compose，AGSL 需 API 33+
+    implementation("io.github.fletchmckee.liquid:liquid:0.3.1")
+
+    // 3.4.15：LX 自定义音源脚本宿主（QuickJS 引擎，ES2020 + Promise）
+    // 仅用于本地歌曲的歌词/封面补全，不取播放地址、不登录。
+    implementation("io.github.taoweiji.quickjs:quickjs-android:1.4.6")
+}

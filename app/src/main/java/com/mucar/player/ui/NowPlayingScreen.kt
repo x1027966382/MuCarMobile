@@ -552,6 +552,48 @@ fun NowPlayingScreen(
             }
         }
 
+        // ---- 可复用片段：更多菜单（歌名行圆钮与底部图标行共用） ----
+        @Composable
+        fun MoreMenu(expanded: Boolean, onDismiss: () -> Unit) {
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = onDismiss,
+                ) {
+                    @Composable fun item(label: String, onClick: () -> Unit) {
+                        DropdownMenuItem(
+                            text = { Text(label, style = MaterialTheme.typography.bodyMedium) },
+                            onClick = { onDismiss(); onClick() },
+                        )
+                    }
+                    item(if (isFavorite) "取消收藏" else "收藏") { onToggleFavorite() }
+                    item("歌曲评论") {
+                        scope.launch { pagerState.animateScrollToPage(3) }
+                        onLoadComments()
+                    }
+                    item(if (vinylMode) "切换为方形封面" else "切换为黑胶封面") {
+                        vinylMode = !vinylMode
+                    }
+                    item(if (showTranslation) "关闭歌词翻译" else "开启歌词翻译 / 双语") { onToggleTranslation() }
+                    HorizontalDivider()
+                    item("音效") { onOpenEffects() }
+                    item(if (matchUi.running) "在线匹配中…" else "在线匹配") {
+                        showMatch = true
+                        matchTitle = song?.title.orEmpty()
+                        matchArtist = song?.artist.orEmpty()
+                        editQuery = false
+                        onMatchOnline(matchTitle, matchArtist)
+                    }
+                    item("歌曲详情") { onShowDetail() }
+                    item(
+                        if (sleepRemainSec != null) "睡眠定时 · 剩余 " + formatDuration(sleepRemainSec * 1000L)
+                        else "睡眠定时"
+                    ) { showSleepDialog = true }
+                    HorizontalDivider()
+                    item("在线设置 / 音源") { onOpenOnlineSettings() }
+                }
+
+        }
+
         // ---- 可复用片段：曲目信息 ----
         @Composable
         fun TrackInfo() {
@@ -794,48 +836,6 @@ fun NowPlayingScreen(
                     modifier = Modifier.size(18.dp),
                 )
             }
-        }
-
-        // ---- 可复用片段：更多菜单（歌名行圆钮与底部图标行共用） ----
-        @Composable
-        fun MoreMenu(expanded: Boolean, onDismiss: () -> Unit) {
-                DropdownMenu(
-                    expanded = expanded,
-                    onDismissRequest = onDismiss,
-                ) {
-                    @Composable fun item(label: String, onClick: () -> Unit) {
-                        DropdownMenuItem(
-                            text = { Text(label, style = MaterialTheme.typography.bodyMedium) },
-                            onClick = { onDismiss(); onClick() },
-                        )
-                    }
-                    item(if (isFavorite) "取消收藏" else "收藏") { onToggleFavorite() }
-                    item("歌曲评论") {
-                        scope.launch { pagerState.animateScrollToPage(3) }
-                        onLoadComments()
-                    }
-                    item(if (vinylMode) "切换为方形封面" else "切换为黑胶封面") {
-                        vinylMode = !vinylMode
-                    }
-                    item(if (showTranslation) "关闭歌词翻译" else "开启歌词翻译 / 双语") { onToggleTranslation() }
-                    HorizontalDivider()
-                    item("音效") { onOpenEffects() }
-                    item(if (matchUi.running) "在线匹配中…" else "在线匹配") {
-                        showMatch = true
-                        matchTitle = song?.title.orEmpty()
-                        matchArtist = song?.artist.orEmpty()
-                        editQuery = false
-                        onMatchOnline(matchTitle, matchArtist)
-                    }
-                    item("歌曲详情") { onShowDetail() }
-                    item(
-                        if (sleepRemainSec != null) "睡眠定时 · 剩余 " + formatDuration(sleepRemainSec * 1000L)
-                        else "睡眠定时"
-                    ) { showSleepDialog = true }
-                    HorizontalDivider()
-                    item("在线设置 / 音源") { onOpenOnlineSettings() }
-                }
-
         }
 
         // ---- 可复用片段：底部图标行（歌词 / 队列 / 更多），无文字标签 ----

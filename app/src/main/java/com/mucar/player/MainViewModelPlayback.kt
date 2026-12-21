@@ -41,6 +41,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.random.Random
 
 // MainViewModel 拆分：MainViewModelPlayback.kt（扩展函数，逻辑与原 MainViewModel.kt 逐行一致）
 

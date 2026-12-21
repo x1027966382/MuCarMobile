@@ -17,7 +17,6 @@ import java.net.URL
  *
  * ## 为什么要接它（GitHub 调研 + 本机实测）
  *
- * - [LRCLIB#127](https://github.com/tranxuanthang/lrclib/issues/127)：LRCLIB 官方目前**不托管翻译歌词**，
  *   理由是译文主观、审核成本高、且属于衍生作品。所以译文只能另找源。
  * - [dsh-music-player 可行性报告](https://github.com/kendu76/dsh-music-player/blob/main/docs/netease-integration-research.md)：
  *   `GET /api/song/lyric?id=&lv=-1&kv=-1&tv=-1` 匿名可拿 `lrc.lyric`（原文）、

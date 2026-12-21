@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -113,6 +114,10 @@ object OnlineStore {
     private const val READ_TIMEOUT = 8_000
     private const val NEGATIVE_TTL_MS = 6 * 60 * 60 * 1000L
     private const val INFLIGHT_WAIT_MS = 25_000L
+    /** 竞速合格线：歌名(≤100)+歌手(60)+时长(≤50) 打分体系下 150≈三者基本吻合 */
+    private const val QUALIFIED_SCORE = 150
+    /** 首个合格命中后等其余源收尾的宽限，超时取消慢源 */
+    private const val RACE_GRACE_MS = 350L
 
     private val inFlight = ConcurrentHashMap<Long, CompletableDeferred<Result>>()
 
@@ -242,11 +247,35 @@ object OnlineStore {
 
         if (needLyrics || needMeta || needIds) {
             val started = android.os.SystemClock.elapsedRealtime()
-            // 3.4.7 P1：四个来源并发搜索，各自带独立短超时；网络故障按平台熔断冷却。
+            // 1.4.4 竞速：四源并发搜索；任一源先给出合格命中（打分≥150，
+            // 即歌名+歌手+时长基本吻合）后只再等 350ms 宽限收齐其余已完成结果，
+            // 慢源直接取消，不再等最慢的那个。无合格命中时等全部完成（各自短超时+熔断）。
             val outcomes: Map<String, SourceOutcome> = coroutineScope {
-                SourceRegistry.all.map { src ->
-                    async { src.id to guardedSearch(src, song) }
-                }.associate { it.await() }
+                val jobs = SourceRegistry.all.map { src ->
+                    src.id to async { guardedSearch(src, song) }
+                }
+                var graceDeadline = Long.MAX_VALUE
+                while (jobs.any { !it.second.isCompleted }) {
+                    var qualified = false
+                    for ((_, job) in jobs) {
+                        if (!job.isCompleted) continue
+                        val out = runCatching { job.await() }.getOrNull() ?: continue
+                        if (out.hit != null && out.score >= QUALIFIED_SCORE) { qualified = true; break }
+                    }
+                    if (qualified && graceDeadline == Long.MAX_VALUE) {
+                        graceDeadline = android.os.SystemClock.elapsedRealtime() + RACE_GRACE_MS
+                    }
+                    if (android.os.SystemClock.elapsedRealtime() >= graceDeadline) break
+                    delay(25)
+                }
+                jobs.mapNotNull { (sid, job) ->
+                    if (job.isCompleted) {
+                        runCatching { sid to job.await() }.getOrNull()
+                    } else {
+                        job.cancel()
+                        null
+                    }
+                }.toMap()
             }
             val hits = LinkedHashMap<String, SourceHit>()
             val notes = mutableListOf<String>()
@@ -277,14 +306,14 @@ object OnlineStore {
                 val lrcMap: Map<String, String> = fetchFromSources<String>(hits) { src, h ->
                     guardedFetch<String>(src) { src.lyric(h) }
                 }
-                var picked: Pair<String, String>? = null
-                for (sid in LYRIC_ORDER) {
-                    val v = lrcMap[sid]
-                    if (!v.isNullOrBlank()) {
-                        picked = sid to v
-                        break
-                    }
-                }
+                // 1.4.4 逐字优先：按歌词质量选（逐字 > 带时间轴 > 纯文本），
+                // 同质量按 LYRIC_ORDER 平台优先级，不再固定顺序先到先得。
+                val picked: Pair<String, String>? = lrcMap.entries
+                    .filter { it.value.isNotBlank() }
+                    .maxWithOrNull(
+                        compareBy<Map.Entry<String, String>> { lyricQuality(it.value) }
+                            .thenBy { -LYRIC_ORDER.indexOf(it.key).let { i -> if (i < 0) 99 else i } }
+                    )?.let { it.key to it.value }
                 if (picked != null) {
                     val (sid, text) = picked
                     val lines = LrcParser.parse(text).orEmpty()
@@ -366,6 +395,17 @@ object OnlineStore {
     /** 3.4.7：歌词与封面分别有自己的优先级；并发取回后按序选第一个有效结果 */
     private val LYRIC_ORDER = listOf(SourceIds.QQ, SourceIds.NETEASE, SourceIds.KUGOU, SourceIds.KUWO)
     private val COVER_ORDER = listOf(SourceIds.NETEASE, SourceIds.QQ, SourceIds.KUGOU, SourceIds.KUWO)
+
+    /** 歌词质量分：逐字(3) > 带时间轴(2) > 纯文本(1) > 空(0) */
+    private fun lyricQuality(lrc: String): Int {
+        val lines = LrcParser.parse(lrc).orEmpty()
+        return when {
+            lines.isEmpty() -> 0
+            lines.any { it.words.isNotEmpty() } -> 3
+            lines.any { it.timeMs > 0 } -> 2
+            else -> 1
+        }
+    }
 
     /** 单来源搜索：冷却跳过 → 短超时 → 网络故障按平台熔断 */
     private suspend fun guardedSearch(src: OnlineSource, song: Song): SourceOutcome {

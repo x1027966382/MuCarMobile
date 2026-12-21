@@ -196,6 +196,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun transitionModeName(): String = Prefs.transitionModeName(_transitionMode.value)
 
+    /** 智能混音：对拍切入 + EQ 交接，分析不稳自动回退普通交叉 */
+    internal val _autoMix = MutableStateFlow(Prefs.autoMix)
+    val autoMix: StateFlow<Boolean> = _autoMix.asStateFlow()
+
+    fun setAutoMix(enabled: Boolean) {
+        Prefs.autoMix = enabled
+        _autoMix.value = enabled
+        com.mucar.player.player.CrossfadeEngine.cancel()
+    }
+
     /** 整张专辑内不做交叉（Apple Music 行为） */
     internal val _albumGapless = MutableStateFlow(Prefs.albumGapless)
     val albumGapless: StateFlow<Boolean> = _albumGapless.asStateFlow()

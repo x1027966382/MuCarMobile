@@ -13,7 +13,11 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.mucar.player.audio.AudioEffectEngine
 import com.mucar.player.audio.CarPresets
+import com.mucar.player.audio.AutoMixPlan
+import com.mucar.player.audio.BeatAnalysis
 import com.mucar.player.audio.DownsampleAudioProcessor
+import com.mucar.player.audio.EqHandoverProcessor
+import com.mucar.player.audio.TrackBeatAnalyzer
 import com.mucar.player.audio.GainAudioProcessor
 import com.mucar.player.data.AppLog
 import com.mucar.player.data.Prefs
@@ -142,6 +146,9 @@ object CrossfadeEngine {
     /** 提前多少毫秒把下一首在次级播放器上准备好 */
     private const val PRELOAD_LEAD_MS = 4_000L
 
+    /** 智能混音提前分析窗口：歌尾前 fade+预加载+20s 开始后台解码分析 */
+    private const val ANALYSIS_LEAD_MS = 20_000L
+
     /** 曲线日志采样间隔，避免每 16ms 刷屏 */
     private const val LOG_SAMPLE_MS = 200L
 
@@ -153,6 +160,16 @@ object CrossfadeEngine {
 
     /** 次级播放器的 PCM 增益处理器，与 [PlayerHolder.gainProcessor] 配对 */
     private var secondaryGain: GainAudioProcessor? = null
+
+    /** 次级播放器的 EQ 交接处理器，与 [PlayerHolder.eqProcessor] 配对（智能混音） */
+    private var secondaryEq: EqHandoverProcessor? = null
+
+    /** 智能混音：当前曲->下一首的对拍计划（分析完成才有；null=回退普通交叉） */
+    @Volatile
+    private var autoMixPlan: AutoMixPlan? = null
+    @Volatile
+    private var autoMixPairKey: String = ""
+    private var analysisJob: Job? = null
 
     /** 次级播放器上的音效，参数跟主播放器同步，避免淡入那几秒音色突变 */
     private var secondaryEffects: AudioEffectEngine? = null
@@ -261,6 +278,10 @@ object CrossfadeEngine {
     fun cancel() {
         // 用户手动切歌/暂停：立刻解除元数据静默期，界面不再「愣一下」才刷新
         quietMetaUntil = 0L
+        analysisJob?.cancel()
+        analysisJob = null
+        autoMixPlan = null
+        autoMixPairKey = ""
         keepSecondary = false
         emergencyHold = false
         preloadJob?.cancel()
@@ -307,6 +328,8 @@ object CrossfadeEngine {
         preloadedId = null
         try {
             PlayerHolder.gainProcessor.snapTo(1f)
+            PlayerHolder.eqProcessor.snapToBypass()
+            secondaryEq?.snapToBypass()
             PlayerHolder.playerOrNull?.volume = 1f
         } catch (t: Throwable) {
             AppLog.e(LOG_TAG, "复位主增益异常", t)
@@ -338,6 +361,7 @@ object CrossfadeEngine {
         effectsSessionId = 0
         effectsSignature = ""
         secondaryGain = null
+        secondaryEq = null
         preloadedId = null
         preloadJob?.cancel()
         preloadJob = null
@@ -408,11 +432,26 @@ object CrossfadeEngine {
 
         val duration = main.duration
         val remaining = duration - main.currentPosition
+        val leadMs = handoffLeadMs(fadeMs)
 
-        if (remaining > fadeMs) {
+        // 智能混音：提前 20 秒在后台分析两首歌的节拍并规划对拍点。
+        // 分析没赶上/不稳时 autoMixPlan 为 null，下面完全走普通交叉路径。
+        var plan: AutoMixPlan? = null
+        if (mode == Prefs.TRANSITION_MIX && Prefs.autoMix) {
+            val ni = main.nextMediaItemIndex
+            val nextItem = if (ni >= 0) runCatching { main.getMediaItemAt(ni) }.getOrNull() else null
+            if (nextItem != null && remaining in (fadeMs + PRELOAD_LEAD_MS + 1)..(fadeMs + PRELOAD_LEAD_MS + ANALYSIS_LEAD_MS)) {
+                ensureAutoMixPlan(main, nextItem, duration, fadeMs, leadMs)
+                plan = autoMixPlan?.takeIf { autoMixPairKey == pairKey(main, nextItem) }
+            }
+        }
+        // 实际启动阈值：有计划时按小节边界对齐的 startAtPos，否则名义 fadeMs
+        val startRemaining = plan?.let { duration - it.startAtPosMs } ?: fadeMs
+
+        if (remaining > startRemaining) {
             // 还没到交叉点。混音模式顺便把下一首在次级上「静音热起来」，
             // 这样交叉开始那一刻它已经能出声，不会出现「主在淡出、次级还在解」的空窗。
-            if (mode == Prefs.TRANSITION_MIX && remaining <= fadeMs + PRELOAD_LEAD_MS) {
+            if (mode == Prefs.TRANSITION_MIX && remaining <= startRemaining + PRELOAD_LEAD_MS) {
                 val ni = main.nextMediaItemIndex
                 if (ni >= 0) {
                     val item = runCatching { main.getMediaItemAt(ni) }.getOrNull()
@@ -431,12 +470,65 @@ object CrossfadeEngine {
 
         // ---- 混音 ----
         // 3.4.6：提前量按衔接时长自适应，短衔接不提前到曲线尚未开始。
-        val leadMs = handoffLeadMs(fadeMs)
         if (remaining <= leadMs) return
         val nextIndex = main.nextMediaItemIndex
         if (nextIndex < 0) return
         val nextItem = runCatching { main.getMediaItemAt(nextIndex) }.getOrNull() ?: return
-        startMix(main, nextIndex, nextItem, leadMs)
+        startMix(main, nextIndex, nextItem, leadMs, plan)
+    }
+
+    private fun pairKey(main: ExoPlayer, nextItem: MediaItem): String =
+        (main.currentMediaItem?.mediaId ?: "?") + "->" + nextItem.mediaId +
+            "@" + Prefs.crossfadeSeconds
+
+    /**
+     * 后台分析当前曲尾部 + 下一曲头部的节拍，规划对拍过渡。
+     * 同一对歌只分析一次；结果缓存到磁盘（TrackBeatAnalyzer），
+     * 之后同一首歌直接命中缓存。任何失败都只是没有计划，回退普通交叉。
+     */
+    private fun ensureAutoMixPlan(
+        main: ExoPlayer,
+        nextItem: MediaItem,
+        durationMs: Long,
+        fadeMs: Long,
+        leadMs: Long,
+    ) {
+        val key = pairKey(main, nextItem)
+        if (key == autoMixPairKey) return
+        if (analysisJob?.isActive == true) return
+        val ctx = appContext ?: return
+        val curUri = main.currentMediaItem?.localConfiguration?.uri
+        val nextUri = nextItem.localConfiguration?.uri
+        val nextDur = runCatching {
+            val window = Timeline.Window()
+            main.currentTimeline.getWindow(main.nextMediaItemIndex, window)
+            window.durationMs
+        }.getOrDefault(C.TIME_UNSET)
+        autoMixPairKey = key
+        autoMixPlan = null
+        val s = scope ?: return
+        analysisJob = s.launch(Dispatchers.IO) {
+            val curGrid = TrackBeatAnalyzer.analyzeTail(ctx, curUri, durationMs)
+            val nextGrid = if (nextDur > 0) {
+                TrackBeatAnalyzer.analyzeHead(ctx, nextUri, nextDur)
+            } else null
+            val plan = if (curGrid != null && nextGrid != null) {
+                BeatAnalysis.planTransition(curGrid, nextGrid, durationMs, fadeMs, leadMs)
+            } else null
+            if (autoMixPairKey == key) {
+                autoMixPlan = plan
+                if (plan != null) {
+                    AppLog.i(
+                        LOG_TAG,
+                        "智能混音计划：${"%.1f".format(plan.currentBpm)}->${"%.1f".format(plan.nextBpm)}BPM " +
+                            "startAt=${plan.startAtPosMs} nextStart=${plan.nextStartPosMs} " +
+                            "alignAt=${plan.alignAtPosMs} fade=${plan.fadeMs}ms",
+                    )
+                } else {
+                    AppLog.i(LOG_TAG, "智能混音无计划(节拍不稳/在线流)，回退普通交叉")
+                }
+            }
+        }
     }
 
     /**
@@ -625,7 +717,7 @@ object CrossfadeEngine {
 
     // ---------------- 模式二：混音（双播放器交叉淡化） ----------------
 
-    private fun startMix(main: ExoPlayer, nextIndex: Int, nextItem: MediaItem, leadMs: Long) {
+    private fun startMix(main: ExoPlayer, nextIndex: Int, nextItem: MediaItem, leadMs: Long, plan: AutoMixPlan?) {
         val s = scope ?: return
         job = s.launch {
             var sg: GainAudioProcessor? = null
@@ -636,7 +728,8 @@ object CrossfadeEngine {
                 val title = nextItem.mediaMetadata.title?.toString().orEmpty()
                 AppLog.i(
                     LOG_TAG,
-                    "混音触发：$title idx=$nextIndex pos=${main.currentPosition} " +
+                    "混音触发${if (plan != null) "(智能混音 ${"%.0f".format(plan.currentBpm)}->${"%.0f".format(plan.nextBpm)}BPM nextStart=${plan.nextStartPosMs})" else ""}：" +
+                        "$title idx=$nextIndex pos=${main.currentPosition} " +
                         "dur=${main.duration} lead=${leadMs}ms " +
                         "warm=${preloadedId == nextItem.mediaId} " +
                         "主fmt=${PlayerHolder.gainProcessor.lastConfig}",
@@ -651,7 +744,7 @@ object CrossfadeEngine {
                         sec.stop()
                         sec.clearMediaItems()
                         sg.snapTo(0f)
-                        sec.setMediaItem(nextItem)
+                        sec.setMediaItem(nextItem, plan?.nextStartPosMs ?: 0L)
                         sec.playbackParameters = main.playbackParameters
                         sec.prepare()
                         sec.playWhenReady = true
@@ -674,7 +767,7 @@ object CrossfadeEngine {
                 } else {
                     preloadedId = null
                     val ok = try {
-                        sec.seekTo(0L)
+                        sec.seekTo(plan?.nextStartPosMs ?: 0L)
                         sec.playbackParameters = main.playbackParameters
                         sg.snapTo(0f)
                         sec.playWhenReady = true
@@ -769,6 +862,14 @@ object CrossfadeEngine {
                     val p = ((pos - fadeStartPos).toFloat() / total).coerceIn(0f, 1f)
                     val (out, into) = gains(p)
                     applyGains(out, into, "mix", p)
+                    if (plan != null) {
+                        // EQ 交接：低频先换、高频后换（见 BeatAnalysis.eqGains）
+                        val eq = BeatAnalysis.eqGains(p)
+                        PlayerHolder.eqProcessor.lowGain = eq[0]
+                        PlayerHolder.eqProcessor.highGain = eq[1]
+                        secondaryEq?.lowGain = eq[2]
+                        secondaryEq?.highGain = eq[3]
+                    }
                     val rem = main.duration - pos
                     if (rem <= leadMs || p >= 0.999f ||
                         main.playbackState == Player.STATE_ENDED
@@ -829,6 +930,9 @@ object CrossfadeEngine {
         }
 
         if (!alive()) return
+        // 交接后两路是同一首歌，EQ 必须直通，否则主播放器会带着半截低频继续播
+        PlayerHolder.eqProcessor.snapToBypass()
+        secondaryEq?.snapToBypass()
         val secNow = runCatching { sec.currentPosition }.getOrDefault(0L)
         val secDur = runCatching { sec.duration }.getOrDefault(C.TIME_UNSET)
         // 留 1.5s 余量，避免预测 target 顶到曲目末尾导致主永远无法「位置前进」
@@ -1045,6 +1149,8 @@ object CrossfadeEngine {
         }
         try {
             PlayerHolder.gainProcessor.snapTo(1f)
+            PlayerHolder.eqProcessor.snapToBypass()
+            secondaryEq?.snapToBypass()
             PlayerHolder.playerOrNull?.volume = 1f
         } catch (t: Throwable) {
             AppLog.e(LOG_TAG, "收尾恢复主增益异常", t)
@@ -1140,7 +1246,11 @@ object CrossfadeEngine {
             }
             if (awaitPrepared(sec, 2_000L)) {
                 try {
-                    sec.seekTo(0L)
+                    // 智能混音计划已知时直接定位到对拍切入点，交接瞬间零 seek
+                    val planPos = autoMixPlan?.takeIf {
+                        autoMixPairKey == pairKey(main, nextItem)
+                    }?.nextStartPosMs ?: 0L
+                    sec.seekTo(planPos)
                     sg.snapTo(0f)
                 } catch (t: Throwable) {
                     AppLog.e(LOG_TAG, "预加载复位异常", t)
@@ -1198,6 +1308,9 @@ object CrossfadeEngine {
         val gain = GainAudioProcessor()
         gain.snapTo(0f)
         secondaryGain = gain
+        val eq = EqHandoverProcessor()
+        eq.snapToBypass()
+        secondaryEq = eq
         val renderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
                 context: Context,
@@ -1208,7 +1321,7 @@ object CrossfadeEngine {
                     .setEnableFloatOutput(floatOutput)
                     // float 输出会跳过用户处理器链；offload 也会整条绕过，两者都必须关
                     .setAudioOffloadSupportProvider(PlayerHolder.offloadDisabled)
-                    .setAudioProcessors(arrayOf(downsample, gain))
+                    .setAudioProcessors(arrayOf(downsample, eq, gain))
                     .build()
             }
         }.setEnableDecoderFallback(true)
@@ -1276,6 +1389,10 @@ object CrossfadeEngine {
                 append("，次级${if (secondary != null) "已就绪" else "未创建"}")
                 append("，预加载${if (preloadedId != null) "就绪" else "无"}")
                 append("，同专辑不交叉${if (Prefs.albumGapless) "开" else "关"}")
+                append("，智能混音${if (Prefs.autoMix) "开" else "关"}")
+                autoMixPlan?.let {
+                    append("(计划 ${"%.0f".format(it.currentBpm)}->${"%.0f".format(it.nextBpm)}BPM align@${it.alignAtPosMs})")
+                }
                 append("，次级增益 ${sg?.let { f3(it.gain) } ?: "无"} / ${sg?.lastConfig ?: "无"}")
                 append("，上次衔接次级处理 ${framesAtEnd - framesAtStart} 帧")
             }

@@ -24,6 +24,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
@@ -80,7 +82,7 @@ fun AmbientBackdrop(
 
     // 主题感知的底色：浅色主题用浅灰蓝作玻璃采样源，避免浅色界面配深色 Dock 的割裂
     val isDark = LocalIsDarkTheme.current
-    val bgBase = if (isDark) Color(0xFF08080B) else Color(0xFFEEF1F8)
+    val bgBase = if (isDark) Color(0xFF000000) else Color(0xFFFFFFFF)
 
     Box(
         modifier = modifier
@@ -96,12 +98,16 @@ fun AmbientBackdrop(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        // Apple Music 风 v3：背景降饱和，氛围不抢主体
+                        colorFilter = ColorFilter.colorMatrix(
+                            ColorMatrix().apply { setToSaturation(0.55f) }
+                        ),
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
                                 scaleX = 1.4f
                                 scaleY = 1.4f
-                                alpha = if (isDark) 0.55f else 0.30f
+                                alpha = if (isDark) 0.38f else 0.16f
                                 renderEffect = android.graphics.RenderEffect
                                     .createBlurEffect(72f, 72f, android.graphics.Shader.TileMode.CLAMP)
                                     .asComposeRenderEffect()
@@ -115,13 +121,13 @@ fun AmbientBackdrop(
                         .background(
                             Brush.verticalGradient(
                                 if (isDark) listOf(
-                                    accent.glow.copy(alpha = 0.55f),
-                                    bgBase.copy(alpha = 0.82f),
-                                    bgBase.copy(alpha = 0.94f),
+                                    accent.glow.copy(alpha = 0.30f),
+                                    bgBase.copy(alpha = 0.88f),
+                                    bgBase.copy(alpha = 0.96f),
                                 ) else listOf(
-                                    accent.glow.copy(alpha = 0.28f),
-                                    bgBase.copy(alpha = 0.55f),
-                                    bgBase.copy(alpha = 0.80f),
+                                    accent.glow.copy(alpha = 0.16f),
+                                    bgBase.copy(alpha = 0.68f),
+                                    bgBase.copy(alpha = 0.86f),
                                 ),
                             ),
                         ),
@@ -139,11 +145,11 @@ fun AmbientBackdrop(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer { alpha = (if (isDark) 0.24f else 0.14f) + shift * 0.12f }
+                        .graphicsLayer { alpha = (if (isDark) 0.13f else 0.08f) + shift * 0.06f }
                         .background(
                             Brush.radialGradient(
                                 colors = listOf(
-                                    accent.accent.copy(alpha = 0.45f),
+                                    accent.accent.copy(alpha = 0.26f),
                                     Color.Transparent,
                                 ),
                             ),

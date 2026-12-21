@@ -205,6 +205,15 @@ object Prefs {
      * 因为专辑是一个完整的作品，曲目之间的接缝本来就是作者排好的（尤其古典、概念专辑、
      * 现场录音，很多是首尾相连的）。默认开着。
      */
+    /**
+     * 智能混音（AutoMix）：混音衔接时先分析两首歌的节拍，
+     * 让下一首的强拍落在当前曲的小节边界上，低频先换、高频后换。
+     * 分析不稳（古典/现场/在线流）自动回退普通交叉淡化。默认开。
+     */
+    var autoMix: Boolean
+        get() = if (ready) sp.getBoolean("autoMix", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("autoMix", value).apply() }
+
     var albumGapless: Boolean
         get() = if (ready) sp.getBoolean("albumGapless", true) else true
         set(value) { if (ready) sp.edit().putBoolean("albumGapless", value).apply() }

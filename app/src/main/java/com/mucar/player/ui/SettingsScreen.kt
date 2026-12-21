@@ -120,6 +120,7 @@ fun SettingsScreen(
     crossfadeSeconds: Int = 3,
     transitionMode: Int = 2,
     albumGapless: Boolean = true,
+    autoMix: Boolean = true,
     hiResFloat: Boolean = true,
     onThemeMode: (Int) -> Unit,
     onDynamicColor: (Boolean) -> Unit,
@@ -142,6 +143,7 @@ fun SettingsScreen(
     onCrossfadeSeconds: (Int) -> Unit = {},
     onTransitionMode: (Int) -> Unit = {},
     onAlbumGapless: (Boolean) -> Unit = {},
+    onAutoMix: (Boolean) -> Unit = {},
     onHiResFloat: (Boolean) -> Unit = {},
     onDiagnostics: () -> String = { "" },
     onExportLog: () -> String = { "" },
@@ -439,6 +441,27 @@ fun SettingsScreen(
                                 }
                                 Spacer(Modifier.width(12.dp))
                                 Switch(checked = albumGapless, onCheckedChange = onAlbumGapless)
+                            }
+                            Divider()
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().clickable { onAutoMix(!autoMix) }
+                                    .padding(top = 12.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("智能混音", style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onBackground)
+                                    Text(
+                                        "分析两首歌的节拍，让下一首的强拍落在小节边界上对拍切入，" +
+                                            "低频先换、高频后换(像 Apple Music 的 AutoMix)。" +
+                                            "节拍不稳的歌(古典/现场)会自动回退普通混音；" +
+                                            "首次播放的歌会在后台分析一次并缓存。",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Switch(checked = autoMix, onCheckedChange = onAutoMix)
                             }
                         }
                     }
@@ -755,7 +778,7 @@ fun SettingsScreen(
                         if (text.isBlank()) Toast.makeText(ctx, "暂时没有日志可导出，先播一首歌再试", Toast.LENGTH_SHORT).show()
                         else {
                             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("MuCar log", text.take(200_000)))
+                            cm.setPrimaryClip(ClipData.newPlainText("MuMusic log", text.take(200_000)))
                             Toast.makeText(ctx, "已复制日志到剪贴板", Toast.LENGTH_SHORT).show()
                         }
                     }
@@ -767,10 +790,10 @@ fun SettingsScreen(
                         else runCatching {
                             val send = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "MuCar diagnostic log")
+                                putExtra(Intent.EXTRA_SUBJECT, "MuMusic diagnostic log")
                                 putExtra(Intent.EXTRA_TEXT, text.take(200_000))
                             }
-                            ctx.startActivity(Intent.createChooser(send, "分享 MuCar 日志"))
+                            ctx.startActivity(Intent.createChooser(send, "分享 MuMusic 日志"))
                         }.onFailure { Toast.makeText(ctx, "没有可用的分享应用", Toast.LENGTH_SHORT).show() }
                     }
                 }
@@ -778,7 +801,7 @@ fun SettingsScreen(
                 SectionHeader(icon = Icons.Rounded.Info, title = "关于")
                 SettingsCard(cardColor = card) {
                     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
-                        Text("MuCar ${remember(ctx) {
+                        Text("MuMusic ${remember(ctx) {
                             val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
                             info.versionName ?: "未知版本"
                         }}", style = MaterialTheme.typography.bodyLarge,
@@ -786,7 +809,7 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onBackground)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "MuCar Mobile 是安卓手机本地音乐播放器，支持蓝牙耳机与手环；启用在线补全时并发访问 QQ音乐 / 网易云 / 酷狗音乐 / 酷我音乐四平台匹配歌词、封面与歌曲详情。\n" +
+                            "MuMusic 是安卓手机本地音乐播放器，支持蓝牙耳机与手环；启用在线补全时并发访问 QQ音乐 / 网易云 / 酷狗音乐 / 酷我音乐四平台匹配歌词、封面与歌曲详情。\n" +
                                 "网易云/QQ译文优先；无译文时外语歌词可用 ML Kit 端侧翻译（支持英语、日语、韩语、俄语、阿拉伯语、印地语、希腊语、泰语、希伯来语、孟加拉语等），歌词不上传。中文歌词不会触发翻译，避免出现两行。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -861,10 +884,10 @@ fun SettingsScreen(
     }
 
     notifStatus?.let { text ->
-        InfoDialog(title = "通知自检", text = text, onClose = { notifStatus = null }, ctx = ctx, label = "MuCar notif")
+        InfoDialog(title = "通知自检", text = text, onClose = { notifStatus = null }, ctx = ctx, label = "MuMusic notif")
     }
     diagText?.let { log ->
-        InfoDialog(title = "播放诊断", text = log, onClose = { diagText = null }, ctx = ctx, label = "MuCar diag")
+        InfoDialog(title = "播放诊断", text = log, onClose = { diagText = null }, ctx = ctx, label = "MuMusic diag")
     }
     crashText?.let { log ->
         AlertDialog(
@@ -875,7 +898,7 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("MuCar crash", log))
+                    cm.setPrimaryClip(ClipData.newPlainText("MuMusic crash", log))
                     Toast.makeText(ctx, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
                     crashText = null
                 }) { Text("复制") }
@@ -890,7 +913,7 @@ fun SettingsScreen(
         )
     }
     lyricsStatus?.let { text ->
-        InfoDialog(title = "歌词状态", text = text, onClose = { lyricsStatus = null }, ctx = ctx, label = "MuCar lyrics")
+        InfoDialog(title = "歌词状态", text = text, onClose = { lyricsStatus = null }, ctx = ctx, label = "MuMusic lyrics")
     }
 }
 
@@ -1072,7 +1095,7 @@ private fun JsSourceSection(cardColor: Color) {
     SettingsCard(cardColor = cardColor) {
         ToggleRow(
             title = "启用 JS 音源兜底",
-            subtitle = "导入 LX 格式自定义源脚本，用于网络歌曲在线播放解析(musicUrl)与歌词/封面补全。不登录账号，脚本来自你本地导入，MuCar 不内置、不联网下载。导入时记录 SHA-256 供校验",
+            subtitle = "导入 LX 格式自定义源脚本，用于网络歌曲在线播放解析(musicUrl)与歌词/封面补全。不登录账号，脚本来自你本地导入，MuMusic 不内置、不联网下载。导入时记录 SHA-256 供校验",
             checked = enabled,
             onChange = {
                 enabled = it
@@ -1142,7 +1165,7 @@ private fun JsSourceSection(cardColor: Color) {
         ActionRow(Icons.Rounded.Add, "导入 JS 音源脚本",
             "从本地 .js 文件导入(LX 自定义源格式)。导入即验证能否运行") { filePicker.launch("*/*") }
         Text(
-            text = "提示：搜索到的网络歌曲会按音源优先级依次调用脚本的 musicUrl 解析直链播放。脚本由第三方编写，MuCar 已记录 SHA-256 供你核对完整性，但无法校验其内容，请自行判断可信度。",
+            text = "提示：搜索到的网络歌曲会按音源优先级依次调用脚本的 musicUrl 解析直链播放。脚本由第三方编写，MuMusic 已记录 SHA-256 供你核对完整性，但无法校验其内容，请自行判断可信度。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),

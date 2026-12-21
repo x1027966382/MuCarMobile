@@ -367,7 +367,7 @@ object MusicLibraryProvider {
                 .setMediaId("")
                 .setMediaMetadata(
                     MediaMetadata.Builder()
-                        .setTitle("MuCar 曲库")
+                        .setTitle("MuMusic 曲库")
                         .setIsBrowsable(true)
                         .setIsPlayable(false)
                         .setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)

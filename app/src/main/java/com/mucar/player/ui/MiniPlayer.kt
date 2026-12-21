@@ -82,16 +82,16 @@ fun MiniPlayer(
                 modifier = Modifier
                     .padding(start = 16.dp, end = 16.dp, top = 9.dp)
                     .fillMaxWidth()
-                    .height(3.dp)
+                    .height(2.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(barProgress)
-                        .height(3.dp)
+                        .height(2.dp)
                         .clip(RoundedCornerShape(2.dp))
-                        .background(MaterialTheme.colorScheme.primary),
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)),
                 )
             }
             Row(
@@ -100,7 +100,7 @@ fun MiniPlayer(
                     .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AlbumArt(song = song, modifier = Modifier.size(44.dp), corner = 14.dp)
+                AlbumArt(song = song, modifier = Modifier.size(44.dp), corner = 8.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -132,7 +132,7 @@ fun MiniPlayer(
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (isPlaying) "暂停" else "播放",
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(28.dp),
                     )
                 }

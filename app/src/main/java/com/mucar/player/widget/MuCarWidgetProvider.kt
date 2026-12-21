@@ -111,7 +111,7 @@ class MuCarWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_prev, pending(context, ACTION_PREV, 13))
 
             if (item == null) {
-                views.setTextViewText(R.id.widget_title, "MuCar 车载音乐")
+                views.setTextViewText(R.id.widget_title, "MuMusic")
                 views.setTextViewText(R.id.widget_artist, "点开 App 开始播放")
                 views.setImageViewResource(
                     R.id.widget_toggle,

@@ -27,61 +27,61 @@ val LocalAccent = compositionLocalOf { CoverPalette.Default }
 val LocalIsDarkTheme = compositionLocalOf { true }
 
 /** 设计 Token 主色（见 设计Token.md） */
-val TokenPrimary = Color(0xFF4A5FC1)
-val TokenPrimaryDark = Color(0xFFA9B6FF)
-val TokenSecLight = Color(0xFF6F768A)
-val TokenSecDark = Color(0xFF8D94AB)
-val TokenBgLight = Color(0xFFF6F7FB)
-val TokenBgDark = Color(0xFF0D0F14)
+val TokenPrimary = MToken.Accent
+val TokenPrimaryDark = MToken.AccentDark
+val TokenSecLight = MToken.SecLight
+val TokenSecDark = MToken.SecDark
+val TokenBgLight = MToken.BgLight
+val TokenBgDark = MToken.BgDark
 
 private fun schemeFor(accent: Color, glow: Color, dark: Boolean, pureBlack: Boolean) =
     if (dark) {
         darkColorScheme(
-            primary = accent,
+            primary = MToken.AccentDark,
             onPrimary = Color.White,
             primaryContainer = glow,
             onPrimaryContainer = Color.White,
-            secondary = accent.copy(alpha = 0.85f),
+            secondary = MToken.SecDark,
             onSecondary = Color.White,
-            background = if (pureBlack) Color(0xFF000000) else Color(0xFF141821),
+            background = Color(0xFF000000),
             onBackground = Color(0xFFF2F3F7),
-            surface = if (pureBlack) Color(0xFF0A0A0A) else Color(0xFF161A24),
+            surface = if (pureBlack) Color(0xFF0A0A0A) else MToken.GroupedDark,
             onSurface = Color(0xFFF2F3F7),
-            surfaceVariant = if (pureBlack) Color(0xFF141418) else Color(0xFF222228),
+            surfaceVariant = if (pureBlack) Color(0xFF141418) else Color(0xFF2C2C2E),
             onSurfaceVariant = TokenSecDark,
-            outline = Color(0xFF3A3A40),
-            outlineVariant = Color(0xFF26262B),
+            outline = MToken.SeparatorDark,
+            outlineVariant = Color(0xFF2C2C2E),
             surfaceTint = Color.Transparent,
         )
     } else {
         lightColorScheme(
-            primary = accent,
+            primary = MToken.Accent,
             onPrimary = Color.White,
             primaryContainer = glow,
-            onPrimaryContainer = Color(0xFF101A33),
-            secondary = accent.copy(alpha = 0.85f),
+            onPrimaryContainer = Color.White,
+            secondary = MToken.SecLight,
             onSecondary = Color.White,
             background = TokenBgLight,
-            onBackground = Color(0xFF1A1C24),
+            onBackground = MToken.LabelLight,
             surface = Color(0xFFFFFFFF),
-            onSurface = Color(0xFF1A1C24),
-            surfaceVariant = Color(0xFFE8EAF2),
+            onSurface = MToken.LabelLight,
+            surfaceVariant = MToken.GroupedLight,
             onSurfaceVariant = TokenSecLight,
-            outline = Color(0xFFC9CDD8),
-            outlineVariant = Color(0xFFDDE0EA),
+            outline = MToken.SeparatorLight,
+            outlineVariant = Color(0xFFE5E5EA),
             surfaceTint = Color.Transparent,
         )
     }
 
 private val AppTypography = Typography(
-    headlineLarge = TextStyle(fontSize = 26.sp, fontWeight = FontWeight.Bold, lineHeight = 32.sp, letterSpacing = (-0.5f).sp),
-    headlineMedium = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, lineHeight = 28.sp),
-    headlineSmall = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, lineHeight = 24.sp),
-    titleLarge = TextStyle(fontSize = 19.sp, fontWeight = FontWeight.SemiBold, lineHeight = 25.sp),
-    titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 21.sp),
-    titleSmall = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium, lineHeight = 19.sp),
-    bodyLarge = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal, lineHeight = 21.sp),
-    bodyMedium = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Normal, lineHeight = 20.sp),
+    headlineLarge = TextStyle(fontSize = 34.sp, fontWeight = FontWeight.Bold, lineHeight = 41.sp, letterSpacing = (-0.5f).sp),
+    headlineMedium = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, lineHeight = 34.sp, letterSpacing = (-0.4f).sp),
+    headlineSmall = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.Bold, lineHeight = 28.sp),
+    titleLarge = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, lineHeight = 25.sp),
+    titleMedium = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp),
+    titleSmall = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp),
+    bodyLarge = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.Normal, lineHeight = 22.sp),
+    bodyMedium = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal, lineHeight = 20.sp),
     bodySmall = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Normal, lineHeight = 18.sp),
     labelLarge = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 19.sp),
     labelMedium = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp),

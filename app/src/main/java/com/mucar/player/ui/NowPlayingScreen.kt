@@ -1,7 +1,6 @@
 package com.mucar.player.ui
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,7 +10,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -20,7 +18,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,28 +36,25 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FavoriteBorder
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.VolumeDown
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Repeat
-import androidx.compose.material.icons.rounded.RepeatOne
-import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
-import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -74,6 +68,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,6 +76,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -99,7 +95,6 @@ import com.mucar.player.data.Lyrics
 import com.mucar.player.data.Song
 import com.mucar.player.data.online.CommentStore
 import com.mucar.player.data.online.QqStore
-import com.mucar.player.ui.hig.GlassStyle.glassBar
 import com.mucar.player.ui.theme.LocalAccent
 import com.mucar.player.ui.theme.LocalDeviceProfile
 import com.mucar.player.ui.theme.TABULAR_NUM_FONT_FEATURE
@@ -168,8 +163,9 @@ fun NowPlayingScreen(
     }
     var showSleepDialog by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var showTitleMoreMenu by remember { mutableStateOf(false) }
     // 3.4.10：封面页显示黑胶唱片（默认开），点「词/碟」按钮可在黑胶与歌词间一键切换。
-    var vinylMode by remember { mutableStateOf(true) }
+    var vinylMode by remember { mutableStateOf(false) } // Apple Music 风：默认方形大封面，黑胶在更多菜单切换
     val pagerState = rememberPagerState(initialPage = 1, pageCount = { 4 })
     val showComments = pagerState.currentPage == 3
     val scope = rememberCoroutineScope()
@@ -203,18 +199,6 @@ fun NowPlayingScreen(
     val liveProgress = if (total > 0L) (position.toFloat() / total).coerceIn(0f, 1f) else 0f
     val shown = drag ?: liveProgress
 
-    // 心形收藏弹跳
-    val heartScale = remember { Animatable(1f) }
-    LaunchedEffect(isFavorite) {
-        if (isFavorite) {
-            heartScale.snapTo(0.5f)
-            heartScale.animateTo(
-                1f,
-                spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-            )
-        }
-    }
-
     // 播放/暂停按钮切换的弹跳
     val playScale by animateFloatAsState(
         targetValue = if (isPlaying) 1f else 0.92f,
@@ -234,66 +218,21 @@ fun NowPlayingScreen(
         // ---- 可复用片段：顶栏 ----
         @Composable
         fun TopBar() {
-            Row(
+            // Apple Music 风 v2：顶部只留抓手横条，下滑/点按收起；其余入口移到底部图标行与「…」菜单
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(top = 10.dp, bottom = 2.dp)
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center,
             ) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "收起", tint = npFg)
-                }
                 Box(
-                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    PlayerPageTabs(
-                        selectedPage = pagerState.currentPage,
-                        onSelect = { page -> scope.launch { pagerState.animateScrollToPage(page) } },
-                    )
-                }
-                IconButton(onClick = onToggleFavorite) {
-                    Icon(
-                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = "收藏",
-                        tint = if (isFavorite) npAccent else npDim,
-                        modifier = Modifier.graphicsLayer {
-                            scaleX = heartScale.value
-                            scaleY = heartScale.value
-                        },
-                    )
-                }
-                // 视觉方案 v2：顶栏「···」更多菜单，聚合评论 / 翻译 / 真实音质 / 队列 / 音源切换 / 详情
-                Box {
-                    IconButton(onClick = { showMoreMenu = true }) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "更多", tint = npFg)
-                    }
-                    DropdownMenu(
-                        expanded = showMoreMenu,
-                        onDismissRequest = { showMoreMenu = false },
-                    ) {
-                        @Composable fun item(label: String, onClick: () -> Unit) {
-                            DropdownMenuItem(
-                                text = { Text(label, style = MaterialTheme.typography.bodyMedium) },
-                                onClick = { showMoreMenu = false; onClick() },
-                            )
-                        }
-                        item("歌曲评论") {
-                            scope.launch { pagerState.animateScrollToPage(3) }
-                            onLoadComments()
-                        }
-                        item(if (vinylMode) "切换为方形封面" else "切换为黑胶封面") {
-                            vinylMode = !vinylMode
-                        }
-                        item(if (showTranslation) "关闭歌词翻译" else "开启歌词翻译 / 双语") { onToggleTranslation() }
-                        HorizontalDivider()
-                        item("队列") { onOpenQueue() }
-                        item("歌曲详情") { onShowDetail() }
-                        item("音效") { onOpenEffects() }
-                        HorizontalDivider()
-                        item("在线设置 / 音源") { onOpenOnlineSettings() }
-                    }
-                }
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(5.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.35f)),
+                )
             }
         }
 
@@ -341,20 +280,29 @@ fun NowPlayingScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentAlignment = Alignment.Center,
                     ) {
+                        val coverScale by animateFloatAsState(
+                            targetValue = if (isPlaying) 1f else 0.88f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow,
+                            ),
+                            label = "coverPlayScale",
+                        )
                         Box(
                             modifier = Modifier
-                                .fillMaxSize(0.9f)
+                                .fillMaxSize(0.94f)
+                                .graphicsLayer { scaleX = coverScale; scaleY = coverScale }
                                 .shadow(
-                                    36.dp,
-                                    RoundedCornerShape(28.dp),
-                                    ambientColor = npAccent.copy(alpha = 0.28f),
-                                    spotColor = npAccent.copy(alpha = 0.2f),
+                                    32.dp,
+                                    RoundedCornerShape(12.dp),
+                                    ambientColor = Color.Black.copy(alpha = 0.45f),
+                                    spotColor = Color.Black.copy(alpha = 0.35f),
                                 ),
                         ) {
                             AlbumArt(
                                 song = target,
                                 modifier = Modifier.fillMaxSize(),
-                                corner = 28.dp,
+                                corner = 12.dp,
                             )
                         }
                     }
@@ -365,7 +313,18 @@ fun NowPlayingScreen(
         // ---- 可复用片段：歌词面板（含右上角译文/对轴胶囊） ----
         @Composable
         fun LyricsPanel(modifier: Modifier = Modifier) {
-            Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            Box(
+                modifier = modifier.background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(
+                            accentSwatch.glow.copy(alpha = 0.32f),
+                            accentSwatch.glow.copy(alpha = 0.12f),
+                            Color.Transparent,
+                        ),
+                    ),
+                ),
+                contentAlignment = Alignment.Center,
+            ) {
                 LyricsView(
                     lyrics = lyrics,
                     positionMs = position,
@@ -611,11 +570,15 @@ fun NowPlayingScreen(
                 label = "trackInfo",
                 modifier = Modifier.fillMaxWidth(),
             ) { target ->
-                Column(horizontalAlignment = Alignment.Start) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    horizontalAlignment = Alignment.Start,
+                    modifier = Modifier.weight(1f),
+                ) {
                     Text(
                         text = target?.title ?: "还没有播放",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Start,
@@ -625,7 +588,8 @@ fun NowPlayingScreen(
                     Spacer(Modifier.height(5.dp))
                     Text(
                         text = target?.let { "${it.artist} · ${it.album}" } ?: "从音乐库里挑一首",
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Normal,
                         color = npDim,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -654,6 +618,46 @@ fun NowPlayingScreen(
                         }
                     }
                 }
+                // Apple Music 风 v3：歌名行右侧星标 + 更多小圆钮
+                Spacer(Modifier.width(12.dp))
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(npFg.copy(alpha = 0.12f))
+                        .clickable(onClick = onToggleFavorite),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                        contentDescription = if (isFavorite) "取消收藏" else "收藏",
+                        tint = if (isFavorite) MaterialTheme.colorScheme.primary else npFg,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(npFg.copy(alpha = 0.12f))
+                            .clickable { showTitleMoreMenu = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreHoriz,
+                            contentDescription = "更多",
+                            tint = npFg,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    MoreMenu(
+                        expanded = showTitleMoreMenu,
+                        onDismiss = { showTitleMoreMenu = false },
+                    )
+                }
+                }
             }
         }
 
@@ -670,9 +674,9 @@ fun NowPlayingScreen(
                 },
                 enabled = total > 0L,
                 colors = SliderDefaults.colors(
-                    thumbColor = npAccent,
-                    activeTrackColor = npAccent,
-                    inactiveTrackColor = npFg.copy(alpha = 0.12f),
+                    thumbColor = npFg,
+                    activeTrackColor = npFg.copy(alpha = 0.85f),
+                    inactiveTrackColor = npFg.copy(alpha = 0.25f),
                 ),
             )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -696,113 +700,190 @@ fun NowPlayingScreen(
         // ---- 可复用片段：播放控制 ----
         @Composable
         fun Controls() {
+            // Apple Music 风 v3：主行只有上一首/播放/下一首三个大图标；
+            // 随机/循环移入队列页顶部（QueueList header）
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onToggleShuffle) {
-                    Icon(
-                        imageVector = Icons.Rounded.Shuffle,
-                        contentDescription = "随机播放",
-                        tint = if (shuffle) npAccent else npDim,
-                        modifier = Modifier.size(26.dp),
-                    )
-                }
-                IconButton(onClick = onPrevious) {
+                IconButton(onClick = onPrevious, modifier = Modifier.size(72.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.SkipPrevious,
                         contentDescription = "上一首",
                         tint = npFg,
-                        modifier = Modifier.size(46.dp),
+                        modifier = Modifier.size(52.dp),
                     )
                 }
+                Spacer(Modifier.width(28.dp))
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(76.dp)
-                        .shadow(24.dp, CircleShape, ambientColor = npAccent.copy(alpha = 0.5f))
+                        .size(84.dp)
                         .graphicsLayer {
                             scaleX = playScale
                             scaleY = playScale
                         }
-                        .background(npAccent, CircleShape)
                         .clickable(onClick = onTogglePlay),
                 ) {
                     Icon(
                         imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (isPlaying) "暂停" else "播放",
-                        tint = Color.White,
-                        modifier = Modifier.size(38.dp),
+                        tint = npFg,
+                        modifier = Modifier.size(64.dp),
                     )
                 }
-                IconButton(onClick = onNext) {
+                Spacer(Modifier.width(28.dp))
+                IconButton(onClick = onNext, modifier = Modifier.size(72.dp)) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
                         contentDescription = "下一首",
                         tint = npFg,
-                        modifier = Modifier.size(46.dp),
-                    )
-                }
-                IconButton(onClick = onCycleRepeat) {
-                    Icon(
-                        imageVector = if (repeatMode == 1) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                        contentDescription = "循环模式",
-                        tint = if (repeatMode == 0) npDim else npAccent,
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(52.dp),
                     )
                 }
             }
         }
 
-        // ---- 可复用片段：底部液态玻璃动作条（列表/页签/在线已移到顶部或更多菜单） ----
+        // ---- 可复用片段：音量滑杆（Apple Music 标志性布局，控制媒体音量） ----
         @Composable
-        fun ActionBar() {
-            Box(
+        fun VolumeSection() {
+            val context = LocalContext.current
+            val audio = remember(context) {
+                context.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+            }
+            val maxVol = remember(audio) {
+                audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            }
+            var volume by remember(audio) {
+                mutableFloatStateOf(
+                    audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toFloat() / maxVol
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Rounded.VolumeDown,
+                    contentDescription = "音量小",
+                    tint = npDim,
+                    modifier = Modifier.size(18.dp),
+                )
+                Slider(
+                    value = volume,
+                    onValueChange = { v ->
+                        volume = v
+                        audio.setStreamVolume(
+                            android.media.AudioManager.STREAM_MUSIC,
+                            (v * maxVol).toInt().coerceIn(0, maxVol),
+                            0,
+                        )
+                    },
+                    colors = SliderDefaults.colors(
+                        thumbColor = npFg,
+                        activeTrackColor = npFg.copy(alpha = 0.85f),
+                        inactiveTrackColor = npFg.copy(alpha = 0.25f),
+                    ),
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                )
+                Icon(
+                    Icons.Rounded.VolumeUp,
+                    contentDescription = "音量大",
+                    tint = npDim,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+
+        // ---- 可复用片段：更多菜单（歌名行圆钮与底部图标行共用） ----
+        @Composable
+        fun MoreMenu(expanded: Boolean, onDismiss: () -> Unit) {
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = onDismiss,
+                ) {
+                    @Composable fun item(label: String, onClick: () -> Unit) {
+                        DropdownMenuItem(
+                            text = { Text(label, style = MaterialTheme.typography.bodyMedium) },
+                            onClick = { onDismiss(); onClick() },
+                        )
+                    }
+                    item(if (isFavorite) "取消收藏" else "收藏") { onToggleFavorite() }
+                    item("歌曲评论") {
+                        scope.launch { pagerState.animateScrollToPage(3) }
+                        onLoadComments()
+                    }
+                    item(if (vinylMode) "切换为方形封面" else "切换为黑胶封面") {
+                        vinylMode = !vinylMode
+                    }
+                    item(if (showTranslation) "关闭歌词翻译" else "开启歌词翻译 / 双语") { onToggleTranslation() }
+                    HorizontalDivider()
+                    item("音效") { onOpenEffects() }
+                    item(if (matchUi.running) "在线匹配中…" else "在线匹配") {
+                        showMatch = true
+                        matchTitle = song?.title.orEmpty()
+                        matchArtist = song?.artist.orEmpty()
+                        editQuery = false
+                        onMatchOnline(matchTitle, matchArtist)
+                    }
+                    item("歌曲详情") { onShowDetail() }
+                    item(
+                        if (sleepRemainSec != null) "睡眠定时 · 剩余 " + formatDuration(sleepRemainSec * 1000L)
+                        else "睡眠定时"
+                    ) { showSleepDialog = true }
+                    HorizontalDivider()
+                    item("在线设置 / 音源") { onOpenOnlineSettings() }
+                }
+
+        }
+
+        // ---- 可复用片段：底部图标行（歌词 / 队列 / 更多），无文字标签 ----
+        @Composable
+        fun BottomIconRow() {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .glassBar(),
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    NpAction(
-                        icon = Icons.Rounded.GraphicEq,
-                        label = "音效",
-                        active = true,
-                        onClick = onOpenEffects,
-                        modifier = Modifier.weight(1f),
+                IconButton(onClick = {
+                    scope.launch {
+                        pagerState.animateScrollToPage(if (pagerState.currentPage == 2) 1 else 2)
+                    }
+                }) {
+                    Icon(
+                        Icons.Rounded.Lyrics,
+                        contentDescription = "歌词",
+                        tint = if (pagerState.currentPage == 2) npFg else npDim,
+                        modifier = Modifier.size(24.dp),
                     )
-                    NpAction(
-                        icon = Icons.Rounded.CloudDownload,
-                        label = if (matchUi.running) "匹配中" else "匹配",
-                        active = matchUi.running || matchUi.hasAny,
-                        onClick = {
-                            showMatch = true
-                            matchTitle = song?.title.orEmpty()
-                            matchArtist = song?.artist.orEmpty()
-                            editQuery = false
-                            onMatchOnline(matchTitle, matchArtist)
-                        },
-                        modifier = Modifier.weight(1f),
+                }
+                IconButton(onClick = {
+                    scope.launch {
+                        pagerState.animateScrollToPage(if (pagerState.currentPage == 0) 1 else 0)
+                    }
+                }) {
+                    Icon(
+                        Icons.Rounded.QueueMusic,
+                        contentDescription = "队列",
+                        tint = if (pagerState.currentPage == 0) npFg else npDim,
+                        modifier = Modifier.size(24.dp),
                     )
-                    NpAction(
-                        icon = Icons.Rounded.Info,
-                        label = "详情",
-                        active = false,
-                        onClick = onShowDetail,
-                        modifier = Modifier.weight(1f),
-                    )
-                    NpAction(
-                        icon = Icons.Rounded.Timer,
-                        label = if (sleepRemainSec != null) formatDuration(sleepRemainSec * 1000L) else "定时",
-                        active = sleepRemainSec != null,
-                        onClick = { showSleepDialog = true },
-                        modifier = Modifier.weight(1f),
+                }
+                Box {
+                    IconButton(onClick = { showMoreMenu = true }) {
+                        Icon(
+                            Icons.Rounded.MoreHoriz,
+                            contentDescription = "更多",
+                            tint = npDim,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    MoreMenu(
+                        expanded = showMoreMenu,
+                        onDismiss = { showMoreMenu = false },
                     )
                 }
             }
@@ -855,6 +936,10 @@ fun NowPlayingScreen(
                                 onJump = onJumpQueue,
                                 modifier = Modifier.fillMaxWidth().weight(1f),
                                 showCount = true,
+                                shuffle = shuffle,
+                                repeatMode = repeatMode,
+                                onToggleShuffle = onToggleShuffle,
+                                onCycleRepeat = onCycleRepeat,
                             )
                             2 -> LyricsPanel(modifier = Modifier.fillMaxWidth().weight(1f))
                             3 -> CommentsPanel(modifier = Modifier.fillMaxWidth().weight(1f))
@@ -862,7 +947,8 @@ fun NowPlayingScreen(
                         }
                         ProgressSection()
                         Controls()
-                        ActionBar()
+                        VolumeSection()
+                        BottomIconRow()
                     }
                 }
             }
@@ -890,9 +976,42 @@ fun NowPlayingScreen(
                                 onJump = onJumpQueue,
                                 modifier = Modifier.fillMaxSize(),
                                 showCount = true,
+                                shuffle = shuffle,
+                                repeatMode = repeatMode,
+                                onToggleShuffle = onToggleShuffle,
+                                onCycleRepeat = onCycleRepeat,
                             )
                             1 -> CoverArt(Modifier.fillMaxSize())
-                            2 -> LyricsPanel(Modifier.fillMaxSize())
+                            2 -> Column(Modifier.fillMaxSize()) {
+                                // Apple Music 风 v3：歌词页顶部小封面 + 歌名/歌手，歌词从上三分之一开始
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    AlbumArt(song = song, modifier = Modifier.size(52.dp), corner = 8.dp)
+                                    Spacer(Modifier.width(14.dp))
+                                    Column {
+                                        Text(
+                                            text = song?.title ?: "还没有播放",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = npFg,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = song?.artist ?: "",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = npDim,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                LyricsPanel(Modifier.fillMaxWidth().weight(1f))
+                            }
                             3 -> CommentsPanel(Modifier.fillMaxSize())
                         }
                     }
@@ -904,8 +1023,8 @@ fun NowPlayingScreen(
                 ProgressSection()
                 Spacer(Modifier.height(8.dp))
                 Controls()
-                Spacer(Modifier.height(10.dp))
-                ActionBar()
+                VolumeSection()
+                BottomIconRow()
             }
         }
     }
@@ -1127,98 +1246,6 @@ private fun DialogOffsetChip(text: String, onClick: () -> Unit) {
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-        )
-    }
-}
-
-@Composable
-private fun PlayerPageTabs(
-    selectedPage: Int,
-    onSelect: (Int) -> Unit,
-) {
-    val labels = listOf("列表", "封面", "歌词", "评论")
-    val current = selectedPage.coerceIn(0, labels.lastIndex)
-
-    BoxWithConstraints(
-        modifier = Modifier
-            .height(36.dp)
-            .fillMaxWidth()
-            .clip(CircleShape)
-            .glassBar(shape = CircleShape),
-    ) {
-        val tabWidth = (maxWidth / labels.size).coerceIn(44.dp, 80.dp)
-        val indicatorX by animateDpAsState(
-            targetValue = tabWidth * current,
-            animationSpec = tween(220, easing = FastOutSlowInEasing),
-            label = "playerPageTabIndicator",
-        )
-
-        Box(
-            modifier = Modifier
-                .offset(x = indicatorX)
-                .padding(3.dp)
-                .width(tabWidth)
-                .fillMaxHeight()
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.16f)),
-        )
-
-        Row(modifier = Modifier.fillMaxSize()) {
-            labels.forEachIndexed { i, label ->
-                Box(
-                    modifier = Modifier
-                        .width(tabWidth)
-                        .fillMaxHeight()
-                        .clickable { onSelect(i) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (i == current) FontWeight.Bold else FontWeight.Medium,
-                        color = if (i == current) Color.White else Color(0xFFB8B8C0),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-    }
-}
-
-
-
-@Composable
-private fun NpAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val accent = LocalAccent.current.accent
-    val dim = Color(0xFFA8A8B0)
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 5.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (active) accent else dim,
-            modifier = Modifier.size(23.dp),
-        )
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (active) accent else dim,
-            maxLines = 1,
-            overflow = TextOverflow.Clip,
-            modifier = Modifier.alpha(1f),
         )
     }
 }

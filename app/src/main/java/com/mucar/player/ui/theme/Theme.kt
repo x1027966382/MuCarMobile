@@ -38,7 +38,7 @@ private fun schemeFor(accent: Color, glow: Color, dark: Boolean, pureBlack: Bool
     if (dark) {
         darkColorScheme(
             primary = MToken.AccentDark,
-            onPrimary = Color.White,
+            onPrimary = Color.Black,
             primaryContainer = glow,
             onPrimaryContainer = Color.White,
             secondary = MToken.SecDark,

@@ -70,7 +70,7 @@ private fun rememberTier(): Int {
 @Composable
 fun AdaptiveGlass(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(24.dp),
+    shape: Shape = RoundedCornerShape(18.dp),
     tint: Color = MaterialTheme.colorScheme.surface,
     blurRadius: Dp = 20.dp,
     contentOpacity: Float = 0.72f,

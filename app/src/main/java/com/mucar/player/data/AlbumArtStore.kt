@@ -23,6 +23,9 @@ object AlbumArtStore {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 
+    /** 清内存封面 LRU（清封面缓存时一并调用，否则界面还显示旧图）。 */
+    fun clearMemory() = cache.evictAll()
+
     suspend fun load(context: Context, song: Song): Bitmap? = withContext(Dispatchers.IO) {
         val key = "${song.albumId}-${song.id}"
         cache.get(key)?.let { return@withContext it }

@@ -64,6 +64,7 @@ fun MainViewModel.loadSongs(force: Boolean = false) {
         _loading.value = false
         // 曲库到位了才能把「上次播到哪儿」换成真正的歌曲
         restoreLastSessionIfPossible()
+        refreshContinueSession()
         // Navidrome 网络曲库不再在启动/连接时全量并入，避免首屏被公网分页拖慢；
         // 只有从浏览器点击播放时才拉取全库队列。
     }

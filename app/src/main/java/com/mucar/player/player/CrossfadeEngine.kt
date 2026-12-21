@@ -97,6 +97,9 @@ object CrossfadeEngine {
 
     private const val LOG_TAG = "XFade"
 
+    /** 1.4.5 切歌卡顿诊断：各阶段耗时统一打这个 tag，方便真机日志定位顿点 */
+    private const val TIMING_TAG = "XFadeTiming"
+
     /** 轮询间隔：只要发现「离结尾不到衔接时长」就启动 */
     private const val POLL_MS = 80L
 
@@ -117,7 +120,7 @@ object CrossfadeEngine {
      * 换手窗口。两路是同一首歌的同一段（相关信号），用等幅 a+(1-a) 才不会 +3dB；
      * 时长按 GitHub ArchiveTune PR#1143 收敛到 96ms，避免拖成可听的叠音。
      */
-    private const val HANDOVER_MS = 96L
+    private const val HANDOVER_MS = 160L // 1.4.5 拉长换手，96ms 在漂移下易听成一下顿
 
     /** 主出声后先稳一下，等 AudioTrack 真正跑起来 */
     private const val SETTLE_MS = 60L
@@ -144,13 +147,13 @@ object CrossfadeEngine {
     private var startupDelayEstimateMs: Long = STARTUP_DEFAULT_MS
 
     /** 提前多少毫秒把下一首在次级播放器上准备好 */
-    private const val PRELOAD_LEAD_MS = 4_000L
+    private const val PRELOAD_LEAD_MS = 10_000L // 1.4.5 提前预加载：建播放器/prepare 不挤在交叉前 4 秒
 
     /** 智能混音提前分析窗口：歌尾前 fade+预加载+20s 开始后台解码分析 */
-    private const val ANALYSIS_LEAD_MS = 20_000L
+    private const val ANALYSIS_LEAD_MS = 35_000L
 
     /** 曲线日志采样间隔，避免每 16ms 刷屏 */
-    private const val LOG_SAMPLE_MS = 200L
+    private const val LOG_SAMPLE_MS = 500L // 曲线日志降频，减少主线程字符串格式化
 
     private var appContext: Context? = null
     private var scope: CoroutineScope? = null
@@ -178,6 +181,15 @@ object CrossfadeEngine {
 
     /** 已经预加载好的下一首（mediaId），交叉时可直接 play */
     private var preloadedId: String? = null
+
+    /** 预加载时次级停在的位置；热启动时已在此处就不再 seek（seek 会 flush 解码器=顿） */
+    private var preloadedPosMs: Long = 0L
+
+    /**
+     * 次级从 play 到真正出声的启动延迟补偿：交叉提前这么多触发，
+     * 让下一首的强拍落在计划时刻，而不是晚 100~300ms（旧版对拍听感弱的一因）。
+     */
+    private const val START_ADVANCE_MS = 250L
     private var preloadJob: Job? = null
 
     /** 自检用：最近一次衔接的结论 */
@@ -223,6 +235,9 @@ object CrossfadeEngine {
     /** 歌词那边是否需要先憋一会儿再写元数据 */
     fun isMetadataQuietPeriod(): Boolean =
         android.os.SystemClock.elapsedRealtime() < quietMetaUntil
+
+    /** UI 层用：正在衔接或刚交接完，封面/歌词/落盘等重活应延后，别和音频换手抢主线程 */
+    fun isTransitioning(): Boolean = isFading || isMetadataQuietPeriod()
 
     fun attach(context: Context) {
         if (scope != null) return
@@ -440,18 +455,23 @@ object CrossfadeEngine {
         if (mode == Prefs.TRANSITION_MIX && Prefs.autoMix) {
             val ni = main.nextMediaItemIndex
             val nextItem = if (ni >= 0) runCatching { main.getMediaItemAt(ni) }.getOrNull() else null
-            if (nextItem != null && remaining in (fadeMs + PRELOAD_LEAD_MS + 1)..(fadeMs + PRELOAD_LEAD_MS + ANALYSIS_LEAD_MS)) {
-                ensureAutoMixPlan(main, nextItem, duration, fadeMs, leadMs)
+            if (nextItem != null) {
+                if (remaining in (fadeMs + PRELOAD_LEAD_MS + 1)..(fadeMs + PRELOAD_LEAD_MS + ANALYSIS_LEAD_MS)) {
+                    ensureAutoMixPlan(main, nextItem, duration, fadeMs, leadMs)
+                }
+                // 1.4.5 修复关键 bug：旧版 plan 只在「分析窗口」内赋值，
+                // 一旦进入预加载/交叉区 plan 就变回 null，智能混音计划从未真正执行过，
+                // 每次都是普通交叉——这就是「效果不明显」的主因。现在任何时刻都取已算好的计划。
                 plan = autoMixPlan?.takeIf { autoMixPairKey == pairKey(main, nextItem) }
             }
         }
         // 实际启动阈值：有计划时按小节边界对齐的 startAtPos，否则名义 fadeMs
         val startRemaining = plan?.let { duration - it.startAtPosMs } ?: fadeMs
 
-        if (remaining > startRemaining) {
+        if (remaining > startRemaining + START_ADVANCE_MS) {
             // 还没到交叉点。混音模式顺便把下一首在次级上「静音热起来」，
             // 这样交叉开始那一刻它已经能出声，不会出现「主在淡出、次级还在解」的空窗。
-            if (mode == Prefs.TRANSITION_MIX && remaining <= startRemaining + PRELOAD_LEAD_MS) {
+            if (mode == Prefs.TRANSITION_MIX && remaining <= startRemaining + START_ADVANCE_MS + PRELOAD_LEAD_MS) {
                 val ni = main.nextMediaItemIndex
                 if (ni >= 0) {
                     val item = runCatching { main.getMediaItemAt(ni) }.getOrNull()
@@ -479,7 +499,7 @@ object CrossfadeEngine {
 
     private fun pairKey(main: ExoPlayer, nextItem: MediaItem): String =
         (main.currentMediaItem?.mediaId ?: "?") + "->" + nextItem.mediaId +
-            "@" + Prefs.crossfadeSeconds
+            "@" + Prefs.crossfadeSeconds + "/" + Prefs.autoMixStrength
 
     /**
      * 后台分析当前曲尾部 + 下一曲头部的节拍，规划对拍过渡。
@@ -513,7 +533,11 @@ object CrossfadeEngine {
                 TrackBeatAnalyzer.analyzeHead(ctx, nextUri, nextDur)
             } else null
             val plan = if (curGrid != null && nextGrid != null) {
-                BeatAnalysis.planTransition(curGrid, nextGrid, durationMs, fadeMs, leadMs)
+                BeatAnalysis.planTransition(
+                    curGrid, nextGrid, durationMs, fadeMs, leadMs,
+                    minConfidence = com.mucar.player.audio.AutoMixStrength
+                        .params(Prefs.autoMixStrength).minConfidence,
+                )
             } else null
             if (autoMixPairKey == key) {
                 autoMixPlan = plan
@@ -602,12 +626,18 @@ object CrossfadeEngine {
     private fun shape(p: Float): Float = p * p * (3f - 2f * p)
 
     /**
-     * 一组增益（淡出方、淡入方）：等功率 + S 形时间轴，淡出方另加 1.6 次幂。
+     * 一组增益（淡出方、淡入方）：等功率 + S 形时间轴，指数由智能混音强度档决定
+     * （轻柔 1.2/1.0、标准 1.8/0.85、强劲 2.6/0.6，见 AutoMixStrength）。
+     * 无对拍计划时把指数向普通交叉（1.6/1.0）收一半：没对上拍还用强曲线，
+     * 只会让两首歌叠得更突兀。
      */
-    private fun gains(p: Float): Pair<Float, Float> {
+    private fun gains(p: Float, hasPlan: Boolean): Pair<Float, Float> {
+        val params = com.mucar.player.audio.AutoMixStrength.params(Prefs.autoMixStrength)
+        val outPow = if (hasPlan) params.outExponent else (params.outExponent + 1.6f) / 2f
+        val inPow = if (hasPlan) params.inExponent else (params.inExponent + 1.0f) / 2f
         val angle = shape(p.coerceIn(0f, 1f)) * (Math.PI / 2).toFloat()
-        val out = cos(angle).coerceAtLeast(0f).pow(1.6f)
-        val into = sin(angle).coerceIn(0f, 1f)
+        val out = cos(angle).coerceAtLeast(0f).pow(outPow)
+        val into = sin(angle).coerceIn(0f, 1f).pow(inPow)
         return out to into
     }
 
@@ -767,7 +797,13 @@ object CrossfadeEngine {
                 } else {
                     preloadedId = null
                     val ok = try {
-                        sec.seekTo(plan?.nextStartPosMs ?: 0L)
+                        // 1.4.5：预加载已停在切入点就绝不 seek——旧版每次热启动都 seek 一次，
+                        // 解码器 flush 正是交叉开始那一下「顿」的来源之一。
+                        val wantPos = plan?.nextStartPosMs ?: 0L
+                        if (kotlin.math.abs(preloadedPosMs - wantPos) > 50L) {
+                            AppLog.i(TIMING_TAG, "热启动需纠偏 seek：preloaded=$preloadedPosMs want=$wantPos")
+                            sec.seekTo(wantPos)
+                        }
                         sec.playbackParameters = main.playbackParameters
                         sg.snapTo(0f)
                         sec.playWhenReady = true
@@ -787,6 +823,10 @@ object CrossfadeEngine {
                     LOG_TAG,
                     "次级已出声：sid=${sec.audioSessionId} 增益fmt=${sg.lastConfig} " +
                         "配置次数=${sg.statConfigured.get()} frames=${sg.statFrames.get()}",
+                )
+                AppLog.i(
+                    TIMING_TAG,
+                    "次级出声耗时=${android.os.SystemClock.elapsedRealtime() - secStartAt}ms warm=$warm plan=${plan != null}",
                 )
 
                 isFading = true
@@ -860,7 +900,7 @@ object CrossfadeEngine {
                     }
 
                     val p = ((pos - fadeStartPos).toFloat() / total).coerceIn(0f, 1f)
-                    val (out, into) = gains(p)
+                    val (out, into) = gains(p, hasPlan = plan != null)
                     applyGains(out, into, "mix", p)
                     if (plan != null) {
                         // EQ 交接：低频先换、高频后换（见 BeatAnalysis.eqGains）
@@ -1069,13 +1109,21 @@ object CrossfadeEngine {
 
         try {
             sg?.snapTo(0f)
-            sec.playWhenReady = false
-            sec.pause()
-            sec.clearMediaItems()
             mg.snapTo(1f)
             PlayerHolder.playerOrNull?.volume = 1f
         } catch (t: Throwable) {
             AppLog.e(LOG_TAG, "交接收尾异常", t)
+        }
+        // 1.4.5：次级增益已为 0，pause/clearMediaItems 延后 400ms 再做，
+        // 不在换手完成那一帧抢主线程（AudioTrack flush 与 UI 切歌重组同帧=顿）。
+        scope?.launch {
+            delay(400L)
+            if (job?.isActive == true || isFading) return@launch
+            runCatching {
+                sec.playWhenReady = false
+                sec.pause()
+                sec.clearMediaItems()
+            }
         }
         isFading = false
         quietMetaUntil = android.os.SystemClock.elapsedRealtime() + 300L
@@ -1083,6 +1131,11 @@ object CrossfadeEngine {
         AppLog.i(
             LOG_TAG,
             "交接完成：总耗时 ${android.os.SystemClock.elapsedRealtime() - t0}ms $lastReport",
+        )
+        AppLog.i(
+            TIMING_TAG,
+            "交接总耗时=${android.os.SystemClock.elapsedRealtime() - t0}ms drift=${drift}ms " +
+                "startup=${actualStartup}ms handover=${HANDOVER_MS}ms",
         )
     }
 
@@ -1223,6 +1276,7 @@ object CrossfadeEngine {
         val sg = secondaryGain ?: return
 
         preloadJob = s.launch {
+            val preloadStartAt = android.os.SystemClock.elapsedRealtime()
             AppLog.d(LOG_TAG, "预加载开始：${nextItem.mediaId} / ${nextItem.mediaMetadata.title}")
             val ok = try {
                 sec.stop()
@@ -1251,6 +1305,7 @@ object CrossfadeEngine {
                         autoMixPairKey == pairKey(main, nextItem)
                     }?.nextStartPosMs ?: 0L
                     sec.seekTo(planPos)
+                    preloadedPosMs = planPos
                     sg.snapTo(0f)
                 } catch (t: Throwable) {
                     AppLog.e(LOG_TAG, "预加载复位异常", t)
@@ -1259,6 +1314,10 @@ object CrossfadeEngine {
                 AppLog.d(
                     LOG_TAG,
                     "预加载就绪(静音、未播放)：sid=${sec.audioSessionId} fmt=${sg.lastConfig}",
+                )
+                AppLog.i(
+                    TIMING_TAG,
+                    "预加载耗时=${android.os.SystemClock.elapsedRealtime() - preloadStartAt}ms pos=$preloadedPosMs",
                 )
             } else {
                 try {

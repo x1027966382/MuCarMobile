@@ -9,9 +9,14 @@ import androidx.compose.ui.unit.sp
  * 设计 Token v1（见 设计Token.md）。手机端统一引用，禁止各页硬编码。
  */
 object MToken {
-    // 颜色（Apple Music 风格借鉴：品牌红 + 中性灰阶，封面色只做氛围）
-    val Accent = Color(0xFFFA2D48)        // 品牌红（浅色）
-    val AccentDark = Color(0xFFFF375F)    // 品牌红（深色，略提亮保对比度）
+    // 颜色（iOS 27.2 Apple Music 黑白新品牌：红色退役，黑/白单色身份，
+    // 仅标签栏选中态用蓝色，封面色只做氛围）
+    val Accent = Color(0xFF000000)        // 单色品牌（浅色：黑）
+    val AccentDark = Color(0xFFFFFFFF)    // 单色品牌（深色：白）
+    val TabBlue = Color(0xFF007AFF)       // 标签栏选中蓝（浅色）
+    val TabBlueDark = Color(0xFF0A84FF)   // 标签栏选中蓝（深色）
+    val SwitchGreen = Color(0xFF34C759)   // iOS 开关绿（浅色）
+    val SwitchGreenDark = Color(0xFF30D158)
     val Primary = Accent
     val PrimaryDark = AccentDark
     val LabelLight = Color(0xFF000000)
@@ -24,13 +29,13 @@ object MToken {
     val GroupedDark = Color(0xFF1C1C1E)
     val SeparatorLight = Color(0xFFC6C6C8)
     val SeparatorDark = Color(0xFF38383A)
-    val GlassLight = Color(0xB3FFFFFF)   // 浅色玻璃 rgba(255,255,255,.72)
-    val GlassDark = Color(0x0EFFFFFF)    // 深色玻璃 rgba(255,255,255,.055)
+    val GlassLight = Color(0xD9FFFFFF)   // 浅色玻璃 rgba(255,255,255,.85)，仅悬浮元素
+    val GlassDark = Color(0x14FFFFFF)    // 深色玻璃 rgba(255,255,255,.08)，仅悬浮元素
 
     // 圆角
-    val RadiusXS = 11.dp
-    val RadiusSM = 14.dp
-    val RadiusMD = 15.dp
+    val RadiusXS = 8.dp
+    val RadiusSM = 10.dp
+    val RadiusMD = 14.dp
     val RadiusLG = 20.dp
     val RadiusXL = 22.dp
     val RadiusXXL = 28.dp

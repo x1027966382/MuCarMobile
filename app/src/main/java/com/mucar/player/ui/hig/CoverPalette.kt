@@ -21,10 +21,10 @@ object CoverPalette {
         val isDark: Boolean,    // 封面整体是否偏暗
     )
 
-    /** 默认色：无封面或取色失败时的兜底（温暖珊瑚，车载强光下辨识度高） */
+    /** 默认色：无封面或取色失败时的兜底（黑白单色） */
     val Default = Swatch(
-        accent = Color(0xFFFA2D48),
-        glow = Color(0xFF4A1420),
+        accent = Color(0xFFFFFFFF),
+        glow = Color(0xFF1C1C1E),
         isDark = true,
     )
 

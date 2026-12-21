@@ -25,22 +25,34 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.AcUnit
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Thunderstorm
+import androidx.compose.material.icons.rounded.Umbrella
+import androidx.compose.material.icons.rounded.WaterDrop
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,11 +62,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.mucar.player.data.ContinueSession
 import com.mucar.player.data.Recommendations
+import com.mucar.player.data.SessionResume
 import com.mucar.player.data.Song
+import com.mucar.player.data.WeatherStore
 import com.mucar.player.ui.hig.GlassStyle.glassCard
 import com.mucar.player.ui.theme.Dimens
-import com.mucar.player.ui.theme.LocalAccent
+import com.mucar.player.ui.theme.MToken
 import com.mucar.player.ui.theme.LocalDeviceProfile
 import com.mucar.player.ui.theme.TABULAR_NUM_FONT_FEATURE
 import com.mucar.player.ui.theme.hyperOsTopSafe
@@ -64,49 +79,47 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 3.1.0「发现首页」。
+ * 首页「发现」。
  *
- * 与曲库页分离，专做"发现 + 推荐"：
- * ① 时令问候  ② 快捷入口  ③ 今日推荐 Daily Mix 大卡
- * ④ 最近播放 / 最常播放 / 新发现 / 随便听听 四组横滑
- * ⑤ 听歌统计。
+ * 结构：问候（含天气）→ 继续播放 → 分类行（随机播放 / 我喜欢的 / 最近添加 / 歌单）
+ * → Navidrome 入口 → 今日推荐 → 最近播放网格 → 最常播放 / 新发现 / 随便听听 → 听歌足迹。
  *
- * 数据源全部来自本地已有信号（playCounts / recentIds / favorites / dateAdded），
- * 干净离线；配色经 [LocalAccent] 跟随当前封面，弱化玻璃、深色优先。
+ * 推荐数据由 ViewModel 在后台线程防抖计算并缓存为 StateFlow，本页只消费，
+ * 避免切歌交接帧在主线程重算推荐造成顿一下。iOS27.2 黑白单色品牌，封面色只做氛围。
+ * 无权限 / 加载中 / 空库时只显示问候 + 引导，不展示任何推荐与入口。
  */
 @Composable
 fun HomeScreen(
-    songs: List<Song>,
-    favorites: Set<Long>,
-    playCounts: Map<Long, Int>,
-    recentIds: List<Long>,
+    recommendations: Recommendations.HomeRecommendations,
+    favoriteCount: Int,
+    continueSession: ContinueSession?,
+    isPlaying: Boolean,
+    hasSongs: Boolean,
     hasPermission: Boolean,
     loading: Boolean,
     onPlay: (List<Song>, Int) -> Unit,
     onShuffleAll: () -> Unit,
     onOpenFavorites: () -> Unit,
-    onOpenEffects: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenSearch: () -> Unit = {},
+    onOpenRecentlyAdded: () -> Unit,
+    onOpenPlaylists: () -> Unit,
+    onResume: () -> Unit,
+    onRefreshDailyMix: () -> Unit,
+    onRefreshSurprise: () -> Unit,
+    onOpenAlbum: (Long) -> Unit = {},
+    onOpenArtist: (String) -> Unit = {},
+    onWeatherLoaded: (Int, Int) -> Unit = { _, _ -> },
+    weatherEnabled: Boolean = true,
     subsonicServers: List<com.mucar.player.data.subsonic.SubsonicServer> = emptyList(),
     onOpenSubsonic: (Long) -> Unit = { _ -> },
     onRequestPermission: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val accent = LocalAccent.current.accent
+    // iOS27.2 单色品牌：首页品牌元素黑/白，封面色只做氛围（Daily Mix 柔光）
+    val accent = MaterialTheme.colorScheme.onBackground
     val profile = LocalDeviceProfile.current
-    var mixSalt by remember { mutableStateOf(0L) }
-
-    val dailyMix = remember(songs, favorites, playCounts, recentIds, mixSalt) {
-        Recommendations.dailyMix(songs, playCounts, recentIds, favorites, limit = 12, salt = mixSalt)
-    }
-    val recent = remember(songs, recentIds) { Recommendations.recent(songs, recentIds, limit = 20) }
-    val most = remember(songs, playCounts) { Recommendations.mostPlayed(songs, playCounts, limit = 20) }
-    val fresh = remember(songs, playCounts) { Recommendations.freshlyAdded(songs, playCounts, limit = 20) }
-    val surprise = remember(songs, mixSalt) { Recommendations.surprise(songs, limit = 20, salt = mixSalt) }
-    val stats = remember(songs, playCounts, favorites) { Recommendations.stats(songs, playCounts, favorites) }
-
     val tileWidth = if (profile.isShortHeight || profile.isLandscape) 108.dp else 128.dp
+    val dailyMix = recommendations.dailyMix
+    val recent = recommendations.recent
 
     LazyColumn(
         modifier = modifier
@@ -114,62 +127,102 @@ fun HomeScreen(
             .hyperOsTopSafe(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
     ) {
-        item { GreetingHeader(onOpenSettings = onOpenSettings, onOpenSearch = onOpenSearch, accent = accent) }
+        item { GreetingHeader(onWeatherLoaded = onWeatherLoaded, weatherEnabled = weatherEnabled) }
         item { Spacer(Modifier.height(20.dp)) }
-
-        item {
-            QuickActions(
-                accent = accent,
-                onShuffle = onShuffleAll,
-                onFavorites = onOpenFavorites,
-                onRecent = { if (recent.isNotEmpty()) onPlay(recent, 0) },
-                onEffects = onOpenEffects,
-            )
-        }
-        if (subsonicServers.isNotEmpty()) {
-            item { Spacer(Modifier.height(16.dp)) }
-            item {
-                SubsonicHomeCard(
-                    servers = subsonicServers,
-                    onClick = { onOpenSubsonic(it) },
-                )
-            }
-            item { Spacer(Modifier.height(24.dp)) }
-        } else {
-            item { Spacer(Modifier.height(24.dp)) }
-        }
-
-        item {
-            DailyMixCard(
-                mix = dailyMix,
-                accent = accent,
-                onPlay = { if (dailyMix.isNotEmpty()) onPlay(dailyMix, 0) },
-                onRefresh = { mixSalt++ },
-            )
-        }
-        item { Spacer(Modifier.height(28.dp)) }
 
         if (!hasPermission) {
             item { PermissionInline(onRequestPermission) }
         } else if (loading) {
             item { LoadingInline() }
-        } else if (songs.isEmpty()) {
+        } else if (!hasSongs) {
             item { EmptyInline() }
         } else {
+            if (SessionResume.shouldShowContinue(continueSession != null, isPlaying)) {
+                item {
+                    ContinueCard(session = continueSession!!, accent = accent, onResume = onResume)
+                }
+                item { Spacer(Modifier.height(16.dp)) }
+            }
+
             item {
-                SectionRow(
-                    title = "最近播放", subtitle = "接着上次继续听",
-                    icon = Icons.Rounded.History, accent = accent,
-                    songs = recent, tileWidth = tileWidth, onPlay = onPlay,
+                CategoryRows(
+                    favoriteCount = favoriteCount,
+                    onShuffle = onShuffleAll,
+                    onFavorites = onOpenFavorites,
+                    onRecentlyAdded = onOpenRecentlyAdded,
+                    onPlaylists = onOpenPlaylists,
                 )
             }
+            if (subsonicServers.isNotEmpty()) {
+                item { Spacer(Modifier.height(16.dp)) }
+                item {
+                    SubsonicHomeCard(
+                        servers = subsonicServers,
+                        onClick = { onOpenSubsonic(it) },
+                    )
+                }
+            }
+            item { Spacer(Modifier.height(24.dp)) }
+
+            item {
+                DailyMixCard(
+                    mix = dailyMix,
+                    accent = accent,
+                    onPlay = { if (dailyMix.isNotEmpty()) onPlay(dailyMix, 0) },
+                    onRefresh = onRefreshDailyMix,
+                )
+            }
+            item { Spacer(Modifier.height(28.dp)) }
+
+            // 场景歌单：天气 + 时段（无天气数据时纯时段），口味分同 Daily Mix
+            if (recommendations.scene.songs.isNotEmpty()) {
+                item {
+                    SectionRow(
+                        title = recommendations.scene.title,
+                        subtitle = recommendations.scene.subtitle,
+                        icon = when {
+                            "雨" in recommendations.scene.title -> Icons.Rounded.Umbrella
+                            "雪" in recommendations.scene.title -> Icons.Rounded.AcUnit
+                            "夜" in recommendations.scene.title -> Icons.Rounded.Schedule
+                            "多云" in recommendations.scene.title || "雾" in recommendations.scene.title ->
+                                Icons.Rounded.Cloud
+                            else -> Icons.Rounded.WbSunny
+                        }, accent = accent,
+                        songs = recommendations.scene.songs, tileWidth = tileWidth, onPlay = onPlay,
+                    )
+                }
+                item { Spacer(Modifier.height(24.dp)) }
+            }
+
+            if (recommendations.recentAlbums.isNotEmpty()) {
+                item {
+                    RecentAlbumsRow(
+                        albums = recommendations.recentAlbums,
+                        tileWidth = tileWidth,
+                        onOpenAlbum = onOpenAlbum,
+                    )
+                }
+                item { Spacer(Modifier.height(24.dp)) }
+            }
+
+            if (recommendations.topArtists.isNotEmpty()) {
+                item {
+                    TopArtistsRow(
+                        artists = recommendations.topArtists,
+                        onOpenArtist = onOpenArtist,
+                    )
+                }
+                item { Spacer(Modifier.height(24.dp)) }
+            }
+
+            item { RecentGrid(songs = recent, onPlay = onPlay) }
             item { Spacer(Modifier.height(24.dp)) }
 
             item {
                 SectionRow(
                     title = "最常播放", subtitle = "你的心头好",
                     icon = Icons.Rounded.Favorite, accent = accent,
-                    songs = most, tileWidth = tileWidth, onPlay = onPlay,
+                    songs = recommendations.mostPlayed, tileWidth = tileWidth, onPlay = onPlay,
                 )
             }
             item { Spacer(Modifier.height(24.dp)) }
@@ -178,7 +231,7 @@ fun HomeScreen(
                 SectionRow(
                     title = "新发现", subtitle = "刚入库、还没听过",
                     icon = Icons.Rounded.AutoAwesome, accent = accent,
-                    songs = fresh, tileWidth = tileWidth, onPlay = onPlay,
+                    songs = recommendations.freshlyAdded, tileWidth = tileWidth, onPlay = onPlay,
                 )
             }
             item { Spacer(Modifier.height(24.dp)) }
@@ -187,19 +240,101 @@ fun HomeScreen(
                 SectionRow(
                     title = "随便听听", subtitle = "每天换一批",
                     icon = Icons.Rounded.Shuffle, accent = accent,
-                    songs = surprise, tileWidth = tileWidth, onPlay = onPlay,
-                    onRefresh = { mixSalt++ },
+                    songs = recommendations.surprise, tileWidth = tileWidth, onPlay = onPlay,
+                    onRefresh = onRefreshSurprise,
                 )
             }
             item { Spacer(Modifier.height(28.dp)) }
 
-            item { StatsCard(stats = stats, accent = accent) }
+            item { StatsCard(stats = recommendations.stats, accent = accent) }
         }
     }
 }
 
+/** 继续播放卡：上次会话的歌曲 / 进度 / 队列，一键从原进度恢复；播放中隐藏。 */
 @Composable
-private fun GreetingHeader(onOpenSettings: () -> Unit, onOpenSearch: () -> Unit, accent: Color) {
+private fun ContinueCard(session: ContinueSession, accent: Color, onResume: () -> Unit) {
+    val song = session.song
+    val fraction = if (song.durationMs > 0L) {
+        (session.positionMs.toFloat() / song.durationMs).coerceIn(0f, 1f)
+    } else 0f
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glassCard()
+            .clip(RoundedCornerShape(Dimens.RadiusLarge))
+            .clickable(onClick = onResume)
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AlbumArt(song = song, modifier = Modifier.size(56.dp), corner = 12.dp)
+        Spacer(Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "继续播放",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = song.title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "${song.artist} · ${formatClock(session.positionMs)} / ${formatClock(song.durationMs)}" +
+                    " · 队列第 ${session.index + 1}/${session.queueSize} 首",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(accent.copy(alpha = 0.18f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .height(3.dp)
+                        .background(accent),
+                )
+            }
+        }
+        Spacer(Modifier.width(14.dp))
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(accent),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Rounded.PlayArrow,
+                contentDescription = "继续播放",
+                tint = MaterialTheme.colorScheme.background,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+    }
+}
+
+private fun formatClock(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1000L).toInt()
+    val h = totalSec / 3600
+    val m = (totalSec % 3600) / 60
+    val sec = totalSec % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+}
+
+@Composable
+private fun GreetingHeader(onWeatherLoaded: (Int, Int) -> Unit = { _, _ -> }, weatherEnabled: Boolean = true) {
     val greeting = remember {
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         when {
@@ -215,116 +350,81 @@ private fun GreetingHeader(onOpenSettings: () -> Unit, onOpenSearch: () -> Unit,
             SimpleDateFormat("M月d日 EEEE", Locale.CHINESE).format(Date())
         }.getOrDefault("")
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = greeting,
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Text(
-                text = dateText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    // 问候天气：先显示缓存（离线也有上次的），再后台刷新；无权限只问一次，拒绝就只有问候
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var weather by remember(weatherEnabled) {
+        mutableStateOf(if (weatherEnabled) WeatherStore.cached() else null)
+    }
+    val locationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) scope.launch { weather = WeatherStore.load(context) ?: weather }
+    }
+    // 天气一到就回填 ViewModel，场景歌单随之按天气重算
+    LaunchedEffect(weather?.code, weather?.tempC) {
+        weather?.let { onWeatherLoaded(it.code, it.tempC) }
+    }
+    LaunchedEffect(weatherEnabled) {
+        if (!weatherEnabled) {
+            weather = null
+            return@LaunchedEffect
         }
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(accent.copy(alpha = 0.16f))
-                .clickable(onClick = onOpenSearch),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.Rounded.Search,
-                contentDescription = "搜索",
-                tint = accent,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(accent.copy(alpha = 0.16f))
-                .clickable(onClick = onOpenSettings),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.Rounded.Settings,
-                contentDescription = "设置",
-                tint = accent,
-                modifier = Modifier.size(20.dp),
-            )
+        when {
+            WeatherStore.hasPermission(context) ->
+                weather = WeatherStore.load(context) ?: weather
+            !WeatherStore.permissionAsked() -> {
+                WeatherStore.markPermissionAsked()
+                locationLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+            }
         }
     }
-}
-
-@Composable
-private fun QuickActions(
-    accent: Color,
-    onShuffle: () -> Unit,
-    onFavorites: () -> Unit,
-    onRecent: () -> Unit,
-    onEffects: () -> Unit,
-) {
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        QuickActionCard(
-            icon = Icons.Rounded.Shuffle, label = "随机播放",
-            accent = accent, modifier = Modifier.weight(1f), onClick = onShuffle,
-        )
-        QuickActionCard(
-            icon = Icons.Rounded.Favorite, label = "我喜欢的",
-            accent = accent, modifier = Modifier.weight(1f), onClick = onFavorites,
-        )
-        QuickActionCard(
-            icon = Icons.Rounded.History, label = "最近播放",
-            accent = accent, modifier = Modifier.weight(1f), onClick = onRecent,
-        )
-        QuickActionCard(
-            icon = Icons.Rounded.GraphicEq, label = "音效",
-            accent = accent, modifier = Modifier.weight(1f), onClick = onEffects,
-        )
-    }
-}
-
-@Composable
-private fun QuickActionCard(
-    icon: ImageVector,
-    label: String,
-    accent: Color,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = modifier
-            .height(96.dp)
-            .glassCard()
-            .clip(RoundedCornerShape(Dimens.RadiusLarge))
-            .clickable(onClick = onClick)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .clip(CircleShape)
-                .background(accent.copy(alpha = 0.18f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp))
-        }
+    Column {
         Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            text = greeting,
+            style = MaterialTheme.typography.headlineLarge.copy(fontSize = MToken.Display),
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
         )
+        Text(
+            text = dateText,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        weather?.let { w ->
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    weatherIcon(w.code),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = buildString {
+                        append("${w.tempC}°")
+                        val cond = WeatherStore.conditionText(w.code)
+                        if (cond.isNotEmpty()) append(" $cond")
+                        w.city?.let { append(" · $it") }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
+}
+
+/** WMO weather code → 单色图标（与问候区灰字同色，不抢封面）。 */
+private fun weatherIcon(code: Int): ImageVector = when (code) {
+    0, 1 -> Icons.Rounded.WbSunny
+    2, 3, 45, 48 -> Icons.Rounded.Cloud
+    51, 53, 55, 56, 57 -> Icons.Rounded.WaterDrop
+    61, 63, 65, 66, 67, 80, 81, 82 -> Icons.Rounded.Umbrella
+    71, 73, 75, 77, 85, 86 -> Icons.Rounded.AcUnit
+    95, 96, 99 -> Icons.Rounded.Thunderstorm
+    else -> Icons.Rounded.Cloud
 }
 
 @Composable
@@ -349,8 +449,8 @@ private fun DailyMixCard(
                 .background(
                     Brush.linearGradient(
                         listOf(
-                            accent.copy(alpha = 0.26f),
-                            accent.copy(alpha = 0.06f),
+                            accent.copy(alpha = 0.10f),
+                            accent.copy(alpha = 0.03f),
                             Color.Transparent,
                         )
                     )
@@ -400,7 +500,7 @@ private fun DailyMixCard(
                         Icon(
                             Icons.Rounded.PlayArrow,
                             contentDescription = "播放今日推荐",
-                            tint = Color.White,
+                            tint = MaterialTheme.colorScheme.background,
                             modifier = Modifier.size(28.dp),
                         )
                     }
@@ -534,8 +634,17 @@ private fun SectionRow(
 }
 
 @Composable
-private fun SongTile(song: Song, width: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
-    Column(modifier = Modifier.width(width).clickable(onClick = onClick)) {
+private fun SongTile(
+    song: Song,
+    width: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .then(if (width > 0.dp) Modifier.width(width) else Modifier)
+            .clickable(onClick = onClick)
+    ) {
         AlbumArt(
             song = song,
             modifier = Modifier.fillMaxWidth().aspectRatio(1f),
@@ -586,7 +695,7 @@ private fun StatsCard(stats: Recommendations.Stats, accent: Color) {
         Row {
             StatItem("收藏", stats.favoriteCount.toString(), accent, Modifier.weight(1f))
             StatItem(
-                "累计时长",
+                "曲库总时长",
                 if (stats.totalMinutes >= 60) "${stats.totalMinutes / 60}h ${stats.totalMinutes % 60}m"
                 else "${stats.totalMinutes}m",
                 accent,
@@ -613,6 +722,113 @@ private fun StatItem(label: String, value: String, accent: Color, modifier: Modi
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+/** iOS 27.2 单色分类行：黑/白图标+文字+计数/箭头，内缩发丝分隔线，无卡片 */
+@Composable
+private fun CategoryRows(
+    favoriteCount: Int,
+    onShuffle: () -> Unit,
+    onFavorites: () -> Unit,
+    onRecentlyAdded: () -> Unit,
+    onPlaylists: () -> Unit,
+) {
+    val mono = MaterialTheme.colorScheme.onBackground
+    Column {
+        CategoryRow(Icons.Rounded.Shuffle, "随机播放", mono, onShuffle)
+        CategoryRow(Icons.Rounded.Favorite, "我喜欢的", mono, onFavorites, count = favoriteCount)
+        CategoryRow(Icons.Rounded.Schedule, "最近添加", mono, onRecentlyAdded)
+        CategoryRow(Icons.Rounded.QueueMusic, "歌单", mono, onPlaylists, last = true)
+    }
+}
+
+@Composable
+private fun CategoryRow(
+    icon: ImageVector,
+    label: String,
+    mono: Color,
+    onClick: () -> Unit,
+    count: Int? = null,
+    last: Boolean = false,
+) {
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+                .padding(vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, contentDescription = null, tint = mono, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(14.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = mono,
+                modifier = Modifier.weight(1f),
+            )
+            if (count != null) {
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontFeatureSettings = TABULAR_NUM_FONT_FEATURE,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            Icon(
+                Icons.Rounded.ChevronRight, contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        if (!last) {
+            Box(
+                Modifier.fillMaxWidth().padding(start = 38.dp).height(0.5.dp)
+                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+            )
+        }
+    }
+}
+
+/** 最近播放 3 列封面网格（Apple Music 资料库式），取前 6 首 */
+@Composable
+private fun RecentGrid(songs: List<Song>, onPlay: (List<Song>, Int) -> Unit) {
+    Column {
+        Text(
+            text = "最近播放",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.height(12.dp))
+        if (songs.isEmpty()) {
+            Text(
+                "暂无内容，多听几首歌吧",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            val shown = songs.take(6)
+            for (rowStart in shown.indices step 3) {
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    for (col in 0 until 3) {
+                        val idx = rowStart + col
+                        if (idx < shown.size) {
+                            SongTile(
+                                song = shown[idx],
+                                width = 0.dp,
+                                onClick = { onPlay(songs, idx) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+        }
     }
 }
 
@@ -660,43 +876,203 @@ private fun LoadingInline() {
 
 @Composable
 private fun EmptyInline() {
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(120.dp)
             .glassCard()
-            .clip(RoundedCornerShape(Dimens.RadiusLarge)),
-        contentAlignment = Alignment.Center,
+            .clip(RoundedCornerShape(Dimens.RadiusLarge))
+            .padding(20.dp),
     ) {
-        Text("音乐库还是空的，先去放几首歌吧", style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            text = "音乐库还是空的",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "把音乐文件放进手机后，到曲库页重新扫描；也可以在设置里添加 Navidrome 服务器直连 NAS 音乐库。入库后这里会生成专属推荐。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
-/** 首页 Navidrome/Subsonic 音乐库入口横幅：有多台服务器时显示，点某台进浏览器。 */
+/** 首页 Navidrome/Subsonic 入口：一台直达，多台展开选择（不再默认进第一台）。 */
 @Composable
 private fun SubsonicHomeCard(servers: List<com.mucar.player.data.subsonic.SubsonicServer>, onClick: (Long) -> Unit) {
-    val accent = LocalAccent.current.accent
+    val accent = MaterialTheme.colorScheme.onBackground
+    var expanded by remember { mutableStateOf(false) }
+    val multi = servers.size > 1
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .glassCard(shape = RoundedCornerShape(Dimens.RadiusLarge))
             .clip(RoundedCornerShape(Dimens.RadiusLarge))
-            .clickable { onClick(servers.first().id) }
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { if (multi) expanded = !expanded else onClick(servers.first().id) },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Icon(Icons.Rounded.Lan, contentDescription = null, tint = accent, modifier = Modifier.size(26.dp))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text("Navidrome 音乐库", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 Text(
-                    "${servers.size} 台服务器 · 点此浏览专辑、整专辑播放",
+                    if (multi) "${servers.size} 台服务器 · 点此选择要浏览的一台"
+                    else "${servers.first().name} · 点此浏览专辑、整专辑播放",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+            Icon(
+                if (multi && expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,
+                contentDescription = if (multi) "选择服务器" else null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        if (multi && expanded) {
+            Spacer(Modifier.height(8.dp))
+            servers.forEach { server ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onClick(server.id) }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            server.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            server.baseUrl,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+
+/** 最近添加专辑横滑：点进曲库该专辑筛选（艺人页同款筛选机制）。 */
+@Composable
+private fun RecentAlbumsRow(
+    albums: List<com.mucar.player.data.AlbumGroup>,
+    tileWidth: androidx.compose.ui.unit.Dp,
+    onOpenAlbum: (Long) -> Unit,
+) {
+    Column {
+        Text(
+            text = "最近添加的专辑",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.height(12.dp))
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(end = 4.dp),
+        ) {
+            items(albums, key = { it.albumId }) { album ->
+                Column(
+                    modifier = Modifier.width(tileWidth)
+                        .clickable { onOpenAlbum(album.albumId) },
+                ) {
+                    AlbumArt(
+                        song = album.coverSong,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                        corner = Dimens.RadiusMedium,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = album.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${album.artist} · ${album.songs.size} 首",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 常听艺人横滑：圆形封面 + 播放次数，点进曲库艺人页。单色文字，不抢封面。 */
+@Composable
+private fun TopArtistsRow(
+    artists: List<Recommendations.TopArtist>,
+    onOpenArtist: (String) -> Unit,
+) {
+    Column {
+        Text(
+            text = "常听艺人",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Spacer(Modifier.height(12.dp))
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(end = 4.dp),
+        ) {
+            items(artists, key = { it.name }) { artist ->
+                Column(
+                    modifier = Modifier.width(84.dp)
+                        .clickable { onOpenArtist(artist.name) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    AlbumArt(
+                        song = artist.coverSong,
+                        modifier = Modifier.size(72.dp),
+                        corner = 36.dp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = artist.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (artist.playCount > 0) "播放 ${artist.playCount} 次"
+                        else "${artist.songCount} 首歌",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }

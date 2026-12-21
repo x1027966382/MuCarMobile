@@ -4,6 +4,10 @@ import com.mucar.player.addSubsonicServer
 import com.mucar.player.addToPlaylist
 import com.mucar.player.browseSubsonic
 import com.mucar.player.cancelSleepTimer
+import com.mucar.player.scanLibraryHealth
+import com.mucar.player.batchFillMissing
+import com.mucar.player.cancelLibraryHealthScan
+import com.mucar.player.cancelBatchFill
 import com.mucar.player.confirmModelDownload
 import com.mucar.player.createPlaylist
 import com.mucar.player.cycleRepeat
@@ -22,6 +26,7 @@ import com.mucar.player.next
 import com.mucar.player.nudgeLyricOffset
 import com.mucar.player.play
 import com.mucar.player.playAllShuffled
+import com.mucar.player.resumeLastSession
 import com.mucar.player.playNext
 import com.mucar.player.playOnlineUrl
 import com.mucar.player.playSubsonicSong
@@ -41,12 +46,10 @@ import com.mucar.player.setDynamicColor
 import com.mucar.player.setEffectsEnabled
 import com.mucar.player.setFavOnly
 import com.mucar.player.setFloatingLyrics
-import com.mucar.player.setHiResFloatOutput
 import com.mucar.player.setLyricsColor
 import com.mucar.player.setRestoreLastSession
 import com.mucar.player.setSortMode
 import com.mucar.player.setSubsonicPageSize
-import com.mucar.player.setThemeMode
 import com.mucar.player.startSleepTimer
 import com.mucar.player.testSubsonicServer
 import com.mucar.player.toggleFavorite
@@ -81,6 +84,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
@@ -124,9 +128,20 @@ import com.mucar.player.ui.glass.AmbientBackdrop
 import com.mucar.player.ui.glass.ProgressiveBottomScrim
 import com.mucar.player.ui.glass.ProvideLiquidGlass
 import com.mucar.player.ui.hig.GlassStyle.glassBar
+import com.mucar.player.ui.hig.GlassStyle.glassCircle
 import com.mucar.player.ui.theme.Dimens
 import com.mucar.player.ui.theme.LocalAccent
 import com.mucar.player.ui.theme.LocalIsDarkTheme
+import com.mucar.player.ui.theme.MToken
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.mucar.player.ui.theme.LocalDeviceProfile
 import com.mucar.player.ui.theme.rememberDeviceProfile
 
@@ -150,6 +165,23 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     var hasPermission by remember { mutableStateOf(hasAudioPermission(context)) }
     var query by remember { mutableStateOf("") }
     var route by remember { mutableStateOf(Route.Home) }
+    // iOS 26+：滚动时标签栏收起，迷你条与搜索合并成一行；回滚/到顶展开
+    var dockCollapsed by remember { mutableStateOf(false) }
+    val dockScrollConnection = remember {
+        object : NestedScrollConnection {
+            private var accumulated = 0f
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) {
+                    accumulated += available.y
+                    when {
+                        accumulated < -140f -> { dockCollapsed = true; accumulated = 0f }
+                        accumulated > 90f -> { dockCollapsed = false; accumulated = 0f }
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
     /** 从播放页/覆盖页返回时应回到的主 tab（首页或曲库） */
     var mainTab by remember { mutableStateOf(Route.Home) }
     var overlayReturn by remember { mutableStateOf(Route.Home) }
@@ -243,7 +275,6 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val lyrics by vm.lyrics.collectAsState()
     val lyricOffset by vm.lyricOffset.collectAsState()
     val sleepRemainSec by vm.sleepRemainSec.collectAsState()
-    val themeMode by vm.themeMode.collectAsState()
     val dynamicColor by vm.dynamicColor.collectAsState()
     val lyricsColor by vm.lyricsColor.collectAsState()
     val playlists by vm.playlists.collectAsState()
@@ -251,7 +282,6 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val playCounts by vm.playCounts.collectAsState()
     val recentIds by vm.recentIds.collectAsState()
     val floatingLyrics by vm.floatingLyrics.collectAsState()
-    val hiResFloat by vm.hiResFloatOutput.collectAsState()
     val focusNotification by vm.focusNotification.collectAsState()
     val lyricInNotification by vm.lyricInNotification.collectAsState()
     val lyricReplaceArtist by vm.lyricReplaceArtist.collectAsState()
@@ -262,6 +292,12 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val transitionMode by vm.transitionMode.collectAsState()
     val albumGapless by vm.albumGapless.collectAsState()
     val autoMix by vm.autoMix.collectAsState()
+    val autoMixStrength by vm.autoMixStrength.collectAsState()
+    val weatherEnabled by vm.weatherEnabled.collectAsState()
+    val sleepTimerDefault by vm.sleepTimerDefault.collectAsState()
+    val playbackSpeedDefault by vm.playbackSpeedDefault.collectAsState()
+    val libraryHealth by vm.libraryHealth.collectAsState()
+    val batchFill by vm.batchFill.collectAsState()
     val headsetButtons by vm.headsetButtons.collectAsState()
     val onlineEnabled by vm.onlineEnabled.collectAsState()
     val onlineAutoLyrics by vm.onlineAutoLyrics.collectAsState()
@@ -279,10 +315,21 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val subsonicServers by vm.subsonicServers.collectAsState()
     val subsonicPlayLoading by vm.subsonicPlayLoading.collectAsState()
     val subsonicPageSizeState by vm.subsonicPageSize.collectAsState()
+    val homeRecommendations by vm.homeRecommendations.collectAsState()
+    val continueSession by vm.continueSession.collectAsState()
+    // 首页分类跳曲库指定页（歌单 tab / 歌曲 tab）的请求计数，曲库据此切换
+    var libraryTabRequest by remember { mutableStateOf(0 to 0) }
+    var libraryAlbumRequest by remember { mutableStateOf(0L to 0) }
+    var libraryArtistRequest by remember { mutableStateOf("" to 0) }
 
     // 切歌时加载歌词
     val currentId = current?.id
     LaunchedEffect(currentId) {
+        // 1.4.5：自动衔接交接瞬间不加载歌词/在线补全（缓存文件读+联网+元数据写），
+        // 延后到换手完成，避免和音频交接抢主线程造成顿一下。手动切歌不受影响。
+        if (com.mucar.player.player.CrossfadeEngine.isTransitioning()) {
+            kotlinx.coroutines.delay(900L)
+        }
         vm.loadLyrics(current)
     }
 
@@ -333,13 +380,18 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
         if (main) {
             // 只有内容区占剩余高度；播放器和 Dock 必须在屏幕底部保留独立空间。
             Column(modifier = Modifier.fillMaxSize()) {
-                Crossfade(targetState = route, modifier = Modifier.weight(1f), label = "tab") { tab ->
+                Crossfade(
+                    targetState = route,
+                    modifier = Modifier.weight(1f).nestedScroll(dockScrollConnection),
+                    label = "tab",
+                ) { tab ->
                     when (tab) {
                         Route.Home -> HomeScreen(
-                            songs = songs,
-                            favorites = favorites,
-                            playCounts = playCounts,
-                            recentIds = recentIds,
+                            recommendations = homeRecommendations,
+                            favoriteCount = favorites.size,
+                            continueSession = continueSession,
+                            isPlaying = isPlaying,
+                            hasSongs = songs.isNotEmpty(),
                             hasPermission = hasPermission,
                             loading = loading,
                             onPlay = { list, index ->
@@ -354,15 +406,43 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 route = Route.Library
                                 vm.setFavOnly(true)
                             },
-                            onOpenEffects = {
-                                overlayReturn = route
-                                route = Route.Effects
+                            onOpenRecentlyAdded = {
+                                mainTab = Route.Library
+                                route = Route.Library
+                                vm.setFavOnly(false)
+                                vm.setSortMode(com.mucar.player.data.Prefs.SORT_RECENT)
+                                libraryTabRequest = 0 to (libraryTabRequest.second + 1)
                             },
-                            onOpenSettings = {
-                                overlayReturn = route
-                                route = Route.Settings
+                            onOpenPlaylists = {
+                                mainTab = Route.Library
+                                route = Route.Library
+                                vm.setFavOnly(false)
+                                libraryTabRequest = 4 to (libraryTabRequest.second + 1)
                             },
-                            onOpenSearch = { mainTab = Route.Search; route = Route.Search },
+                            onResume = {
+                                requestNotificationPermission(context) { perm ->
+                                    notificationLauncher.launch(perm)
+                                }
+                                vm.resumeLastSession()
+                            },
+                            onRefreshDailyMix = { vm.refreshDailyMix() },
+                            onRefreshSurprise = { vm.refreshSurprise() },
+                            onOpenAlbum = { albumId ->
+                                mainTab = Route.Library
+                                route = Route.Library
+                                vm.setFavOnly(false)
+                                query = ""
+                                libraryAlbumRequest = albumId to (libraryAlbumRequest.second + 1)
+                            },
+                            onOpenArtist = { artist ->
+                                mainTab = Route.Library
+                                route = Route.Library
+                                vm.setFavOnly(false)
+                                query = ""
+                                libraryArtistRequest = artist to (libraryArtistRequest.second + 1)
+                            },
+                            onWeatherLoaded = { code, temp -> vm.updateSceneWeather(code, temp) },
+                            weatherEnabled = weatherEnabled,
                             subsonicServers = subsonicServers,
                             onOpenSubsonic = { serverId ->
                                 sbBrowseServerId = serverId
@@ -456,77 +536,95 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 onPlayOnline = { url, title, artist, album, platform ->
                                     vm.playOnlineUrl(url, title, artist, album, platform)
                                 },
+                                tabRequest = libraryTabRequest,
+                                albumRequest = libraryAlbumRequest,
+                                artistRequest = libraryArtistRequest,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
                         Route.Settings -> SettingsScreen(
-                            themeMode = themeMode,
-                            dynamicColor = dynamicColor,
-                            lyricsColor = lyricsColor,
-                            floatingLyrics = floatingLyrics,
-                            onThemeMode = { vm.setThemeMode(it) },
-                            onDynamicColor = { vm.setDynamicColor(it) },
-                            onLyricsColor = { vm.setLyricsColor(it) },
-                            onFloatingLyrics = { vm.setFloatingLyrics(it) },
-                            hiResFloat = hiResFloat,
-                            onHiResFloat = { vm.setHiResFloatOutput(it) },
-                            onDiagnostics = { vm.diagnostics() },
-                            onExportLog = { vm.exportDebugLog() },
-                            onExportBackup = { backupExportLauncher.launch(com.mucar.player.data.DataMigration.backupFileName()) },
-                            onImportBackup = { backupImportLauncher.launch(arrayOf("application/json", "*/*")) },
-                            onLyricsStatus = { vm.lyricsStatus() },
-                            focusNotification = focusNotification,
-                            lyricInNotification = lyricInNotification,
-                            lyricReplaceArtist = lyricReplaceArtist,
-                            lyricToBluetooth = lyricToBluetooth,
-                            lyricLockscreenPriorityOnBluetooth = lyricLockscreenPriorityOnBluetooth,
-                            onLyricInNotification = { vm.setLyricInNotification(it) },
-                            onLyricReplaceArtist = { vm.setLyricReplaceArtist(it) },
-                            onLyricToBluetooth = { vm.setLyricToBluetooth(it) },
-                            onLyricLockscreenPriorityOnBluetooth = { vm.setLyricLockscreenPriorityOnBluetooth(it) },
-                            restoreLastSession = restoreLastSession,
-                            onRestoreLastSession = { vm.setRestoreLastSession(it) },
-                            crossfadeSeconds = crossfadeSeconds,
-                            onCrossfadeSeconds = { vm.setCrossfadeSeconds(it) },
-                            transitionMode = transitionMode,
-                            onTransitionMode = { vm.setTransitionMode(it) },
-                            albumGapless = albumGapless,
-                            onAlbumGapless = { vm.setAlbumGapless(it) },
-                            autoMix = autoMix,
-                            onAutoMix = { vm.setAutoMix(it) },
-                            onlineEnabled = onlineEnabled,
-                            onOnlineEnabled = { vm.setOnlineEnabled(it) },
-                            onlineAutoLyrics = onlineAutoLyrics,
-                            onOnlineAutoLyrics = { vm.setOnlineAutoLyrics(it) },
-                            onlineAutoCover = onlineAutoCover,
-                            onOnlineAutoCover = { vm.setOnlineAutoCover(it) },
-                            onlineNote = if (onlineMatchUi.running) "正在联网匹配歌词 / 封面 / 详情..."
-                            else onlineMatchUi.note.ifBlank { onlineDetail?.note.orEmpty() },
-                            onRematchOnline = { vm.rematchOnline() },
-                            scrapeStatus = scrapeStatus,
-                            showTranslation = showTranslation,
-                            onShowTranslation = { vm.setShowTranslation(it) },
-                            onlineTranslation = onlineTranslation,
-                            onOnlineTranslation = { vm.setOnlineTranslation(it) },
-                            translationStatus = translationStatus,
-                            onConfirmModel = { vm.confirmModelDownload() },
-                            onDeclineModel = { vm.declineModelDownload() },
-                            onRetryTranslation = { vm.retryTranslation() },
-                            headsetButtons = headsetButtons,
-                            onHeadsetButtons = { vm.setHeadsetButtons(it) },
-                            pauseOnBtDisconnect = pauseOnBtDisconnect,
-                            onPauseOnBtDisconnect = { vm.setPauseOnBtDisconnect(it) },
-                            resumeOnBtReconnect = resumeOnBtReconnect,
-                            onResumeOnBtReconnect = { vm.setResumeOnBtReconnect(it) },
-                            onFocusNotification = { vm.setFocusNotification(it) },
-                            onNotificationStatus = { vm.notificationStatus() },
-                            onTestNotification = { vm.postTestNotification() },
-                            onRefreshLibrary = { vm.refreshLibrary() },
-                            subsonicServers = subsonicServers,
-                            onAddSubsonicServer = { name, url, user, pass, onDone -> vm.addSubsonicServer(name, url, user, pass, onDone) },
-                            onRemoveSubsonicServer = { vm.removeSubsonicServer(it) },
-                            onToggleSubsonicServer = { id, en -> vm.toggleSubsonicServer(id, en) },
-                            onTestSubsonicServer = { id, onDone -> vm.testSubsonicServer(id, onDone) },
+                            state = SettingsState(
+                                dynamicColor = dynamicColor,
+                                lyricsColor = lyricsColor,
+                                floatingLyrics = floatingLyrics,
+                                lyricInNotification = lyricInNotification,
+                                lyricReplaceArtist = lyricReplaceArtist,
+                                lyricToBluetooth = lyricToBluetooth,
+                                lyricLockscreenPriorityOnBluetooth = lyricLockscreenPriorityOnBluetooth,
+                                restoreLastSession = restoreLastSession,
+                                onlineEnabled = onlineEnabled,
+                                onlineAutoLyrics = onlineAutoLyrics,
+                                onlineAutoCover = onlineAutoCover,
+                                onlineNote = if (onlineMatchUi.running) "正在联网匹配歌词 / 封面 / 详情..."
+                                else onlineMatchUi.note.ifBlank { onlineDetail?.note.orEmpty() },
+                                scrapeStatus = scrapeStatus,
+                                showTranslation = showTranslation,
+                                onlineTranslation = onlineTranslation,
+                                translationStatus = translationStatus,
+                                headsetButtons = headsetButtons,
+                                pauseOnBtDisconnect = pauseOnBtDisconnect,
+                                resumeOnBtReconnect = resumeOnBtReconnect,
+                                crossfadeSeconds = crossfadeSeconds,
+                                transitionMode = transitionMode,
+                                albumGapless = albumGapless,
+                                autoMix = autoMix,
+                                autoMixStrength = autoMixStrength,
+                                focusNotification = focusNotification,
+                                subsonicServers = subsonicServers,
+                                weatherEnabled = weatherEnabled,
+                                sleepTimerDefault = sleepTimerDefault,
+                                playbackSpeedDefault = playbackSpeedDefault,
+                                libraryHealth = libraryHealth,
+                                batchFill = batchFill,
+                            ),
+                            events = SettingsEvents(
+                                onDynamicColor = { vm.setDynamicColor(it) },
+                                onLyricsColor = { vm.setLyricsColor(it) },
+                                onFloatingLyrics = { vm.setFloatingLyrics(it) },
+                                onLyricInNotification = { vm.setLyricInNotification(it) },
+                                onLyricReplaceArtist = { vm.setLyricReplaceArtist(it) },
+                                onLyricToBluetooth = { vm.setLyricToBluetooth(it) },
+                                onLyricLockscreenPriorityOnBluetooth = { vm.setLyricLockscreenPriorityOnBluetooth(it) },
+                                onRestoreLastSession = { vm.setRestoreLastSession(it) },
+                                onOnlineEnabled = { vm.setOnlineEnabled(it) },
+                                onOnlineAutoLyrics = { vm.setOnlineAutoLyrics(it) },
+                                onOnlineAutoCover = { vm.setOnlineAutoCover(it) },
+                                onRematchOnline = { vm.rematchOnline() },
+                                onShowTranslation = { vm.setShowTranslation(it) },
+                                onOnlineTranslation = { vm.setOnlineTranslation(it) },
+                                onConfirmModel = { vm.confirmModelDownload() },
+                                onDeclineModel = { vm.declineModelDownload() },
+                                onRetryTranslation = { vm.retryTranslation() },
+                                onHeadsetButtons = { vm.setHeadsetButtons(it) },
+                                onPauseOnBtDisconnect = { vm.setPauseOnBtDisconnect(it) },
+                                onResumeOnBtReconnect = { vm.setResumeOnBtReconnect(it) },
+                                onCrossfadeSeconds = { vm.setCrossfadeSeconds(it) },
+                                onTransitionMode = { vm.setTransitionMode(it) },
+                                onAlbumGapless = { vm.setAlbumGapless(it) },
+                                onAutoMix = { vm.setAutoMix(it) },
+                                onAutoMixStrength = { vm.setAutoMixStrength(it) },
+                                onDiagnostics = { vm.diagnostics() },
+                                onExportLog = { vm.exportDebugLog() },
+                                onExportBackup = { backupExportLauncher.launch(com.mucar.player.data.DataMigration.backupFileName()) },
+                                onImportBackup = { backupImportLauncher.launch(arrayOf("application/json", "*/*")) },
+                                onLyricsStatus = { vm.lyricsStatus() },
+                                onFocusNotification = { vm.setFocusNotification(it) },
+                                onNotificationStatus = { vm.notificationStatus() },
+                                onTestNotification = { vm.postTestNotification() },
+                                onRefreshLibrary = { vm.refreshLibrary() },
+                                onAddSubsonicServer = { name, url, user, pass, onDone -> vm.addSubsonicServer(name, url, user, pass, onDone) },
+                                onRemoveSubsonicServer = { vm.removeSubsonicServer(it) },
+                                onToggleSubsonicServer = { id, en -> vm.toggleSubsonicServer(id, en) },
+                                onTestSubsonicServer = { id, onDone -> vm.testSubsonicServer(id, onDone) },
+                                onWeatherEnabled = { vm.setWeatherEnabled(it) },
+                                onWeatherReauthorized = { vm.refreshSceneWeather() },
+                                onSleepTimerDefault = { vm.setSleepTimerDefault(it) },
+                                onPlaybackSpeedDefault = { vm.setPlaybackSpeedDefault(it) },
+                                onScanLibraryHealth = { vm.scanLibraryHealth() },
+                                onCancelLibraryHealthScan = { vm.cancelLibraryHealthScan() },
+                                onBatchFillMissing = { vm.batchFillMissing() },
+                                onCancelBatchFill = { vm.cancelBatchFill() },
+                            ),
                             onBack = {
                                 route = overlayReturn
                                 if (overlayReturn == Route.Home || overlayReturn == Route.Library) {
@@ -632,24 +730,59 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                     }
                 }
                 ProgressiveBottomScrim(height = 20.dp, tint = MaterialTheme.colorScheme.background)
-                MiniPlayer(
-                    song = current,
-                    isPlaying = isPlaying,
-                    progress = if (duration > 0L) position.toFloat() / duration else 0f,
-                    onTogglePlay = { vm.togglePlay() },
-                    onNext = { vm.next() },
-                    onExpand = {
-                        mainTab = route
-                        route = Route.Player
-                    },
-                )
-                AppBottomBar(
-                    current = route,
-                    onHome = { mainTab = Route.Home; route = Route.Home },
-                    onSearch = { mainTab = Route.Search; route = Route.Search },
-                    onLibrary = { mainTab = Route.Library; route = Route.Library },
-                    onSettings = { overlayReturn = mainTab; route = Route.Settings },
-                )
+                if (dockCollapsed && current != null) {
+                    // 收起态：迷你条 + 搜索圆钮合并一行（iOS 26+ 同款）
+                    Row(
+                        modifier = Modifier.fillMaxWidth().navigationBarsPadding()
+                            .padding(end = 20.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            MiniPlayer(
+                                song = current,
+                                isPlaying = isPlaying,
+                                progress = if (duration > 0L) position.toFloat() / duration else 0f,
+                                onTogglePlay = { vm.togglePlay() },
+                                onNext = { vm.next() },
+                                onPrevious = { vm.previous() },
+                                onExpand = {
+                                    mainTab = route
+                                    route = Route.Player
+                                },
+                            )
+                        }
+                        SearchGlassButton(
+                            selected = route == Route.Search,
+                            onSearch = { mainTab = Route.Search; route = Route.Search },
+                        )
+                    }
+                } else {
+                    MiniPlayer(
+                        song = current,
+                        isPlaying = isPlaying,
+                        progress = if (duration > 0L) position.toFloat() / duration else 0f,
+                        onTogglePlay = { vm.togglePlay() },
+                        onNext = { vm.next() },
+                        onPrevious = { vm.previous() },
+                        onExpand = {
+                            mainTab = route
+                            route = Route.Player
+                        },
+                    )
+                    AnimatedVisibility(
+                        visible = !dockCollapsed,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        AppBottomBar(
+                            current = route,
+                            onHome = { mainTab = Route.Home; route = Route.Home },
+                            onSearch = { mainTab = Route.Search; route = Route.Search },
+                            onLibrary = { mainTab = Route.Library; route = Route.Library },
+                            onSettings = { overlayReturn = mainTab; route = Route.Settings },
+                        )
+                    }
+                }
             }
         } else {
         when (route) {
@@ -671,6 +804,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                 lyricsColor = lyricsColor,
                 lyrics = lyrics,
                 sleepRemainSec = sleepRemainSec,
+                sleepDefaultMinutes = sleepTimerDefault,
                 onBack = { route = mainTab },
                 onTogglePlay = { vm.togglePlay() },
                 onPrevious = { vm.previous() },
@@ -761,7 +895,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                             style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                         )
                         androidx.compose.material3.Text(
-                            text = "\n若是高码率(24bit / 96kHz 以上)文件，可到设置 -> 音频输出 关闭'32bit 浮点输出'后重启 App 再试。",
+                            text = "\n若是高码率(24bit / 96kHz 以上)文件，可能是当前设备不支持该采样率/位深，可换一首或转码后再试。",
                             style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
                         )
                     }
@@ -791,7 +925,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     }
 }
 
-/** 四入口 Dock（手机端 v1）：首页 / 搜索 / 曲库 / 设置，玻璃底座 + 弹簧选中胶囊。 */
+/** iOS 26 标签栏：悬浮液态玻璃胶囊（首页/曲库/设置）+ 独立搜索玻璃圆钮，脱离屏幕边缘。 */
 @Composable
 private fun AppBottomBar(
     current: Route,
@@ -800,18 +934,20 @@ private fun AppBottomBar(
     onLibrary: () -> Unit,
     onSettings: () -> Unit,
 ) {
-    val accent = MaterialTheme.colorScheme.primary
+    // iOS 27.2：选中标签蓝色（品牌其余单色）
     val isDarkDock = LocalIsDarkTheme.current
+    val accent = if (isDarkDock) MToken.TabBlueDark else MToken.TabBlue
+    // 搜索是独立圆钮，不占胶囊格位；-1 表示胶囊内无选中
     val selectedIndex = when (current) {
-        Route.Search -> 1
-        Route.Library -> 2
-        Route.Settings -> 3
+        Route.Library -> 1
+        Route.Settings -> 2
+        Route.Search -> -1
         else -> 0
     }
     var trackWidth by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val sliderWidth = with(density) { 64.dp.roundToPx() }
-    val cellWidth = trackWidth / 4f
+    val cellWidth = trackWidth / 3f
     val targetOffset = IntOffset(x = (cellWidth * (selectedIndex + 0.5f) - sliderWidth / 2f).roundToInt(), y = 0)
     var dragX by remember { mutableStateOf<Float?>(null) }
     var dragOriginX by remember { mutableStateOf(0f) }
@@ -825,63 +961,89 @@ private fun AppBottomBar(
     )
     val pill = RoundedCornerShape(Dimens.RadiusPill)
 
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp)
-            .shadow(8.dp, pill)
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+    Box(
+        modifier = Modifier
+            .weight(1f)
+            .shadow(12.dp, pill)
             .glassBar(shape = pill, fallback = MaterialTheme.colorScheme.surface)
             .clip(pill)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.68f))
-            .border(1.dp, if (isDarkDock) Color.White.copy(alpha = 0.16f) else Color(0xFF4A5FC1).copy(alpha = 0.14f), pill)
             .padding(5.dp)
             .onSizeChanged { trackWidth = it.width }
             .pointerInput(trackWidth, selectedIndex) {
                 if (trackWidth <= 0) return@pointerInput
-                val segment = trackWidth / 4f
+                val segment = trackWidth / 3f
                 detectHorizontalDragGestures(
                     onDragStart = {
                         dragOriginX = it.x
-                        dragX = (selectedIndex + 0.5f) * segment
+                        dragX = (selectedIndex.coerceAtLeast(0) + 0.5f) * segment
                     },
                     onDragEnd = {
-                        val destination = ((dragX ?: (selectedIndex + 0.5f) * segment) / segment)
-                            .toInt().coerceIn(0, 3)
+                        val destination = ((dragX ?: (selectedIndex.coerceAtLeast(0) + 0.5f) * segment) / segment)
+                        .toInt().coerceIn(0, 2)
                         dragX = null
                         when (destination) {
                             0 -> onHome()
-                            1 -> onSearch()
-                            2 -> onLibrary()
+                            1 -> onLibrary()
                             else -> onSettings()
                         }
                     },
                     onDragCancel = { dragX = null },
                     onHorizontalDrag = { change, _ ->
-                        dragX = ((selectedIndex + 0.5f) * segment + change.position.x - dragOriginX)
+                        dragX = ((selectedIndex.coerceAtLeast(0) + 0.5f) * segment + change.position.x - dragOriginX)
                             .coerceIn(0f, trackWidth.toFloat())
                         change.consume()
                     },
                 )
             },
     ) {
-        if (trackWidth > 0) {
+        if (trackWidth > 0 && selectedIndex >= 0) {
             Box(
                 modifier = Modifier
                     .offset { displayedOffset ?: sliderOffset }
                     .padding(top = 6.dp)
                     .size(width = 64.dp, height = 46.dp)
                     .clip(pill)
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.88f))
-                    .border(1.dp, accent.copy(alpha = 0.40f), pill),
+                    // iOS 27.2 选中态：中性玻璃胶囊，无描边，图标文字转蓝色
+                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
             )
         }
         Row(modifier = Modifier.fillMaxWidth()) {
             BottomTab(Icons.Outlined.Home, "首页", selectedIndex == 0, accent, Modifier.weight(1f), onHome)
-            BottomTab(Icons.Outlined.Search, "搜索", selectedIndex == 1, accent, Modifier.weight(1f), onSearch)
-            BottomTab(Icons.Outlined.LibraryMusic, "曲库", selectedIndex == 2, accent, Modifier.weight(1f), onLibrary)
-            BottomTab(Icons.Outlined.Settings, "设置", selectedIndex == 3, accent, Modifier.weight(1f), onSettings)
+            BottomTab(Icons.Outlined.LibraryMusic, "曲库", selectedIndex == 1, accent, Modifier.weight(1f), onLibrary)
+            BottomTab(Icons.Outlined.Settings, "设置", selectedIndex == 2, accent, Modifier.weight(1f), onSettings)
         }
+    }
+    Spacer(Modifier.width(10.dp))
+    SearchGlassButton(selected = current == Route.Search, onSearch = onSearch)
+    }
+}
+
+/** 独立搜索玻璃圆钮（iOS 26+ Apple Music 同款；收起态与迷你条合并一行时复用） */
+@Composable
+private fun SearchGlassButton(selected: Boolean, onSearch: () -> Unit) {
+    val accent = if (LocalIsDarkTheme.current) MToken.TabBlueDark else MToken.TabBlue
+    Box(
+        modifier = Modifier
+            .size(62.dp)
+            .shadow(12.dp, androidx.compose.foundation.shape.CircleShape)
+            .glassCircle(fallback = MaterialTheme.colorScheme.surface)
+            .clip(androidx.compose.foundation.shape.CircleShape)
+            .clickable(onClick = onSearch),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Outlined.Search,
+            contentDescription = "搜索",
+            tint = if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(24.dp),
+        )
     }
 }
 

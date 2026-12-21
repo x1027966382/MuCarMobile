@@ -66,6 +66,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -77,6 +78,7 @@ import androidx.compose.ui.Alignment
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import com.mucar.player.ui.hig.GlassStyle.glassCircle
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -118,6 +120,7 @@ fun NowPlayingScreen(
     lyricsColor: Int,
     lyrics: Lyrics?,
     sleepRemainSec: Int?,
+    sleepDefaultMinutes: Int = 0,
     onBack: () -> Unit,
     onTogglePlay: () -> Unit,
     onPrevious: () -> Unit,
@@ -293,7 +296,7 @@ fun NowPlayingScreen(
                                 .fillMaxSize(0.94f)
                                 .graphicsLayer { scaleX = coverScale; scaleY = coverScale }
                                 .shadow(
-                                    32.dp,
+                                    20.dp,
                                     RoundedCornerShape(12.dp),
                                     ambientColor = Color.Black.copy(alpha = 0.45f),
                                     spotColor = Color.Black.copy(alpha = 0.35f),
@@ -390,7 +393,7 @@ fun NowPlayingScreen(
 
             Column(
                 modifier = modifier
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(npFg.copy(alpha = 0.06f))
                     .padding(horizontal = 14.dp, vertical = 12.dp)
                     .verticalScroll(rememberScrollState()),
@@ -664,9 +667,9 @@ fun NowPlayingScreen(
                 Spacer(Modifier.width(12.dp))
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(38.dp)
+                        .glassCircle(fallback = npFg.copy(alpha = 0.20f))
                         .clip(CircleShape)
-                        .background(npFg.copy(alpha = 0.12f))
                         .clickable(onClick = onToggleFavorite),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -681,9 +684,9 @@ fun NowPlayingScreen(
                 Box {
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
+                            .size(38.dp)
+                            .glassCircle(fallback = npFg.copy(alpha = 0.20f))
                             .clip(CircleShape)
-                            .background(npFg.copy(alpha = 0.12f))
                             .clickable { showTitleMoreMenu = true },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -802,6 +805,26 @@ fun NowPlayingScreen(
                     audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toFloat() / maxVol
                 )
             }
+            // 音量键实时同步：监听系统音量变化；拖动中不回写，避免回环抖动
+            var dragging by remember { mutableStateOf(false) }
+            DisposableEffect(context, audio) {
+                val observer = object : android.database.ContentObserver(
+                    android.os.Handler(android.os.Looper.getMainLooper())
+                ) {
+                    override fun onChange(selfChange: Boolean) {
+                        if (dragging) return
+                        val cur = audio.getStreamVolume(
+                            android.media.AudioManager.STREAM_MUSIC
+                        ).toFloat() / maxVol
+                        if (kotlin.math.abs(cur - volume) > 0.001f) volume = cur
+                    }
+                }
+                val resolver = context.contentResolver
+                resolver.registerContentObserver(
+                    android.provider.Settings.System.CONTENT_URI, true, observer
+                )
+                onDispose { resolver.unregisterContentObserver(observer) }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -815,6 +838,7 @@ fun NowPlayingScreen(
                 Slider(
                     value = volume,
                     onValueChange = { v ->
+                        dragging = true
                         volume = v
                         audio.setStreamVolume(
                             android.media.AudioManager.STREAM_MUSIC,
@@ -822,6 +846,7 @@ fun NowPlayingScreen(
                             0,
                         )
                     },
+                    onValueChangeFinished = { dragging = false },
                     colors = SliderDefaults.colors(
                         thumbColor = npFg,
                         activeTrackColor = npFg.copy(alpha = 0.85f),
@@ -848,11 +873,16 @@ fun NowPlayingScreen(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = {
-                    scope.launch {
-                        pagerState.animateScrollToPage(if (pagerState.currentPage == 2) 1 else 2)
-                    }
-                }) {
+                IconButton(
+                    onClick = {
+                        scope.launch {
+                            pagerState.animateScrollToPage(if (pagerState.currentPage == 2) 1 else 2)
+                        }
+                    },
+                    modifier = Modifier.size(48.dp)
+                        .glassCircle(fallback = npFg.copy(alpha = 0.20f))
+                        .clip(CircleShape),
+                ) {
                     Icon(
                         Icons.Rounded.Lyrics,
                         contentDescription = "歌词",
@@ -860,11 +890,16 @@ fun NowPlayingScreen(
                         modifier = Modifier.size(24.dp),
                     )
                 }
-                IconButton(onClick = {
-                    scope.launch {
-                        pagerState.animateScrollToPage(if (pagerState.currentPage == 0) 1 else 0)
-                    }
-                }) {
+                IconButton(
+                    onClick = {
+                        scope.launch {
+                            pagerState.animateScrollToPage(if (pagerState.currentPage == 0) 1 else 0)
+                        }
+                    },
+                    modifier = Modifier.size(48.dp)
+                        .glassCircle(fallback = npFg.copy(alpha = 0.20f))
+                        .clip(CircleShape),
+                ) {
                     Icon(
                         Icons.Rounded.QueueMusic,
                         contentDescription = "队列",
@@ -873,7 +908,12 @@ fun NowPlayingScreen(
                     )
                 }
                 Box {
-                    IconButton(onClick = { showMoreMenu = true }) {
+                    IconButton(
+                        onClick = { showMoreMenu = true },
+                        modifier = Modifier.size(48.dp)
+                            .glassCircle(fallback = npFg.copy(alpha = 0.20f))
+                            .clip(CircleShape),
+                    ) {
                         Icon(
                             Icons.Rounded.MoreHoriz,
                             contentDescription = "更多",
@@ -1054,7 +1094,14 @@ fun NowPlayingScreen(
                                 onSleepStart(min)
                                 showSleepDialog = false
                             }) {
-                                Text("$min")
+                                Text(
+                                    if (min == sleepDefaultMinutes) "$min·默认" else "$min",
+                                    fontWeight = if (min == sleepDefaultMinutes) {
+                                        FontWeight.Bold
+                                    } else {
+                                        FontWeight.Normal
+                                    },
+                                )
                             }
                         }
                     }

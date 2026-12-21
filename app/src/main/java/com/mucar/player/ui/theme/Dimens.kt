@@ -21,8 +21,8 @@ object Dimens {
     val Caption = 13.sp        // 辅助副标题 / 歌手信息
     val Badge = 10.5.sp        // 角标 / 音质徽章 / 时间戳
 
-    // ---- 圆角（整体大圆角，最小 12dp）----
-    val RadiusSmall = 12.dp
+    // ---- 圆角（iOS 26：卡片 20 / 封面 12 / 悬浮全胶囊）----
+    val RadiusSmall = 10.dp
     val RadiusMedium = 16.dp
     val RadiusLarge = 20.dp
     val RadiusXL = 28.dp

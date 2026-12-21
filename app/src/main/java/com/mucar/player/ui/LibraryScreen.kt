@@ -2,7 +2,6 @@ package com.mucar.player.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -68,8 +67,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -122,6 +121,11 @@ fun LibraryScreen(
     onToggleFavorite: (Song) -> Unit,
     onSortChange: (Int) -> Unit,
     onPlayOnline: (String, String, String, String, String) -> Unit = { url, title, artist, album, platform -> },
+    /** 首页分类跳转请求：(目标 tab, 递增计数)；计数变化时切到目标 tab 并退出歌单详情 */
+    tabRequest: Pair<Int, Int> = 0 to 0,
+    /** 首页专辑/艺人跳转：(目标, 递增计数)，计数变化时套用筛选进歌曲列表/艺人页 */
+    albumRequest: Pair<Long, Int> = 0L to 0,
+    artistRequest: Pair<String, Int> = "" to 0,
     modifier: Modifier = Modifier,
 ) {
     var tab by remember { mutableStateOf(0) }
@@ -129,6 +133,30 @@ fun LibraryScreen(
     var artistFilter by remember { mutableStateOf<String?>(null) }
     var folderFilter by remember { mutableStateOf<String?>(null) }
     var openPlaylist by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(tabRequest.second) {
+        if (tabRequest.second > 0) {
+            tab = tabRequest.first
+            openPlaylist = null
+        }
+    }
+    LaunchedEffect(albumRequest.second) {
+        if (albumRequest.second > 0) {
+            tab = 0
+            openPlaylist = null
+            albumFilter = albumRequest.first
+            artistFilter = null
+            folderFilter = null
+        }
+    }
+    LaunchedEffect(artistRequest.second) {
+        if (artistRequest.second > 0) {
+            tab = 0
+            openPlaylist = null
+            artistFilter = artistRequest.first
+            albumFilter = null
+            folderFilter = null
+        }
+    }
     var sortMenuOpen by remember { mutableStateOf(false) }
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<String?>(null) }
@@ -308,7 +336,7 @@ fun LibraryScreen(
             placeholder = { Text("搜索歌曲、歌手、专辑") },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
             singleLine = true,
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(50.dp), // iOS 26 胶囊搜索框
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
@@ -325,7 +353,7 @@ fun LibraryScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        // Apple Music 风 v3：无胶囊 chips，分类入口在列表顶部红字行（见内容区）
+        // 无胶囊 chips，分类入口在列表顶部单色行（见内容区）
         if (tab != 0 && openPlaylist == null) {
             Row(
                 modifier = Modifier
@@ -354,8 +382,76 @@ fun LibraryScreen(
             }
         }
 
-        // ---------- 筛选提示 ----------
-        if (albumFilter != null || artistFilter != null || folderFilter != null) {
+        // ---------- iOS 27 艺人页头：封面融入页面，颜色定氛围，随机播放在名字下方 ----------
+        if (artistFilter != null && albumFilter == null && folderFilter == null) {
+            val artistSongs = filtered
+            Box(modifier = Modifier.fillMaxWidth().height(190.dp)) {
+                AlbumArt(
+                    song = artistSongs.firstOrNull(),
+                    modifier = Modifier.fillMaxSize().blur(48.dp),
+                    corner = 0.dp,
+                )
+                Box(
+                    modifier = Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.background.copy(alpha = 0.25f),
+                                MaterialTheme.colorScheme.background,
+                            )
+                        )
+                    )
+                )
+                Column(
+                    modifier = Modifier.align(Alignment.BottomStart)
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = artistFilter!!,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${artistSongs.size} 首歌曲",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable {
+                                if (artistSongs.isNotEmpty()) {
+                                    onPlay(artistSongs.shuffled(), 0)
+                                }
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Shuffle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "随机播放",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                )
+                            }
+                        }
+                        PillChip(text = "清除筛选", selected = false) { artistFilter = null }
+                    }
+                }
+            }
+        } else if (albumFilter != null || artistFilter != null || folderFilter != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -454,7 +550,7 @@ fun LibraryScreen(
                         folderFilter == null && !favOnly
                     ) {
                         item {
-                            // Apple Music 风 v3：分类红字行
+                            // iOS 27.2：分类单色行
                             CategoryRow(Icons.Rounded.QueueMusic, "歌单", playlists.size + 2) { tab = 4 }
                             CategoryRow(Icons.Rounded.Person, "艺人", artists.size) { tab = 2 }
                             CategoryRow(Icons.Rounded.Album, "专辑", albums.size) { tab = 1 }
@@ -646,7 +742,7 @@ fun LibraryScreen(
     }
 }
 
-// ---------- Apple Music 风 v3 分类红字行 ----------
+// ---------- iOS 27.2 分类单色行 ----------
 
 @Composable
 private fun CategoryRow(icon: ImageVector, label: String, count: Int, onClick: () -> Unit) {
@@ -767,14 +863,12 @@ private fun PlaylistCard(
     Box(
         modifier = Modifier
             .width(104.dp)
-            .shadow(6.dp, RoundedCornerShape(Dimens.RadiusLarge))
             .clip(RoundedCornerShape(Dimens.RadiusLarge))
             .background(
                 Brush.verticalGradient(
                     listOf(tint.copy(alpha = 0.30f), tint.copy(alpha = 0.10f)),
                 )
             )
-            .border(0.8.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(Dimens.RadiusLarge))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongPress ?: {},
@@ -841,7 +935,7 @@ private fun SongRow(
             .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AlbumArt(song = song, modifier = Modifier.size(48.dp), corner = 6.dp)
+        AlbumArt(song = song, modifier = Modifier.size(48.dp), corner = 8.dp)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -906,7 +1000,7 @@ private fun AlbumCard(album: AlbumGroup, onClick: () -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f),
-            corner = 8.dp,
+            corner = 10.dp,
         )
         Column(modifier = Modifier.padding(horizontal = 2.dp, vertical = 8.dp)) {
             Text(

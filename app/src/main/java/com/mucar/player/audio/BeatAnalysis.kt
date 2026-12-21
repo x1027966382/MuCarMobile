@@ -76,7 +76,7 @@ data class AutoMixPlan(
 
 object BeatAnalysis {
 
-    const val MIN_CONFIDENCE = 0.35f
+    const val MIN_CONFIDENCE = 0.22f // 1.4.5 放宽：旧门槛让大量流行歌回退普通交叉，效果听不出来
 
     private const val MIN_BPM = 55.0
     private const val MAX_BPM = 185.0
@@ -91,7 +91,7 @@ object BeatAnalysis {
      *   返回的 [BeatGrid.downbeatMs] 已换算回曲目时间轴
      * @return 置信度不足或信号太弱时返回 null（调用方回退普通交叉淡化）
      */
-    fun analyze(samples: FloatArray, sampleRate: Int, segmentStartMs: Long): BeatGrid? {
+    fun analyze(samples: FloatArray, sampleRate: Int, segmentStartMs: Long, minConfidence: Float = MIN_CONFIDENCE): BeatGrid? {
         if (sampleRate <= 0 || samples.size < sampleRate * 6) return null
         val onset = onsetEnvelope(samples, sampleRate) ?: return null
         val frames = onset.size
@@ -144,7 +144,7 @@ object BeatAnalysis {
         val normPeak = if (variance > 1e-12) autocorr(bestLag) / variance else 0.0
         // normPeak ~0.08 弱（接近噪声）、~0.35 强（稳定律动）；映射到 0~1
         val confidence = ((normPeak - 0.08) / 0.27).toFloat().coerceIn(0f, 1f)
-        if (confidence < MIN_CONFIDENCE) return null
+        if (confidence < minConfidence) return null
 
         // 抛物线插值细化周期（帧级精度 10ms 对 500ms 周期是 2% 误差，值得修）
         val refinedLag = parabolicPeak(scores, bestLag)
@@ -215,12 +215,13 @@ object BeatAnalysis {
         currentDurationMs: Long,
         fadeMs: Long,
         leadMs: Long,
+        minConfidence: Float = MIN_CONFIDENCE,
     ): AutoMixPlan? {
-        if (current.confidence < MIN_CONFIDENCE || next.confidence < MIN_CONFIDENCE) return null
+        if (current.confidence < minConfidence || next.confidence < minConfidence) return null
         if (fadeMs < 800L || currentDurationMs < fadeMs + 2_000L) return null
         val nominalStart = currentDurationMs - fadeMs
         // 对齐点理想位置：交叉开始后约 40% 处，下一首强拍砸进来时上一首已退到背景
-        val idealAlign = nominalStart + (fadeMs * 0.4).toLong()
+        val idealAlign = nominalStart + (fadeMs * 0.30).toLong() // 强拍更早砸进来，果断
         val earliestStart = nominalStart - current.barIntervalMs.toLong()
         val latestStart = currentDurationMs - leadMs - 400L
         if (latestStart <= earliestStart) return null
@@ -237,7 +238,7 @@ object BeatAnalysis {
             // （网格外推可能给出 0 附近的强拍，前面没 intro 可切）
             val nextDownbeat = firstDownbeatAtOrAfter(next, next.barIntervalMs.roundToLong())
             // 理想切入：强拍前留约一个小节的 intro，让听众先「听见」新歌的律动
-            val idealNextStart = max(0L, nextDownbeat - next.barIntervalMs.roundToLong())
+            val idealNextStart = max(0L, nextDownbeat - (next.barIntervalMs / 2).roundToLong()) // 只留半小节 intro，下一首更快顶进来
             val startAt = alignAt - (nextDownbeat - idealNextStart)
             if (startAt < earliestStart || startAt > latestStart) return@repeat
             val cost = abs(alignAt - idealAlign).toDouble() +
@@ -263,14 +264,14 @@ object BeatAnalysis {
 
     /**
      * EQ 交接曲线：低频先换、高频后换。
-     * 两首歌的底鼓/贝斯同时响是最浑浊的，所以低频在 p∈[0.10,0.45] 就完成交接；
-     * 人声/旋律所在的中高频拖到 p∈[0.45,0.90]，让上一首的尾句唱完。
+     * 两首歌的底鼓/贝斯同时响是最浑浊的，所以低频在 p∈[0.05,0.35] 就完成交接；
+     * 人声/旋律所在的中高频拖到 p∈[0.35,0.80]，让上一首的尾句唱完。
      *
      * @return (当前曲低频增益, 当前曲高频增益, 下一首低频增益, 下一首高频增益)
      */
     fun eqGains(p: Float): FloatArray {
-        val lowIn = smoothBand(p, 0.10f, 0.45f)
-        val highIn = smoothBand(p, 0.45f, 0.90f)
+        val lowIn = smoothBand(p, 0.05f, 0.35f) // 低频更早更干脆地换手
+        val highIn = smoothBand(p, 0.35f, 0.80f)
         return floatArrayOf(
             sqrt(max(0f, 1f - lowIn * lowIn)),
             sqrt(max(0f, 1f - highIn * highIn)),

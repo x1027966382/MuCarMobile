@@ -71,6 +71,14 @@ object TranslationStore {
         }.getOrNull()
     }
 
+    /** 译文缓存总字节（缓存管理统计用）。 */
+    fun cacheBytes(context: Context): Long =
+        sp(context).all.values.sumOf { (it as? String)?.toByteArray(Charsets.UTF_8)?.size?.toLong() ?: 0L }
+
+    fun clearCache(context: Context) {
+        runCatching { sp(context).edit().clear().apply() }
+    }
+
     fun invalidate(context: Context, songId: Long) {
         runCatching { sp(context).edit().remove("t$songId").apply() }
     }

@@ -23,6 +23,13 @@ object Prefs {
         if (!ready) {
             sp = context.applicationContext
                 .getSharedPreferences("mucar", Context.MODE_PRIVATE)
+            // 1.4.5：智能混音默认交叉 3s 太短听不出效果。旧默认值 3 一次性升到 6，
+            // 之后用户自己调的值不再动（迁移标记保证只跑一次）。
+            if (!sp.contains("crossfadeDefaultV2")) {
+                val e = sp.edit().putBoolean("crossfadeDefaultV2", true)
+                if (sp.getInt("crossfadeSeconds", 3) == 3) e.putInt("crossfadeSeconds", 6)
+                e.apply()
+            }
         }
     }
 
@@ -30,6 +37,10 @@ object Prefs {
     fun rawString(key: String): String? = if (ready) sp.getString(key, null) else null
     fun setRawString(key: String, value: String) {
         if (ready) sp.edit().putString(key, value).apply()
+    }
+
+    fun removeRaw(key: String) {
+        if (ready) sp.edit().remove(key).apply()
     }
 
     // ---------- 收藏 ----------
@@ -59,10 +70,6 @@ object Prefs {
         set(value) { if (ready) sp.edit().putInt("sortMode", value).apply() }
 
     // ---------- 主题 ----------
-
-    var themeMode: Int
-        get() = if (ready) sp.getInt("themeMode", 2) else 2   // 0 跟随系统 1 深色 2 纯黑（默认纯黑）
-        set(value) { if (ready) sp.edit().putInt("themeMode", value).apply() }
 
     var dynamicColor: Boolean
         get() = if (ready) sp.getBoolean("dynamicColor", true) else true   // 3.0 封面动态取色默认开
@@ -177,7 +184,7 @@ object Prefs {
      * 上限 12 秒是 Apple Music 的设置范围，超过这个值一首 3 分钟的歌会显得很怪。
      */
     var crossfadeSeconds: Int
-        get() = if (ready) sp.getInt("crossfadeSeconds", 3).coerceIn(0, 12) else 3
+        get() = if (ready) sp.getInt("crossfadeSeconds", 6).coerceIn(0, 12) else 6
         set(value) {
             if (ready) sp.edit().putInt("crossfadeSeconds", value.coerceIn(0, 12)).apply()
         }
@@ -214,9 +221,49 @@ object Prefs {
         get() = if (ready) sp.getBoolean("autoMix", true) else true
         set(value) { if (ready) sp.edit().putBoolean("autoMix", value).apply() }
 
+    /**
+     * 智能混音强度档（0 轻柔 / 1 标准 / 2 强劲，见 AutoMixStrength）：
+     * 选档时交叉时长同步到该档默认值，之后高级滑杆改时长不影响曲线与节拍门槛。
+     */
+    var autoMixStrength: Int
+        get() = if (ready) sp.getInt("autoMixStrength", 1).coerceIn(0, 2) else 1
+        set(value) { if (ready) sp.edit().putInt("autoMixStrength", value.coerceIn(0, 2)).apply() }
+
     var albumGapless: Boolean
         get() = if (ready) sp.getBoolean("albumGapless", true) else true
         set(value) { if (ready) sp.edit().putBoolean("albumGapless", value).apply() }
+
+    // ---------- 首页天气 / 睡眠定时 / 倍速默认 ----------
+
+    /** 首页问候天气总开关：关掉不定位、不请求、不显示天气行，场景歌单退化为纯时段。 */
+    var weatherEnabled: Boolean
+        get() = if (ready) sp.getBoolean("weatherEnabled", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("weatherEnabled", value).apply() }
+
+    /**
+     * 睡眠定时默认分钟数（0 = 不自动）。>0 时每次打开 App 首次开始播放
+     * 自动开启一次该时长的睡眠定时，之后手动取消/重设不受影响。
+     */
+    var sleepTimerDefaultMinutes: Int
+        get() = PlaybackDefaults.normalizeSleepMinutes(
+            if (ready) sp.getInt("sleepTimerDefaultMinutes", 0) else 0,
+        )
+        set(value) {
+            if (ready) sp.edit()
+                .putInt("sleepTimerDefaultMinutes", PlaybackDefaults.normalizeSleepMinutes(value))
+                .apply()
+        }
+
+    /** 播放倍速默认值：启动时应用，设置里改动立即生效。 */
+    var playbackSpeedDefault: Float
+        get() = PlaybackDefaults.normalizeSpeed(
+            if (ready) sp.getFloat("playbackSpeedDefault", 1f) else 1f,
+        )
+        set(value) {
+            if (ready) sp.edit()
+                .putFloat("playbackSpeedDefault", PlaybackDefaults.normalizeSpeed(value))
+                .apply()
+        }
 
     // ---------- 在线补全 ----------
 
@@ -351,20 +398,6 @@ object Prefs {
     var notifAsked: Boolean
         get() = if (ready) sp.getBoolean("notifAsked", false) else false
         set(value) { if (ready) sp.edit().putBoolean("notifAsked", value).apply() }
-
-    // ---------- 音频输出 ----------
-
-    /**
-     * 3.4.5：固定关闭 32bit float 输出。
-     * Media3 1.5.1 在 shouldUseFloatOutput()（float 输出 + 24/32bit 高分辨率 PCM）为真时，
-     * configure() 只挂 toFloatPcmAvailableAudioProcessors，完全跳过
-     * audioProcessorChain.getAudioProcessors()，于是 setAudioProcessors() 里的
-     * GainAudioProcessor / DownsampleAudioProcessor 从不 configure（真机日志 0 帧）。
-     * 保留字段仅为兼容旧存档；播放器构建时一律传 false（PlayerHolder / CrossfadeEngine）。
-     */
-    var hiResFloatOutput: Boolean
-        get() = if (ready) sp.getBoolean("hiResFloatOutput", false) else false
-        set(value) { if (ready) sp.edit().putBoolean("hiResFloatOutput", value).apply() }
 
     // ---------- 音效 ----------
 

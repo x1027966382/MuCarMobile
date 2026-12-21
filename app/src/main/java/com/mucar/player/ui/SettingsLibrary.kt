@@ -1,0 +1,431 @@
+package com.mucar.player.ui
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.mucar.player.data.CrashReporter
+import com.mucar.player.ui.glass.GlassConfig
+import com.mucar.player.ui.theme.LocalIsDarkTheme
+import com.mucar.player.ui.theme.MToken
+import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
+
+/** 设置 · 媒体库：扫描/重新匹配，及在线补全、JS 音源子页。 */
+
+@Composable
+internal fun SettingsLibrarySection(state: SettingsState, events: SettingsEvents, onOpenOnline: () -> Unit, onOpenJsSource: () -> Unit) {
+    val card = MaterialTheme.colorScheme.surface
+    SectionHeader("媒体库")
+    SettingsCard(cardColor = card) {
+        ActionRow(Icons.Rounded.Refresh, "重新扫描音乐",
+            "把新下载的歌曲加进曲库", anchor = "library.rescan", onClick = events.onRefreshLibrary)
+        Divider()
+        ActionRow(Icons.Rounded.TravelExplore, "重新匹配当前歌曲",
+            state.onlineNote.ifBlank { "强制重查封面 / 歌词 / 详情；查不到会保留已有缓存" },
+            anchor = "library.rematch", onClick = events.onRematchOnline)
+    }
+
+    SectionHeader("在线与音源")
+    SettingsCard(cardColor = card) {
+        NavRow(Icons.Rounded.CloudDownload, "在线补全",
+            "联网补歌词/封面、翻译、自动刮削", anchor = "library.onlineNav") { onOpenOnline() }
+        ThinDivider()
+        NavRow(Icons.Rounded.Build, "JS 音源（自定义源）",
+            "导入 LX 脚本、优先级、连通性检测", anchor = "library.jsNav") { onOpenJsSource() }
+    }
+
+    SectionHeader("曲库健康")
+    SettingsCard(cardColor = card) {
+        Column(
+            modifier = Modifier.fillMaxWidth().settingsAnchor("library.health")
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            val health = state.libraryHealth
+            val fill = state.batchFill
+            val report = health.report
+            Text("曲库健康", style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onBackground)
+            Text(
+                when {
+                    health.scanning -> "正在扫描 ${health.scanned}/${health.total} 首…"
+                    report != null ->
+                        "共 ${report.total} 首 · 齐全 ${report.healthy} 首\n" +
+                            "无封面 ${report.missingCover} · 无歌词 ${report.missingLyrics} · " +
+                            "无详情（年份/流派）${report.missingDetail}"
+                    else -> "扫描每首歌的封面、歌词与详情是否齐全"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (health.note.isNotBlank() && !health.scanning) {
+                Spacer(Modifier.height(4.dp))
+                Text(health.note, style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (health.scanning && health.total > 0) {
+                Spacer(Modifier.height(8.dp))
+                HealthProgressBar(health.scanned.toFloat() / health.total)
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (health.scanning) {
+                    ModeChip("取消扫描", false) { events.onCancelLibraryHealthScan() }
+                } else {
+                    ModeChip("扫描曲库健康", false) { events.onScanLibraryHealth() }
+                }
+                if (fill.running) {
+                    ModeChip("取消补全", false) { events.onCancelBatchFill() }
+                } else {
+                    ModeChip(
+                        "批量补全缺失",
+                        false,
+                    ) { events.onBatchFillMissing() }
+                }
+            }
+            if (fill.running || fill.note.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                if (fill.total > 0) {
+                    HealthProgressBar(
+                        if (fill.total > 0) fill.done.toFloat() / fill.total else 0f,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+                Text(
+                    if (fill.running) {
+                        "批量补全 ${fill.done}/${fill.total} · 已补 ${fill.filled} · " +
+                            "仍缺 ${fill.failed}" +
+                            if (fill.currentTitle.isNotBlank()) " · 正在查「${fill.currentTitle}」" else ""
+                    } else {
+                        fill.note
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "批量补全逐首限速走在线补全（QQ/网易云/酷狗/酷我），可随时取消；" +
+                    "无「所有文件访问」权限时同目录 .lrc 可能探不到，会多报无歌词。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SettingsOnlineSection(state: SettingsState, events: SettingsEvents) {
+    val card = MaterialTheme.colorScheme.surface
+    SectionHeader("在线补全")
+    SettingsCard(cardColor = card) {
+        ToggleRow("允许联网补全",
+            "本地缺封面 / 歌词时，去 QQ音乐 / 网易云找同步歌词、封面与专辑信息；查到一次就缓存在手机里。Wi-Fi 与移动网络下同样生效",
+            state.onlineEnabled, anchor = "online.enabled", onChange = events.onOnlineEnabled)
+        if (state.onlineEnabled) {
+            Divider()
+            ToggleRow("自动补歌词", "同目录没有 .lrc、文件里也没内嵌歌词时，联网查一次",
+                state.onlineAutoLyrics, anchor = "online.autoLyrics", onChange = events.onOnlineAutoLyrics)
+            Divider()
+            ToggleRow("自动补封面", "本机没有内嵌封面时，下载一张并缓存，通知栏和播放页都会用上",
+                state.onlineAutoCover, anchor = "online.autoCover", onChange = events.onOnlineAutoCover)
+        }
+    }
+    if (state.scrapeStatus.isNotBlank()) {
+        SettingsCard(cardColor = card) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text("自动补全状态", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(4.dp))
+                Text(state.scrapeStatus, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onBackground)
+                Spacer(Modifier.height(4.dp))
+                Text("切歌时按缺口自动查询，快切会取消上一首的请求；不区分 Wi-Fi / 移动网络。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun JsSourceSection(cardColor: Color) {
+    val ctx = LocalContext.current
+    var enabled by remember { mutableStateOf(com.mucar.player.data.Prefs.jsSourceEnabled) }
+    var scripts by remember { mutableStateOf(com.mucar.player.data.online.JsSourceHost.all()) }
+    var showImport by remember { mutableStateOf(false) }
+    var importText by remember { mutableStateOf("") }
+    var importError by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?.toString(Charsets.UTF_8)?.let { importText = it; showImport = true }
+        }.onFailure { importError = "读取文件失败：${it.message}" }
+    }
+
+    SectionHeader("JS 音源(自定义源)")
+
+    SettingsCard(cardColor = cardColor) {
+        ToggleRow(
+            title = "启用 JS 音源兜底",
+            subtitle = "导入 LX 格式自定义源脚本，用于网络歌曲在线播放解析(musicUrl)与歌词/封面补全。不登录账号，脚本来自你本地导入，MuMusic 不内置、不联网下载。导入时记录 SHA-256 供校验",
+            checked = enabled,
+            anchor = "js.enabled",
+            onChange = {
+                enabled = it
+                com.mucar.player.data.Prefs.jsSourceEnabled = it
+            },
+        )
+        Divider()
+
+        scripts.forEachIndexed { index, meta ->
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .clickable {
+                        val next = scripts.map {
+                            if (it.id == meta.id) it.copy(enabled = !it.enabled) else it
+                        }
+                        scripts = next
+                        com.mucar.player.data.online.JsSourceHost.save(next)
+                    }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "${index + 1}. " + meta.name + if (meta.version.isNotBlank()) " · ${meta.version}" else "",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    val shaShort = if (meta.sha256.length >= 12) meta.sha256.take(12) else meta.sha256
+                    Text(
+                        text = if (meta.enabled) "已启用" + if (meta.author.isNotBlank()) " · ${meta.author}" else "" + " · SHA $shaShort"
+                        else "已停用 · SHA $shaShort",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(enabled = index > 0, onClick = {
+                    val next = scripts.toMutableList()
+                    val p = next.removeAt(index)
+                    next.add(index - 1, p)
+                    val reprioritized = next.mapIndexed { i, m -> m.copy(priority = i) }
+                    scripts = reprioritized
+                    com.mucar.player.data.online.JsSourceHost.save(reprioritized)
+                }) {
+                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "上移", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(enabled = index < scripts.lastIndex, onClick = {
+                    val next = scripts.toMutableList()
+                    val p = next.removeAt(index)
+                    next.add(index + 1, p)
+                    val reprioritized = next.mapIndexed { i, m -> m.copy(priority = i) }
+                    scripts = reprioritized
+                    com.mucar.player.data.online.JsSourceHost.save(reprioritized)
+                }) {
+                    Icon(Icons.Rounded.ArrowDownward, contentDescription = "下移", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = {
+                    val next = scripts.filterNot { it.id == meta.id }
+                    scripts = next
+                    com.mucar.player.data.online.JsSourceHost.save(next)
+                }) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "删除脚本", tint = MaterialTheme.colorScheme.error)
+                }
+            }
+            Divider()
+        }
+
+        ActionRow(Icons.Rounded.Add, "导入 JS 音源脚本",
+            "从本地 .js 文件导入(LX 自定义源格式)。导入即验证能否运行") { filePicker.launch("*/*") }
+        Text(
+            text = "提示：搜索到的网络歌曲会按音源优先级依次调用脚本的 musicUrl 解析直链播放。脚本由第三方编写，MuMusic 已记录 SHA-256 供你核对完整性，但无法校验其内容，请自行判断可信度。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+
+        var testing by remember { mutableStateOf(false) }
+        var testResults by remember { mutableStateOf<List<com.mucar.player.data.online.OnlineSearch.SourceStatus>>(emptyList()) }
+        val testScope = rememberCoroutineScope()
+        ActionRow(Icons.Rounded.Speed, "检测音源连通性",
+            "测试 QQ / 网易 / 酷狗 / 酷我 搜索接口是否可用及延迟") {
+            if (!testing) {
+                testing = true
+                testResults = emptyList()
+                testScope.launch {
+                    testResults = com.mucar.player.data.online.OnlineSearch.testSources()
+                    testing = false
+                }
+            }
+        }
+        if (testing) {
+            Text("正在检测...", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        }
+        testResults.forEach { st ->
+            Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(st.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                Text(if (st.ok) "· ${st.latencyMs}ms" else "✗ ${st.error}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (st.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+
+    if (showImport) {
+        AlertDialog(
+            onDismissRequest = { showImport = false; importError = "" },
+            title = { Text("导入 JS 音源") },
+            text = {
+                Column {
+                    Text("粘贴脚本内容(需含 @name 注释头与 globalThis.lx 协议)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = importText, onValueChange = { importText = it },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 260.dp), maxLines = 12)
+                    if (importError.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(importError, style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp).verticalScroll(rememberScrollState()))
+                    }
+                    if (busy) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("正在验证脚本...", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !busy && importText.isNotBlank(), onClick = {
+                    busy = true
+                    kotlinx.coroutines.MainScope().launch {
+                        val init = com.mucar.player.data.online.JsSourceHost.initialize(importText)
+                        busy = false
+                        if (!init.ok) {
+                            importError = init.error.ifBlank { "脚本初始化失败" }
+                        } else {
+                            val sha = com.mucar.player.data.online.JsSourceHost.computeSha256(importText)
+                            val meta = com.mucar.player.data.online.JsSourceHost.Meta(
+                                id = java.util.UUID.randomUUID().toString(),
+                                name = init.name, version = init.version, author = init.author,
+                                description = init.description, content = importText, enabled = true,
+                                sha256 = sha, priority = scripts.size, sources = init.sources, actions = init.actions,
+                            )
+                            val next = scripts + meta
+                            com.mucar.player.data.online.JsSourceHost.save(next)
+                            scripts = next
+                            com.mucar.player.data.Prefs.jsSourceEnabled = true
+                            enabled = true
+                            showImport = false
+                            importText = ""
+                            importError = ""
+                            Toast.makeText(ctx, "已导入：${init.name}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }) { Text("导入并验证") }
+            },
+            dismissButton = { TextButton(onClick = { showImport = false; importError = "" }) { Text("取消") } },
+        )
+    }
+}
+
+
+/** 单色进度条（曲库健康扫描/批量补全共用）。 */
+@Composable
+internal fun HealthProgressBar(fraction: Float) {
+    Box(
+        modifier = Modifier.fillMaxWidth().height(4.dp)
+            .clip(RoundedCornerShape(2.dp))
+            .background(MaterialTheme.colorScheme.onBackground.copy(alpha = 0.15f)),
+    ) {
+        Box(
+            modifier = Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(4.dp)
+                .background(MaterialTheme.colorScheme.onBackground),
+        )
+    }
+}

@@ -38,6 +38,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -144,9 +148,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- 主题 ----------
 
-    internal val _themeMode = MutableStateFlow(Prefs.themeMode)
-    val themeMode: StateFlow<Int> = _themeMode.asStateFlow()
-
     internal val _dynamicColor = MutableStateFlow(Prefs.dynamicColor)
     val dynamicColor: StateFlow<Boolean> = _dynamicColor.asStateFlow()
 
@@ -155,9 +156,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     internal val _floatingLyrics = MutableStateFlow(Prefs.floatingLyrics)
     val floatingLyrics: StateFlow<Boolean> = _floatingLyrics.asStateFlow()
-
-    internal val _hiResFloatOutput = MutableStateFlow(Prefs.hiResFloatOutput)
-    val hiResFloatOutput: StateFlow<Boolean> = _hiResFloatOutput.asStateFlow()
 
     internal val _focusNotification = MutableStateFlow(Prefs.focusNotification)
     val focusNotification: StateFlow<Boolean> = _focusNotification.asStateFlow()
@@ -203,6 +201,74 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoMix(enabled: Boolean) {
         Prefs.autoMix = enabled
         _autoMix.value = enabled
+        com.mucar.player.player.CrossfadeEngine.cancel()
+    }
+
+    /** 智能混音强度档：选档同步交叉时长到该档默认值，曲线/节拍门槛随档生效。 */
+    internal val _autoMixStrength = MutableStateFlow(Prefs.autoMixStrength)
+    val autoMixStrength: StateFlow<Int> = _autoMixStrength.asStateFlow()
+
+    /** 场景推荐天气（code to tempC）；声明靠前保证 init/homeRecommendations 初始化顺序安全。 */
+    internal val _sceneWeather = MutableStateFlow<Pair<Int, Int>?>(
+        if (Prefs.weatherEnabled) {
+            com.mucar.player.data.WeatherStore.cached()?.let { it.code to it.tempC }
+        } else {
+            null
+        },
+    )
+    val sceneWeather: StateFlow<Pair<Int, Int>?> = _sceneWeather.asStateFlow()
+
+    /** 首页天气开关 / 睡眠定时默认 / 倍速默认（设置页） */
+    internal val _weatherEnabled = MutableStateFlow(Prefs.weatherEnabled)
+    val weatherEnabled: StateFlow<Boolean> = _weatherEnabled.asStateFlow()
+
+    fun setWeatherEnabled(enabled: Boolean) {
+        Prefs.weatherEnabled = enabled
+        _weatherEnabled.value = enabled
+        if (enabled) {
+            _sceneWeather.value =
+                com.mucar.player.data.WeatherStore.cached()?.let { it.code to it.tempC }
+            refreshSceneWeather()
+        } else {
+            // 关掉立刻让场景歌单退回纯时段，不留旧天气标题
+            _sceneWeather.value = null
+        }
+    }
+
+    internal val _sleepTimerDefault = MutableStateFlow(Prefs.sleepTimerDefaultMinutes)
+    val sleepTimerDefault: StateFlow<Int> = _sleepTimerDefault.asStateFlow()
+    internal var sleepDefaultApplied = false
+
+    fun setSleepTimerDefault(minutes: Int) {
+        val v = com.mucar.player.data.PlaybackDefaults.normalizeSleepMinutes(minutes)
+        Prefs.sleepTimerDefaultMinutes = v
+        _sleepTimerDefault.value = v
+    }
+
+    internal val _playbackSpeedDefault = MutableStateFlow(Prefs.playbackSpeedDefault)
+    val playbackSpeedDefault: StateFlow<Float> = _playbackSpeedDefault.asStateFlow()
+
+    fun setPlaybackSpeedDefault(speed: Float) {
+        val v = com.mucar.player.data.PlaybackDefaults.normalizeSpeed(speed)
+        Prefs.playbackSpeedDefault = v
+        _playbackSpeedDefault.value = v
+        runCatching { player.setPlaybackSpeed(v) }
+    }
+
+    // 曲库健康 / 批量补全状态（逻辑在 MainViewModelHealth.kt）
+    internal val _libraryHealth = MutableStateFlow(com.mucar.player.data.LibraryHealthUi())
+    val libraryHealth: StateFlow<com.mucar.player.data.LibraryHealthUi> = _libraryHealth.asStateFlow()
+    internal var healthScanJob: Job? = null
+    internal val _batchFill = MutableStateFlow(com.mucar.player.data.BatchFillUi())
+    val batchFill: StateFlow<com.mucar.player.data.BatchFillUi> = _batchFill.asStateFlow()
+    internal var batchFillJob: Job? = null
+
+    fun setAutoMixStrength(level: Int) {
+        val params = com.mucar.player.audio.AutoMixStrength.params(level)
+        Prefs.autoMixStrength = params.level
+        _autoMixStrength.value = params.level
+        Prefs.crossfadeSeconds = params.crossfadeSeconds
+        _crossfadeSeconds.value = params.crossfadeSeconds
         com.mucar.player.player.CrossfadeEngine.cancel()
     }
 
@@ -512,6 +578,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _playCounts.value = PlaylistStore.loadCounts()
             _recentIds.value = PlaylistStore.loadRecent()
         }
+        refreshSceneWeather()
     }
 
     init {
@@ -523,17 +590,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _lyricOffset.collect { com.mucar.player.player.LyricHolder.offsetMs = it }
         }
-        // 3.4.11：倍速功能已移除，旧版本保存的非 1x 设置一律恢复为常速。
-        runCatching { player.setPlaybackSpeed(1f) }
+        // 倍速默认值（设置 · 播放）：启动即应用，默认 1.0x 与旧行为一致。
+        runCatching { player.setPlaybackSpeed(Prefs.playbackSpeedDefault) }
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _isPlaying.value = isPlaying
+                // 睡眠定时默认：本次打开 App 首次出声时自动开启一次，
+                // 之后手动取消/重设都以手动为准，不反复自动开。
+                if (isPlaying && !sleepDefaultApplied) {
+                    sleepDefaultApplied = true
+                    val def = Prefs.sleepTimerDefaultMinutes
+                    if (def > 0 && _sleepRemainSec.value == null) startSleepTimer(def)
+                }
                 _duration.value = player.duration.coerceAtLeast(0L)
                 // 播放/暂停瞬间立刻对齐进度，避免歌词慢 100~500ms
                 _position.value = player.currentPosition.coerceAtLeast(0L)
                 // 3.4.9：暂停是「马上退出 / 被系统回收」的高发点，立刻落盘保住当前这一首和进度。
                 if (!isPlaying && player.mediaItemCount > 0) {
                     SessionState.save(player, force = true)
+                    refreshContinueSession()
                 }
             }
 
@@ -546,22 +621,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (id.isNotEmpty() && id == lastTransitionMediaId) return
                 lastTransitionMediaId = id
                 artworkKey = null
-                _queue.value.getOrNull(idx)?.takeIf { it.id.toString() == id }?.let { loadCurrentArtwork(it) }
                 // 交叉淡化交接是 seek 到下一首的中间位置，这里不能用 0，
                 // 否则进度条会闪一下再跳回去
                 _position.value = player.currentPosition.coerceAtLeast(0L)
                 _duration.value = player.duration.coerceAtLeast(0L)
-                // 记录播放次数与最近播放
-                _queue.value.getOrNull(idx)?.let { song ->
-                    viewModelScope.launch {
-                        _playCounts.value = PlaylistStore.bumpCount(song.id)
-                        _recentIds.value = PlaylistStore.pushRecent(song.id)
+                // 1.4.5 切歌不顿：封面加载（文件 stat+解码+replaceMediaItem 元数据风暴）、
+                // 播放计数/小部件、会话落盘（遍历整个队列拼 id 串写 SharedPreferences）
+                // 以前全挤在交接 seek 的同一帧主线程上。自动衔接时统一延后 900ms，
+                // 等音频换手完成再做；手动切歌不延后，界面即时响应。
+                val song = _queue.value.getOrNull(idx)?.takeIf { it.id.toString() == id }
+                val deferMs = if (com.mucar.player.player.CrossfadeEngine.isTransitioning()) 900L else 0L
+                com.mucar.player.data.AppLog.i(
+                    "XFadeTiming",
+                    "切歌回调 id=$id reason=$reason defer=${deferMs}ms",
+                )
+                viewModelScope.launch {
+                    if (deferMs > 0) delay(deferMs)
+                    if (lastTransitionMediaId != id) return@launch // 期间又切走了，作废
+                    song?.let { loadCurrentArtwork(it) }
+                    song?.let {
+                        _playCounts.value = PlaylistStore.bumpCount(it.id)
+                        _recentIds.value = PlaylistStore.pushRecent(it.id)
+                        MuCarWidgetProvider.push(getApplication())
                     }
-                    MuCarWidgetProvider.push(getApplication())
+                    SessionState.save(player, force = true)
+                    refreshContinueSession()
                 }
-                // 3.4.9：切歌瞬间强制落盘。以前只靠每 5 秒一次的定时保存，
-                // 切歌后很快退出，快照里还是上一首，重开就播错歌。
-                SessionState.save(player, force = true)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -738,4 +823,86 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     internal var pendingLanguage: String? = null
     internal val _activeAccountId = MutableStateFlow(com.mucar.player.data.AccountStore.activeId)
     val activeAccountId: StateFlow<String> = _activeAccountId.asStateFlow()
+
+    // ---------- 首页推荐（后台计算，首页只消费） ----------
+
+    /** 今日推荐 / 随便听听各自的刷新盐，互不影响（first=daily，second=surprise） */
+    internal val _homeSalts = MutableStateFlow(0L to 0L)
+
+    fun refreshDailyMix() {
+        _homeSalts.value = (_homeSalts.value.first + 1) to _homeSalts.value.second
+    }
+
+    fun refreshSurprise() {
+        _homeSalts.value = _homeSalts.value.first to (_homeSalts.value.second + 1)
+    }
+
+    /**
+     * 首页推荐在 Default 线程防抖计算后缓存成 StateFlow：
+     * 切歌时 playCounts/recentIds 本就延后 900ms 才更新，这里再防抖 300ms 并离主线程算，
+     * 保证自动衔接的交接帧不被推荐计算抢占（切歌不顿优先于推荐即时刷新）。
+     */
+    @OptIn(FlowPreview::class)
+    val homeRecommendations: StateFlow<com.mucar.player.data.Recommendations.HomeRecommendations> =
+        combine(
+            combine(_rawSongs, _favorites, _playCounts, _recentIds, _homeSalts) { songs, favs, counts, recent, salts ->
+                HomeInputs(songs, favs, counts, recent, salts.first, salts.second, null)
+            },
+            _sceneWeather,
+        ) { input, weather -> input.copy(weather = weather) }
+            .debounce(300L)
+            .map { input ->
+                com.mucar.player.data.Recommendations.computeHome(
+                    songs = input.songs,
+                    playCounts = input.playCounts,
+                    recentIds = input.recentIds,
+                    favorites = input.favorites,
+                    dailySalt = input.dailySalt,
+                    surpriseSalt = input.surpriseSalt,
+                    weatherCode = input.weather?.first,
+                    weatherTempC = input.weather?.second,
+                )
+            }
+            .flowOn(Dispatchers.Default)
+            .stateIn(
+                viewModelScope, SharingStarted.Eagerly,
+                com.mucar.player.data.Recommendations.HomeRecommendations(),
+            )
+
+    /**
+     * 场景推荐用的天气（code to tempC）：先用缓存让首屏就有场景单，
+     * 有定位权限时后台刷新一次（WeatherStore 自带 1h 缓存，不重复请求）。
+     * 首页问候区新授权后经 updateSceneWeather 回填。
+     */
+    fun updateSceneWeather(code: Int, tempC: Int) {
+        if (!Prefs.weatherEnabled) return
+        _sceneWeather.value = code to tempC
+    }
+
+    internal fun refreshSceneWeather() {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            if (Prefs.weatherEnabled &&
+                com.mucar.player.data.WeatherStore.hasPermission(app)
+            ) {
+                com.mucar.player.data.WeatherStore.load(app)?.let {
+                    _sceneWeather.value = it.code to it.tempC
+                }
+            }
+        }
+    }
+
+    /** 首页「继续播放」卡数据：上次会话快照换算结果，暂停/切歌后刷新 */
+    internal val _continueSession = MutableStateFlow<com.mucar.player.data.ContinueSession?>(null)
+    val continueSession: StateFlow<com.mucar.player.data.ContinueSession?> = _continueSession.asStateFlow()
 }
+
+private data class HomeInputs(
+    val songs: List<Song>,
+    val favorites: Set<Long>,
+    val playCounts: Map<Long, Int>,
+    val recentIds: List<Long>,
+    val dailySalt: Long,
+    val surpriseSalt: Long,
+    val weather: Pair<Int, Int>?,
+)

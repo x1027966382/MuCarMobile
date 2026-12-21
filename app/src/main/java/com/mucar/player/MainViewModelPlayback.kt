@@ -60,6 +60,7 @@ internal fun MainViewModel.restoreLastSessionIfPossible() {
     }
     if (!Prefs.restoreLastSession) {
         restoredOnce = true
+        refreshContinueSession()
         return
     }
     val saved = Prefs.loadSession() ?: run {
@@ -69,29 +70,30 @@ internal fun MainViewModel.restoreLastSessionIfPossible() {
     val library = _rawSongs.value
     if (library.isEmpty()) return // 曲库还没读到，等下一次
     restoredOnce = true
-
-    val byId = library.associateBy { it.id }
-    var songs = saved.ids.mapNotNull { byId[it] }
-    // 3.4.12：3.4.8 及更早版本把队列硬截断到 600 首。用户升级到 3.4.9 后，
-    // 旧快照仍是 600 首，恢复时只还原 600 首；随后全量曲库（几千首）加载完，
-    // 界面显示 2790 首，但播放器队列仍是旧的 600 首，看起来像「重开播错歌 /
-    // 队列只有 600 首」。这里检测旧截断快照：曲库远大于快照且快照正好 600，
-    // 就用全量曲库重建队列，再按 currentId 定位到退出前那一首。
-    if (saved.ids.size == 600 && library.size > 600) {
-        songs = library
-        record("检测到旧版 600 首截断快照，已用全量曲库 ${library.size} 首重建队列")
-    }
-    if (songs.isEmpty()) {
+    val resolved = com.mucar.player.data.SessionResume.resolve(
+        savedIds = saved.ids,
+        savedIndex = saved.index,
+        currentId = saved.currentId,
+        positionMs = saved.position,
+        library = library,
+    ) ?: run {
         record("上次播放的歌已经不在曲库里，跳过恢复")
+        refreshContinueSession()
         return
     }
-    // 3.4.9：按歌曲 id 定位退出前那一首，不用保存时的 index。
-    // mapNotNull 会在队列里某首歌被删/换卡后缩短列表，旧 index 会指到别的歌；
-    // 快照里记了 currentId，就能稳定找回同一首。找不到再退回 index。
-    val bySongId = songs.indexOfFirst { it.id == saved.currentId }
-    val index = if (bySongId >= 0) bySongId else saved.index.coerceIn(0, songs.lastIndex)
-    val pos = saved.position.coerceAtMost(songs[index].durationMs).coerceAtLeast(0L)
+    applySavedSession(saved, resolved, autoPlay = false)
+    refreshContinueSession()
+}
 
+/** 把上次会话快照装进播放器：启动恢复（暂停态）与首页「继续播放」（直接出声）共用。 */
+internal fun MainViewModel.applySavedSession(
+    saved: Prefs.SavedSession,
+    resolved: com.mucar.player.data.SessionResume.Resolved,
+    autoPlay: Boolean,
+) {
+    val songs = resolved.queue
+    val index = resolved.index
+    val pos = resolved.positionMs
     _queue.value = songs
     _index.value = index
     _position.value = pos
@@ -105,8 +107,8 @@ internal fun MainViewModel.restoreLastSessionIfPossible() {
     )
     player.prepare()
     loadCurrentArtwork(songs[index])
-    player.playWhenReady = false
-    // 3.4.13：恢复退出前的随机 / 循环模式。setMediaItems 已按 index+pos 定位好
+    player.playWhenReady = autoPlay
+    // 恢复退出前的随机 / 循环模式。setMediaItems 已按 index+pos 定位好
     // 当前歌曲，这里再补上模式，避免 shuffle 影响「退出前那首」的定位。
     player.repeatMode = saved.repeat.coerceIn(
         Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ONE
@@ -114,14 +116,63 @@ internal fun MainViewModel.restoreLastSessionIfPossible() {
     player.shuffleModeEnabled = saved.shuffle
     _shuffle.value = saved.shuffle
     _repeat.value = player.repeatMode
-    record("恢复上次播放: ${songs[index].title}(第 ${index + 1}/${songs.size} 首，${pos}ms，随机=${saved.shuffle}，循环=${player.repeatMode})")
+    record("恢复上次播放: ${songs[index].title}(第 ${index + 1}/${songs.size} 首，${pos}ms，随机=${saved.shuffle}，循环=${player.repeatMode}，自动播放=$autoPlay)")
 
-    // 服务起来，通知栏 / 锁屏 / 蓝牙上立刻有这首（暂停态）
+    // 服务起来，通知栏 / 锁屏 / 蓝牙上立刻有这首
     runCatching {
         androidx.core.content.ContextCompat.startForegroundService(
             getApplication(),
             Intent(getApplication(), PlaybackService::class.java),
         )
+    }
+}
+
+/** 首页「继续播放」一键恢复：已装载同一首就直接播，否则按快照重建队列并从进度处出声。 */
+fun MainViewModel.resumeLastSession() {
+    val saved = Prefs.loadSession()
+    val current = _queue.value.getOrNull(_index.value)
+    if (saved != null && player.mediaItemCount > 0 && current?.id == saved.currentId) {
+        com.mucar.player.player.CrossfadeEngine.cancel()
+        player.play()
+        return
+    }
+    if (saved == null) {
+        refreshContinueSession()
+        return
+    }
+    val resolved = com.mucar.player.data.SessionResume.resolve(
+        savedIds = saved.ids,
+        savedIndex = saved.index,
+        currentId = saved.currentId,
+        positionMs = saved.position,
+        library = _rawSongs.value,
+    ) ?: run {
+        refreshContinueSession()
+        return
+    }
+    restoredOnce = true
+    com.mucar.player.player.CrossfadeEngine.cancel()
+    applySavedSession(saved, resolved, autoPlay = true)
+}
+
+/** 按 Prefs 快照 + 当前曲库刷新首页「继续播放」卡（曲库到位、暂停、切歌后调用）。 */
+internal fun MainViewModel.refreshContinueSession() {
+    val saved = Prefs.loadSession()
+    _continueSession.value = saved?.let {
+        com.mucar.player.data.SessionResume.resolve(
+            savedIds = it.ids,
+            savedIndex = it.index,
+            currentId = it.currentId,
+            positionMs = it.position,
+            library = _rawSongs.value,
+        )?.let { r ->
+            com.mucar.player.data.ContinueSession(
+                song = r.song,
+                positionMs = r.positionMs,
+                queueSize = r.queue.size,
+                index = r.index,
+            )
+        }
     }
 }
 
@@ -415,11 +466,6 @@ fun MainViewModel.setEffectsEnabled(enabled: Boolean) = effects.setEnabled(enabl
 
 // ---------- 主题 ----------
 
-fun MainViewModel.setThemeMode(mode: Int) {
-    Prefs.themeMode = mode
-    _themeMode.value = mode
-}
-
 fun MainViewModel.setDynamicColor(enabled: Boolean) {
     Prefs.dynamicColor = enabled
     _dynamicColor.value = enabled
@@ -442,13 +488,6 @@ fun MainViewModel.setFloatingLyrics(enabled: Boolean) {
     } else {
         FloatingLyrics.hide(getApplication())
     }
-}
-
-// ---------- 音频输出 ----------
-
-fun MainViewModel.setHiResFloatOutput(enabled: Boolean) {
-    Prefs.hiResFloatOutput = enabled
-    _hiResFloatOutput.value = enabled
 }
 
 internal fun MainViewModel.errorCodeName(code: Int): String = when (code) {

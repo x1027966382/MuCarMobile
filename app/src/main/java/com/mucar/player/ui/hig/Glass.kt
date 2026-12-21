@@ -13,38 +13,40 @@ import com.mucar.player.ui.glass.LocalLiquidState
 import io.github.fletchmckee.liquid.liquid
 
 /**
- * 3.0 统一玻璃语言：把 2.x 散落各处的 5 组玻璃参数收敛成两个语义预设。
- *
- * 用户选择「大幅弱化玻璃」——折射/色散/边缘高光都压低，只留轻微磨砂质感，
- * 主体观感交给封面流光背景。未开启液态玻璃或 state 缺失时回退到半透明纯色。
+ * iOS 26 Liquid Glass 借鉴：玻璃只给真正悬浮的元素（标签栏、迷你播放条、
+ * 搜索圆钮、播放页圆钮），且要明显——高模糊、边缘折射高光、饱和透色；
+ * 普通卡片/列表一律实色，靠排版分层。无 Apple 素材，纯风格借鉴。
  */
 object GlassStyle {
-    val BarShape: Shape = RoundedCornerShape(22.dp)
-    val CardShape: Shape = RoundedCornerShape(24.dp)
+    val BarShape: Shape = RoundedCornerShape(50.dp) // 全胶囊
+    val CardShape: Shape = RoundedCornerShape(18.dp)
 
-    /** 悬浮条：迷你播放条、播放页动作条 */
+    /** 悬浮条：底部 Dock、播放页底部图标行 */
     @Composable
     fun Modifier.glassBar(
         shape: Shape = BarShape,
         tint: Color = Color.White,
         fallback: Color = MaterialTheme.colorScheme.surface,
     ): Modifier = glassPreset(
-        shape = shape, frost = 6.dp, refraction = 0.12f, curve = 0.35f,
-        edge = 0.06f, tint = tint.copy(alpha = 0.08f), saturation = 1.15f,
-        dispersion = 0.05f, fallback = fallback.copy(alpha = 0.82f),
+        shape = shape, frost = 16.dp, refraction = 0.24f, curve = 0.45f,
+        edge = 0.20f, tint = tint.copy(alpha = 0.10f), saturation = 1.35f,
+        dispersion = 0.08f, fallback = fallback.copy(alpha = 0.72f),
     )
 
-    /** 悬浮卡片：队列、详情、设置分组卡 */
+    /** 悬浮玻璃圆钮：搜索、播放页星标/更多/底部图标 */
+    @Composable
+    fun Modifier.glassCircle(
+        tint: Color = Color.White,
+        fallback: Color = MaterialTheme.colorScheme.surface,
+    ): Modifier = glassBar(shape = androidx.compose.foundation.shape.CircleShape, tint = tint, fallback = fallback)
+
+    /** 普通卡片：实色，不做玻璃（保留 API 名，调用方无需改） */
     @Composable
     fun Modifier.glassCard(
         shape: Shape = CardShape,
         tint: Color = Color.White,
         fallback: Color = MaterialTheme.colorScheme.surface,
-    ): Modifier = glassPreset(
-        shape = shape, frost = 8.dp, refraction = 0.14f, curve = 0.38f,
-        edge = 0.07f, tint = tint.copy(alpha = 0.07f), saturation = 1.2f,
-        dispersion = 0.06f, fallback = fallback.copy(alpha = 0.9f),
-    )
+    ): Modifier = this.background(fallback, shape)
 }
 
 @Composable

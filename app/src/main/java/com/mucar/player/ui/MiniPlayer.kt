@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,11 +24,18 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
+import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,8 +44,8 @@ import com.mucar.player.ui.glass.glass
 import com.mucar.player.ui.theme.Dimens
 
 /**
- * 悬浮迷你播放条。改造为 LMplayer 风格的胶囊玻璃条：
- * - 大圆角胶囊（28dp）+ 玻璃底板 + 轻投影
+ * iOS 26 悬浮迷你播放条：全胶囊液态玻璃，脱离屏幕边缘，
+ * 悬在标签栏上方；内容透过玻璃折射可见。
  * - 顶部细进度条（保留原有动画与驱动值）
  * - 播放/下一首按钮与均衡器动画完全沿用原逻辑
  */
@@ -48,6 +56,7 @@ fun MiniPlayer(
     progress: Float,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
+    onPrevious: () -> Unit = {},
     onExpand: () -> Unit,
 ) {
     if (song == null) return
@@ -59,21 +68,45 @@ fun MiniPlayer(
         label = "miniProgress",
     )
 
+    // iOS 26.1+：迷你条左右滑切歌（左滑下一首，右滑上一首）
+    var dragX by remember(song.id) { mutableFloatStateOf(0f) }
+    val animatedDragX by animateFloatAsState(
+        targetValue = dragX,
+        animationSpec = tween(220),
+        label = "miniSwipe",
+    )
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .shadow(18.dp, RoundedCornerShape(Dimens.RadiusXL))
+            .offset { IntOffset(animatedDragX.roundToInt(), 0) }
+            .pointerInput(song.id) {
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        when {
+                            dragX < -72f -> onNext()
+                            dragX > 72f -> onPrevious()
+                        }
+                        dragX = 0f
+                    },
+                    onDragCancel = { dragX = 0f },
+                    onHorizontalDrag = { change, amount ->
+                        dragX = (dragX + amount).coerceIn(-140f, 140f)
+                        change.consume()
+                    },
+                )
+            }
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .shadow(12.dp, RoundedCornerShape(Dimens.RadiusPill))
             .glass(
-                shape = RoundedCornerShape(Dimens.RadiusXL),
-                frost = 12.dp,
-                refraction = 0.32f,
-                curve = 0.55f,
-                edge = 0.18f,
-                tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.32f),
-                fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                saturation = 1.5f,
-                dispersion = 0.2f,
+                shape = RoundedCornerShape(Dimens.RadiusPill),
+                frost = 16.dp,
+                refraction = 0.24f,
+                curve = 0.45f,
+                edge = 0.20f,
+                tint = MaterialTheme.colorScheme.surface.copy(alpha = 0.10f),
+                fallbackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                saturation = 1.35f,
+                dispersion = 0.08f,
             )
             .clickable(onClick = onExpand),
     ) {
@@ -100,7 +133,7 @@ fun MiniPlayer(
                     .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                AlbumArt(song = song, modifier = Modifier.size(44.dp), corner = 8.dp)
+                AlbumArt(song = song, modifier = Modifier.size(42.dp), corner = 21.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(

@@ -107,7 +107,8 @@ object OnlineStore {
     }
 
     private const val PREFS = "mucar_online_verified_v2"
-    private const val COVER_DIR = "online_cover_verified_v2"
+    const val COVER_DIR_NAME = "online_cover_verified_v2"
+    private const val COVER_DIR = COVER_DIR_NAME
 
     private const val UA = "MuCar/3.4.17 (local music player; android)"
     private const val CONNECT_TIMEOUT = 6_000
@@ -728,6 +729,38 @@ object OnlineStore {
     fun clear(context: Context, songId: Long) {
         runCatching { sp(context).edit().remove("s$songId").apply() }
         runCatching { coverFile(context, songId).delete() }
+    }
+
+    /**
+     * 歌词缓存占用：每首歌缓存 JSON 里歌词字段的字节数（缓存管理统计用）。
+     * 只算歌词本身，不把详情/命中 id 算进歌词缓存。
+     */
+    fun lyricsCacheEntryBytes(context: Context): List<Long> =
+        sp(context).all.values.mapNotNull { raw ->
+            val text = raw as? String ?: return@mapNotNull null
+            val lrc = runCatching { JSONObject(text).optString("lrc", "") }.getOrDefault("")
+            lrc.takeIf { it.isNotBlank() }?.toByteArray(Charsets.UTF_8)?.size?.toLong()
+        }
+
+    /**
+     * 只剥歌词字段（lrc/来源/同步标记），保留详情、封面地址与命中 id：
+     * 清歌词缓存不该连带把评论/详情的匹配记录一起毁掉。
+     * checkedAt 归零，让下次 lookup 愿意重新查歌词（负缓存不挡路）。
+     */
+    fun clearLyricsCache(context: Context) {
+        runCatching {
+            val store = sp(context)
+            val editor = store.edit()
+            for ((key, raw) in store.all) {
+                val text = raw as? String ?: continue
+                val o = runCatching { JSONObject(text) }.getOrNull() ?: continue
+                if (!o.has("lrc")) continue
+                o.remove("lrc"); o.remove("lsrc")
+                o.put("synced", false); o.put("inst", false); o.put("ts", 0L)
+                editor.putString(key, o.toString())
+            }
+            editor.apply()
+        }
     }
 
     fun coverFile(context: Context, songId: Long): File =

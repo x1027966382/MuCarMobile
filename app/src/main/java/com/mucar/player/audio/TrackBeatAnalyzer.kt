@@ -67,7 +67,9 @@ object TrackBeatAnalyzer {
 
         val t0 = SystemClock.elapsedRealtime()
         val samples = decodeMono(context, uri, startMs, endMs)
-        val grid = samples?.let { BeatAnalysis.analyze(it, TARGET_RATE, startMs) }
+        // 门槛不在分析层卡：网格连同置信度一起缓存，强度档位在规划层按
+        // AutoMixStrength.minConfidence 判定。否则轻柔档的负缓存会毒化强劲档。
+        val grid = samples?.let { BeatAnalysis.analyze(it, TARGET_RATE, startMs, minConfidence = 0f) }
         AppLog.i(
             LOG_TAG,
             "节拍分析($kind) uri=${uri.lastPathSegment} " +
@@ -227,7 +229,7 @@ object TrackBeatAnalyzer {
     private fun cacheFile(context: Context, uri: Uri, durationMs: Long, kind: String): File {
         val dir = File(context.applicationContext.filesDir, "beatgrid")
         if (!dir.exists()) dir.mkdirs()
-        val key = (uri.toString() + "|" + durationMs + "|" + kind).hashCode().toUInt().toString(16)
+        val key = (uri.toString() + "|" + durationMs + "|" + kind + "|v2").hashCode() // v2: 旧负缓存含门槛判定，作废重析一次.toUInt().toString(16)
         return File(dir, "$key.txt")
     }
 

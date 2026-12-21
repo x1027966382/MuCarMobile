@@ -88,78 +88,189 @@ object AudioFingerprint {
 
     // ---------- 解码 ----------
 
-    /** 用 MediaExtractor+MediaCodec 把音频解码为单声道 short PCM，截前 MAX_SECONDS 秒 */
+    /**
+     * 用 MediaExtractor+MediaCodec 把音频解码为单声道 short PCM，截前 MAX_SECONDS 秒。
+     *
+     * 内存铁律同响度测量：旧实现用 ArrayList<Short> 按源采样率收集 90 秒样本，
+     * 装箱对象几十 MB 起步；现在边解码边混单声道并降采样到 SR，
+     * 只保留一个预分配的 ShortArray（约 2MB），与源采样率无关。
+     */
     private fun decodePcm(context: Context, uri: String): ShortArray? {
         val ex = MediaExtractor()
+        var codec: MediaCodec? = null
+        var codecStarted = false
         try {
             ex.setDataSource(context, android.net.Uri.parse(uri), null)
             var track = -1
-            var mime = ""
+            var format: MediaFormat? = null
             for (i in 0 until ex.trackCount) {
                 val fmt = ex.getTrackFormat(i)
                 val m = fmt.getString(MediaFormat.KEY_MIME) ?: continue
-                if (m.startsWith("audio/")) { track = i; mime = m; break }
+                if (m.startsWith("audio/")) { track = i; format = fmt; break }
             }
-            if (track < 0) return null
+            val trackFormat = format ?: return null
+            val mime = trackFormat.getString(MediaFormat.KEY_MIME) ?: return null
             ex.selectTrack(track)
-            val format = ex.getTrackFormat(track)
-            val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
-            val codec = MediaCodec.createDecoderByType(mime)
-            codec.configure(format, null, null, 0)
-            codec.start()
-            val out = ArrayList<Short>(sampleRate * MAX_SECONDS)
+            var sampleRate = trackFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channels = if (trackFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                trackFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            } else 2
+            var pcmEncoding = android.media.AudioFormat.ENCODING_PCM_16BIT
+            if (sampleRate <= 0 || channels <= 0) return null
+
+            val decoder = MediaCodec.createDecoderByType(mime)
+            codec = decoder
+            decoder.configure(trackFormat, null, null, 0)
+            decoder.start()
+            codecStarted = true
+
+            val collector = MonoCollector(sampleRate)
             val info = MediaCodec.BufferInfo()
             var eos = false
-            val maxSamples = sampleRate.toLong() * MAX_SECONDS
-            decode@ while (true) {
+            var done = false
+            val deadline = android.os.SystemClock.elapsedRealtime() + 30_000L
+            while (!done && android.os.SystemClock.elapsedRealtime() < deadline) {
                 if (!eos) {
-                    val inIdx = codec.dequeueInputBuffer(10000)
+                    val inIdx = decoder.dequeueInputBuffer(2_000)
                     if (inIdx >= 0) {
-                        val inBuf = codec.getInputBuffer(inIdx)!!
-                        val size = ex.readSampleData(inBuf, 0)
+                        val inBuf = decoder.getInputBuffer(inIdx)
+                        val size = if (inBuf == null) -1 else ex.readSampleData(inBuf, 0)
                         if (size < 0) {
-                            codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            decoder.queueInputBuffer(
+                                inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             eos = true
                         } else {
-                            codec.queueInputBuffer(inIdx, 0, size, ex.sampleTime, 0)
+                            decoder.queueInputBuffer(inIdx, 0, size, ex.sampleTime, 0)
                             ex.advance()
                         }
                     }
                 }
-                val outIdx = codec.dequeueOutputBuffer(info, 10000)
-                if (outIdx >= 0) {
-                    if (info.size > 0) {
-                        val buf = codec.getOutputBuffer(outIdx)!!
-                        buf.position(info.offset)
-                        buf.limit(info.offset + info.size)
-                        downmixToMono(buf, channels, out)
-                        if (out.size.toLong() >= maxSamples) { codec.releaseOutputBuffer(outIdx, false); break@decode }
+                when (val outIdx = decoder.dequeueOutputBuffer(info, 2_000)) {
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val f = decoder.outputFormat
+                        if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = f.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
+                        val newRate = if (f.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        } else sampleRate
+                        val newChannels = if (f.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        } else channels
+                        if (newRate != sampleRate || newChannels != channels) {
+                            if (collector.framesSeen > 0) return null
+                            sampleRate = newRate
+                            channels = newChannels
+                            collector.reset(sampleRate)
+                        }
                     }
-                    codec.releaseOutputBuffer(outIdx, false)
-                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break@decode
-                } else if (eos) break@decode
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> if (eos) done = true
+                    else -> if (outIdx >= 0) {
+                        try {
+                            if (info.size > 0) {
+                                val buf = decoder.getOutputBuffer(outIdx)
+                                if (buf != null) {
+                                    buf.order(ByteOrder.LITTLE_ENDIAN)
+                                    buf.position(info.offset)
+                                    buf.limit(info.offset + info.size)
+                                    feedMono(buf, channels, pcmEncoding, collector)
+                                }
+                            }
+                        } finally {
+                            decoder.releaseOutputBuffer(outIdx, false)
+                        }
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) done = true
+                        if (collector.isFull) done = true
+                    }
+                }
             }
-            codec.stop(); codec.release()
-            val mono = out.toShortArray()
-            return if (sampleRate != SR) resample(mono, sampleRate, SR) else mono
+            val mono = collector.result()
+            // collector 已降采样到约 SR；源采样率低于 SR 时它原样收集，这里再上采样对齐
+            return if (sampleRate < SR) resample(mono, sampleRate, SR) else mono
         } finally {
+            if (codecStarted) runCatching { codec?.stop() }
+            runCatching { codec?.release() }
             runCatching { ex.release() }
         }
     }
 
-    private fun downmixToMono(buf: ByteBuffer, channels: Int, out: ArrayList<Short>) {
-        val b = buf.order(ByteOrder.LITTLE_ENDIAN)
-        if (channels <= 1) {
-            while (b.hasRemaining()) out.add(b.short)
-            return
+    private fun feedMono(
+        buf: ByteBuffer,
+        channels: Int,
+        pcmEncoding: Int,
+        collector: MonoCollector,
+    ) {
+        val bytesPerSample = when (pcmEncoding) {
+            android.media.AudioFormat.ENCODING_PCM_8BIT -> 1
+            android.media.AudioFormat.ENCODING_PCM_FLOAT,
+            android.media.AudioFormat.ENCODING_PCM_32BIT -> 4
+            android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
+            else -> 2
         }
-        val pairs = b.remaining() / (2 * channels)
-        for (i in 0 until pairs) {
-            var sum = 0
-            for (c in 0 until channels) sum += b.short.toInt()
-            out.add((sum / channels).toShort())
+        val frameBytes = bytesPerSample * channels
+        if (frameBytes <= 0) return
+        while (buf.remaining() >= frameBytes && !collector.isFull) {
+            var sum = 0.0
+            for (ch in 0 until channels) {
+                sum += when (pcmEncoding) {
+                    android.media.AudioFormat.ENCODING_PCM_8BIT ->
+                        ((buf.get().toInt() and 0xFF) - 128) * 256.0
+                    android.media.AudioFormat.ENCODING_PCM_FLOAT ->
+                        buf.float * 32768.0
+                    android.media.AudioFormat.ENCODING_PCM_32BIT ->
+                        buf.int / 65536.0
+                    android.media.AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
+                        val b0 = buf.get().toInt() and 0xFF
+                        val b1 = buf.get().toInt() and 0xFF
+                        val b2 = buf.get().toInt()
+                        (((b2 shl 16) or (b1 shl 8) or b0) / 256).toDouble()
+                    }
+                    else -> buf.short.toDouble()
+                }
+            }
+            collector.push(sum / channels)
         }
+    }
+
+    /** 边混单声道边按帧平均降采样到 SR，输出进预分配 ShortArray。 */
+    private class MonoCollector(sourceRate: Int) {
+        private val out = ShortArray(SR * MAX_SECONDS + SR)
+        private var count = 0
+        private var ratio = 1.0
+        private var nextEmitAt = 1.0
+        private var sum = 0.0
+        private var groupCount = 0
+
+        var framesSeen = 0L
+            private set
+        val isFull: Boolean get() = count >= SR * MAX_SECONDS
+
+        init {
+            reset(sourceRate)
+        }
+
+        fun reset(sourceRate: Int) {
+            ratio = (sourceRate.toDouble() / SR).coerceAtLeast(1.0)
+            nextEmitAt = ratio
+            sum = 0.0
+            groupCount = 0
+        }
+
+        fun push(monoSample: Double) {
+            if (isFull) return
+            framesSeen++
+            sum += monoSample
+            groupCount++
+            if (framesSeen >= nextEmitAt) {
+                out[count++] = (sum / groupCount)
+                    .coerceIn(-32768.0, 32767.0).toInt().toShort()
+                sum = 0.0
+                groupCount = 0
+                nextEmitAt += ratio
+            }
+        }
+
+        fun result(): ShortArray = out.copyOf(count)
     }
 
     private fun resample(input: ShortArray, from: Int, to: Int): ShortArray {

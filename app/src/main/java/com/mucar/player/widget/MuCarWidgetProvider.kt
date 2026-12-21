@@ -6,7 +6,6 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.widget.RemoteViews
@@ -143,7 +142,7 @@ class MuCarWidgetProvider : AppWidgetProvider() {
                         try {
                             r.setDataSource(context, uri)
                             r.embeddedPicture?.let { bytes ->
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                com.mucar.player.data.BitmapDecode.decodeSampled(bytes, 512)
                             }
                         } finally {
                             runCatching { r.release() }

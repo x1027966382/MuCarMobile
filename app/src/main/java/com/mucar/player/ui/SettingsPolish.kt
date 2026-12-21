@@ -363,6 +363,14 @@ object Changelog {
 
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            "1.4.7", "修复内存溢出崩溃",
+            listOf(
+                "修复响度均衡分析把整首歌样本装进内存导致 OOM 崩溃，改为流式测量",
+                "快速切歌时旧响度分析自动取消，失败不再写坏缓存",
+                "封面与头像改为限尺寸解码，降低内存峰值",
+            ),
+        ),
+        ChangelogEntry(
             "1.4.6", "在线播放与音效库",
             listOf(
                 "在线搜索整队播放、下载入库，JS 音源管理与多源竞速解析",

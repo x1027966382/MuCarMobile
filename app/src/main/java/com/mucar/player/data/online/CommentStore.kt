@@ -342,7 +342,7 @@ object CommentStore {
             if (conn.responseCode !in 200..299) return@withContext null
             val bytes = conn.inputStream.use { it.readBytes() }
             if (bytes.isEmpty() || bytes.size > 200_000) return@withContext null
-            if (avatarCache.size > 80) avatarCache.clear()
+            if (avatarCache.size > 40) avatarCache.clear()
             avatarCache[safe] = bytes
             bytes
         } catch (_: Throwable) {

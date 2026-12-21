@@ -1,216 +1,305 @@
 package com.mucar.player.audio
 
 import android.content.Context
+import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.net.Uri
+import android.os.SystemClock
 import com.mucar.player.data.AppLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
-import kotlin.math.log10
-import kotlin.math.max
+import kotlin.math.ceil
 
 /**
- * BS.1770-4 响度测量（纯端侧，无登录）。
+ * BS.1770 响度测量（纯端侧，无登录）：MediaCodec 流式解码 -> [LoudnessAccumulator]。
  *
- * 实现 ITU-R BS.1770 的 K-weighting + 门限法：
- * - 两级滤波：Stage1 高频搁架(shelf)、Stage2 RLB 高通；系数按采样率预畸变（此处用 48k/44.1k 标准系数）。
- * - 400ms 门限块、75% 重叠，取各声道加权均方；绝对门 -70 LUFS，再相对门 -10 LU。
- * - Integrated Loudness = -0.691 + 10·log10(Σz)。另给真峰值近似（块内最大样本 dBFS）。
+ * 铁律：**绝不把整首歌的 PCM 留在内存里**。旧实现用 `ArrayList<Short>` 收集全曲样本，
+ * 装箱对象把 256MB 堆吃满后整进程 OOM（2026-12-22 真机崩溃）。现在逐个输出缓冲
+ * 喂给累加器，内存占用与歌曲长度无关（几十 KB）。
  *
- * 用于在歌曲详情展示"真实响度 LUFS"，指导用户判断音量一致性、做播放归一化参考。
+ * - 最多分析前 5 分钟，足够代表整曲响度，也给解码成本封顶；
+ * - 采样率高于 48k 时先按帧平均降采样，K-weighting 不必在 192k 上空转；
+ * - [shouldContinue] 为 false 时立即停（快速切歌后旧分析作废，不再抢 CPU）；
+ * - 解码按约 50~100 倍速节流让步，避免和播放/切歌抢 CPU 造成欠载。
  */
 object LoudnessMeter {
 
     private const val TAG = "响度"
+    private const val MAX_SECONDS = 300L
+    private const val TARGET_RATE = 48_000
+    private const val NO_PROGRESS_TIMEOUT_MS = 10_000L
 
     data class Loudness(
-        val integratedLufs: Double,   // 综合响度
-        val truePeakDbfs: Double,     // 真峰值近似
-        val lra: Double,              // 响度范围近似
+        val integratedLufs: Double,
+        val truePeakDbfs: Double,
+        val lra: Double,
         val sampleRate: Int,
         val channels: Int,
+        val analyzedSeconds: Double,
     )
 
-    /** 测某文件响度。失败返回 null。 */
-    fun measure(context: Context, uri: String): Loudness? = runCatching {
-        val stereo = decodeStereo(context, uri) ?: return null
-        if (stereo.frames < 400) return null
-        val sampleRate = stereo.sampleRate
-        val k = KWeighting(sampleRate)
-        // 逐 100ms 子块累计（简化：直接对全信号跑滤波 + 400ms 门限块）
-        val blocks = ArrayList<Double>()
-        val blockMs = 400
-        val hopMs = 100
-        val block = (sampleRate * blockMs / 1000)
-        val hop = (sampleRate * hopMs / 1000)
-        val n = stereo.frames
-        var pos = 0
-        while (pos + block <= n) {
-            var sumL = 0.0; var sumR = 0.0
-            for (i in pos until pos + block) {
-                val l = k.processL(stereo.left[i].toDouble())
-                val r = k.processR(stereo.right[i].toDouble())
-                sumL += l * l; sumR += r * r
-            }
-            // 声道权重 L/R = 1.0
-            blocks.add(sumL / block + sumR / block)
-            pos += hop
-        }
-        if (blocks.isEmpty()) return null
-        // 绝对门 -70 LUFS
-        val zAbs = blocks.filter { it > dbToLinZ(-70.0) }
-        if (zAbs.isEmpty()) return null
-        val gatedMean = zAbs.average()
-        val intLoud = -0.691 + 10 * log10(max(gatedMean, 1e-12))
-        // 相对门 -10 LU
-        val relThresh = dbToLinZ(intLoud - 10.0)
-        val relBlocks = zAbs.filter { it > relThresh }
-        // 真峰值近似：块内最大绝对样本 / 32768
-        var peak = 0.0
-        for (i in 0 until n) { peak = max(peak, max(abs(stereo.left[i].toDouble()), abs(stereo.right[i].toDouble()))) }
-        val peakDb = 20 * log10(max(peak / 32768.0, 1e-9))
-        // LRA 近似：10/95 百分位差
-        val sorted = relBlocks.sorted()
-        val lra = if (sorted.size > 20) {
-            val lo = sorted[(sorted.size * 0.10).toInt()]
-            val hi = sorted[(sorted.size * 0.95).toInt()]
-            10 * log10(max(hi, 1e-12)) - 10 * log10(max(lo, 1e-12))
-        } else 0.0
-        Loudness(intLoud, peakDb, lra, sampleRate, stereo.channelCount)
-    }.onFailure { AppLog.w(TAG, "响度测量失败: ${it.javaClass.simpleName} ${it.message}") }.getOrNull()
-
-    private fun dbToLinZ(db: Double): Double = Math.pow(10.0, (db + 0.691) / 10.0)
-
-    private class Stereo(val left: ShortArray, val right: ShortArray, val frames: Int, val sampleRate: Int, val channelCount: Int)
-
-    private fun decodeStereo(context: Context, uri: String): Stereo? {
-        val ex = MediaExtractor()
-        try {
-            ex.setDataSource(context, android.net.Uri.parse(uri), null)
-            var track = -1; var mime = ""
-            for (i in 0 until ex.trackCount) {
-                val m = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
-                if (m.startsWith("audio/")) { track = i; mime = m; break }
-            }
-            if (track < 0) return null
-            ex.selectTrack(track)
-            val fmt = ex.getTrackFormat(track)
-            val sr = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            val ch = if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
-            val codec = MediaCodec.createDecoderByType(mime)
-            codec.configure(fmt, null, null, 0)
-            codec.start()
-            val l = ArrayList<Short>(); val r = ArrayList<Short>()
-            val info = MediaCodec.BufferInfo()
-            var eos = false
-            val cap = sr.toLong() * 300 // 最多 5 分钟够用
-            decode@ while (true) {
-                if (!eos) {
-                    val ii = codec.dequeueInputBuffer(10000)
-                    if (ii >= 0) {
-                        val ib = codec.getInputBuffer(ii)!!
-                        val sz = ex.readSampleData(ib, 0)
-                        if (sz < 0) { codec.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM); eos = true }
-                        else { codec.queueInputBuffer(ii, 0, sz, ex.sampleTime, 0); ex.advance() }
-                    }
-                }
-                val oi = codec.dequeueOutputBuffer(info, 10000)
-                if (oi >= 0) {
-                    if (info.size > 0) {
-                        val b = codec.getOutputBuffer(oi)!!.order(ByteOrder.LITTLE_ENDIAN)
-                        b.position(info.offset); b.limit(info.offset + info.size)
-                        while (b.remaining() >= 2 * ch) {
-                            val s0 = b.short
-                            val s1 = if (ch >= 2) b.short else s0
-                            // 跳过其余声道
-                            for (c in 2 until ch) if (b.remaining() >= 2) b.short
-                            l.add(s0); r.add(s1)
-                        }
-                        if (l.size.toLong() >= cap) { codec.releaseOutputBuffer(oi, false); break@decode }
-                    }
-                    codec.releaseOutputBuffer(oi, false)
-                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break@decode
-                } else if (eos) break@decode
-            }
-            codec.stop(); codec.release()
-            return Stereo(l.toShortArray(), r.toShortArray(), l.size, sr, ch)
-        } finally { runCatching { ex.release() } }
+    /**
+     * 测某文件响度。失败/被取消返回 null。
+     * 只吞普通异常；OutOfMemoryError 不吞——真到那一步让崩溃栈指向肇事分配，
+     * 而不是像旧版那样拖到 binder 线程才以 40 字节分配失败的形式爆掉。
+     */
+    fun measure(
+        context: Context,
+        uri: String,
+        shouldContinue: () -> Boolean = { true },
+    ): Loudness? = try {
+        decodeStreaming(context, uri, shouldContinue)
+    } catch (e: Exception) {
+        AppLog.w(TAG, "响度测量失败: ${e.javaClass.simpleName} ${e.message}")
+        null
     }
 
-    /** K-weighting 双级 biquad（系数随采样率换算，近似 EBU Tech 3341 表） */
-    private class KWeighting(val sr: Int) {
-        // Stage1 high-shelf (预滤波) 系数（48k 标准值，其它采样率按 RBJ shelf 近似缩放）
-        private val b0s1: Double; private val b1s1: Double; private val b2s1: Double
-        private val a1s1: Double; private val a2s1: Double
-        // Stage2 RLP high-pass
-        private val b0s2: Double; private val b1s2: Double; private val b2s2: Double
-        private val a1s2: Double; private val a2s2: Double
-        private var x1L = 0.0; private var x2L = 0.0; private var y1L = 0.0; private var y2L = 0.0
-        private var u1L = 0.0; private var u2L = 0.0; private var v1L = 0.0; private var v2L = 0.0
-        private var x1R = 0.0; private var x2R = 0.0; private var y1R = 0.0; private var y2R = 0.0
-        private var u1R = 0.0; private var u2R = 0.0; private var v1R = 0.0; private var v2R = 0.0
+    private fun decodeStreaming(
+        context: Context,
+        uri: String,
+        shouldContinue: () -> Boolean,
+    ): Loudness? {
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        var codecStarted = false
+        try {
+            extractor.setDataSource(context, Uri.parse(uri), null)
+            var track = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("audio/")) {
+                    track = i
+                    format = f
+                    break
+                }
+            }
+            val trackFormat = format ?: return null
+            val mime = trackFormat.getString(MediaFormat.KEY_MIME) ?: return null
+            extractor.selectTrack(track)
+
+            var sampleRate = trackFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channels = if (trackFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                trackFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            } else 2
+            var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
+            if (sampleRate <= 0 || channels <= 0) return null
+
+            val decimator = Decimator(sampleRate, channels)
+            var accumulator = LoudnessAccumulator(decimator.outputRate, channels)
+            val maxFrames = sampleRate * MAX_SECONDS
+            var framesRead = 0L
+
+            val decoder = MediaCodec.createDecoderByType(mime)
+            codec = decoder
+            decoder.configure(trackFormat, null, null, 0)
+            decoder.start()
+            codecStarted = true
+
+            val info = MediaCodec.BufferInfo()
+            var eosSent = false
+            var done = false
+            var lastProgressAt = SystemClock.elapsedRealtime()
+            var pacingAudioMs = 0L
+
+            while (!done) {
+                if (!shouldContinue()) {
+                    AppLog.d(TAG, "响度分析取消（已切歌）frames=$framesRead")
+                    return null
+                }
+                if (SystemClock.elapsedRealtime() - lastProgressAt > NO_PROGRESS_TIMEOUT_MS) {
+                    AppLog.w(TAG, "响度分析解码无进展，放弃 frames=$framesRead")
+                    return null
+                }
+
+                if (!eosSent) {
+                    val inIdx = decoder.dequeueInputBuffer(2_000)
+                    if (inIdx >= 0) {
+                        val inBuf = decoder.getInputBuffer(inIdx)
+                        val size = if (inBuf == null) -1 else extractor.readSampleData(inBuf, 0)
+                        if (size < 0) {
+                            decoder.queueInputBuffer(
+                                inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            eosSent = true
+                        } else {
+                            decoder.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                        lastProgressAt = SystemClock.elapsedRealtime()
+                    }
+                }
+
+                when (val outIdx = decoder.dequeueOutputBuffer(info, 2_000)) {
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val f = decoder.outputFormat
+                        val newRate = if (f.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        } else sampleRate
+                        val newChannels = if (f.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            f.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        } else channels
+                        if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = f.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
+                        if (newRate != sampleRate || newChannels != channels) {
+                            if (framesRead > 0) {
+                                // 中途变采样率/声道数极罕见，宁可放弃也不算错响度
+                                AppLog.w(TAG, "解码格式中途变化 ${sampleRate}Hz/${channels}ch -> ${newRate}Hz/${newChannels}ch，放弃")
+                                return null
+                            }
+                            sampleRate = newRate
+                            channels = newChannels
+                            decimator.reset(sampleRate, channels)
+                            accumulator = LoudnessAccumulator(decimator.outputRate, channels)
+                        }
+                        lastProgressAt = SystemClock.elapsedRealtime()
+                    }
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+                    else -> if (outIdx >= 0) {
+                        try {
+                            if (info.size > 0) {
+                                val buf = decoder.getOutputBuffer(outIdx)
+                                if (buf != null) {
+                                    buf.order(ByteOrder.LITTLE_ENDIAN)
+                                    buf.position(info.offset)
+                                    buf.limit(info.offset + info.size)
+                                    val consumed = feedBuffer(
+                                        buf, channels, pcmEncoding, decimator, accumulator,
+                                        maxFrames - framesRead,
+                                    )
+                                    framesRead += consumed
+                                    pacingAudioMs += consumed * 1000 / sampleRate
+                                }
+                            }
+                        } finally {
+                            decoder.releaseOutputBuffer(outIdx, false)
+                        }
+                        lastProgressAt = SystemClock.elapsedRealtime()
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) done = true
+                        if (framesRead >= maxFrames) done = true
+                        // 节流：每解出约 1 秒音频让步 10ms，分析保持在几十倍速，
+                        // 不和播放解码/切歌加载抢满 CPU。
+                        if (pacingAudioMs >= 1_000L) {
+                            pacingAudioMs = 0L
+                            try {
+                                Thread.sleep(10L)
+                            } catch (_: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                                return null
+                            }
+                        }
+                    }
+                }
+            }
+
+            decimator.flushInto(accumulator)
+            val result = accumulator.finish() ?: return null
+            return Loudness(
+                integratedLufs = result.integratedLufs,
+                truePeakDbfs = result.truePeakDbfs,
+                lra = result.lra,
+                sampleRate = sampleRate,
+                channels = channels,
+                analyzedSeconds = framesRead.toDouble() / sampleRate,
+            )
+        } finally {
+            if (codecStarted) runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    /** 把一个解码输出缓冲逐帧喂给降采样器/累加器，返回消费的帧数。 */
+    private fun feedBuffer(
+        buf: ByteBuffer,
+        channels: Int,
+        pcmEncoding: Int,
+        decimator: Decimator,
+        accumulator: LoudnessAccumulator,
+        maxFrames: Long,
+    ): Long {
+        val bytesPerSample = when (pcmEncoding) {
+            AudioFormat.ENCODING_PCM_8BIT -> 1
+            AudioFormat.ENCODING_PCM_FLOAT,
+            AudioFormat.ENCODING_PCM_32BIT -> 4
+            AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
+            else -> 2 // PCM_16BIT 及未知编码按 16bit 处理
+        }
+        val frameBytes = bytesPerSample * channels
+        if (frameBytes <= 0) return 0L
+        var frames = 0L
+        while (buf.remaining() >= frameBytes && frames < maxFrames) {
+            var left = 0.0
+            var right = 0.0
+            for (ch in 0 until channels) {
+                val sample = readSample(buf, pcmEncoding)
+                if (ch == 0) left = sample else if (ch == 1) right = sample
+            }
+            if (channels == 1) right = left
+            accumulator.observePeak(maxOf(abs(left), abs(right)))
+            decimator.push(left, right, accumulator)
+            frames++
+        }
+        return frames
+    }
+
+    private fun readSample(buf: ByteBuffer, pcmEncoding: Int): Double = when (pcmEncoding) {
+        AudioFormat.ENCODING_PCM_8BIT -> ((buf.get().toInt() and 0xFF) - 128) / 128.0
+        AudioFormat.ENCODING_PCM_FLOAT -> buf.float.toDouble()
+        AudioFormat.ENCODING_PCM_32BIT -> buf.int / 2147483648.0
+        AudioFormat.ENCODING_PCM_24BIT_PACKED -> {
+            val b0 = buf.get().toInt() and 0xFF
+            val b1 = buf.get().toInt() and 0xFF
+            val b2 = buf.get().toInt() // 符号位在最高字节，左移后自然符号扩展
+            ((b2 shl 16) or (b1 shl 8) or b0) / 8388608.0
+        }
+        else -> buf.short / 32768.0
+    }
+
+    /**
+     * 高采样率先按帧平均降到 <=48k 再测响度：192k 直接跑 K-weighting
+     * 是 48k 的四倍 CPU，响度结论几乎不变。峰值由解码层逐帧单独记录，不受平均影响。
+     */
+    private class Decimator(sampleRate: Int, channels: Int) {
+        var outputRate: Int = sampleRate
+            private set
+        private var factor: Int = 1
+        private var sumLeft = 0.0
+        private var sumRight = 0.0
+        private var count = 0
 
         init {
-            // 以 48k 系数为基准，按采样率比线性映射到 f（简化：非 48k 时用双线性重算）
-            val f = sr.toDouble()
-            // Stage1: shelf  fc=1681, G=3.9998dB, Q=0.7079
-            val fc1 = 1681.0; val g1 = 3.9998; val q1 = 0.7079
-            val a1v = Math.pow(10.0, g1 / 40.0)
-            val z = Math.tan(Math.PI * fc1 / f)
-            val sq = Math.sqrt(a1v)
-            val d1 = 1.0 + q1 * z + z * z
-            b0s1 = (a1v + a1v * q1 * z + a1v * z * z) / d1
-            b1s1 = (2.0 * (a1v - 1.0) * (z * z - 1.0)) / d1
-            b2s1 = (a1v - a1v * q1 * z + a1v * z * z) / d1
-            a1s1 = (2.0 * ((a1v - 1.0) + (a1v + 1.0) * z * z)) / d1
-            a2s1 = (1.0 - q1 * z + z * z) / d1
-            // Stage2: HP  fc=38.1354
-            val fc2 = 38.1354
-            val z2 = Math.tan(Math.PI * fc2 / f)
-            val q2 = 0.50032996
-            val d2 = 1.0 + q2 * z2 + z2 * z2
-            b0s2 = 1.0 / d2
-            b1s2 = -2.0 / d2
-            b2s2 = 1.0 / d2
-            a1s2 = (2.0 * (z2 * z2 - 1.0)) / d2
-            a2s2 = (1.0 - q2 * z2 + z2 * z2) / d2
+            reset(sampleRate, channels)
         }
 
-        private fun biquad(x: Double, state: DoubleArray, chOffset: Int): Double {
-            // state: [x1,x2,y1,y2]
-            val x1 = state[chOffset]; val x2 = state[chOffset + 1]; val y1 = state[chOffset + 2]; val y2 = state[chOffset + 3]
-            // stage not separated here; caller runs two stages
-            return 0.0
+        fun reset(sampleRate: Int, @Suppress("UNUSED_PARAMETER") channels: Int) {
+            factor = ceil(sampleRate.toDouble() / TARGET_RATE).toInt().coerceAtLeast(1)
+            outputRate = sampleRate / factor
+            sumLeft = 0.0
+            sumRight = 0.0
+            count = 0
         }
 
-        private fun shelf(x: Double, st: DoubleArray): Double {
-            val s0 = st[0]; val s1 = st[1]; val s2 = st[2]; val s3 = st[3]
-            val y = b0s1 * x + b1s1 * s0 + b2s1 * s1 - a1s1 * s2 - a2s1 * s3
-            st[1] = st[0]; st[0] = x; st[3] = st[2]; st[2] = y
-            return y
+        fun push(left: Double, right: Double, accumulator: LoudnessAccumulator) {
+            if (factor == 1) {
+                accumulator.addFrame(left, right)
+                return
+            }
+            sumLeft += left
+            sumRight += right
+            if (++count >= factor) flushInto(accumulator)
         }
 
-        private fun highpass(x: Double, st: DoubleArray): Double {
-            val s0 = st[0]; val s1 = st[1]; val s2 = st[2]; val s3 = st[3]
-            val y = b0s2 * x + b1s2 * s0 + b2s2 * s1 - a1s2 * s2 - a2s2 * s3
-            st[1] = st[0]; st[0] = x; st[3] = st[2]; st[2] = y
-            return y
-        }
-
-        // 每声道各自状态
-        private val stL1 = DoubleArray(4); private val stL2 = DoubleArray(4)
-        private val stR1 = DoubleArray(4); private val stR2 = DoubleArray(4)
-
-        fun processL(s: Double): Double {
-            val xn = s / 32768.0
-            return highpass(shelf(xn, stL1), stL2)
-        }
-
-        fun processR(s: Double): Double {
-            val xn = s / 32768.0
-            return highpass(shelf(xn, stR1), stR2)
+        fun flushInto(accumulator: LoudnessAccumulator) {
+            if (count == 0) return
+            accumulator.addFrame(sumLeft / count, sumRight / count)
+            sumLeft = 0.0
+            sumRight = 0.0
+            count = 0
         }
     }
 }

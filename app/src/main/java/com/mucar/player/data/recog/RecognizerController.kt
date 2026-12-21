@@ -73,9 +73,7 @@ object RecognizerController {
         }.onFailure { AppLog.w(TAG, "指纹持久化失败: ${it.javaClass.simpleName}") }
     }
 
-    private val cache = HashMap<Long, AudioFingerprint.SongFingerprint>()
-
-    /** 取库里全部指纹（内存缓存 + 磁盘缓存，懒构建） */
+    /** 取库里全部指纹（磁盘缓存，懒构建；不在内存里常驻全库指纹） */
     suspend fun fingerprintsCached(context: Context, songs: List<Song>): List<AudioFingerprint.SongFingerprint> {
         val out = ArrayList<AudioFingerprint.SongFingerprint>(songs.size)
         for (song in songs) {

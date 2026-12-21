@@ -2,7 +2,6 @@ package com.mucar.player.data
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -19,7 +18,8 @@ object AlbumArtStore {
 
     private const val MAX_SIDE = 512
 
-    private val cache = object : LruCache<String, Bitmap>(32 * 1024) {
+    // 24MB 上限：256MB 堆里还要给播放器/Compose/通知留空间，32MB 太贪
+    private val cache = object : LruCache<String, Bitmap>(24 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 
@@ -58,17 +58,10 @@ object AlbumArtStore {
         return try {
             retriever.setDataSource(context, Uri.parse(song.uri))
             val bytes = retriever.embeddedPicture ?: return null
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.scaled(MAX_SIDE)
+            // 限尺寸采样解码：内嵌原图可能 3000x3000，全尺寸解码一张 36MB
+            BitmapDecode.decodeSampled(bytes, MAX_SIDE)
         } finally {
             runCatching { retriever.release() }
         }
-    }
-
-    private fun Bitmap.scaled(max: Int): Bitmap {
-        if (width <= max && height <= max) return this
-        val ratio = max.toFloat() / maxOf(width, height)
-        val w = (width * ratio).toInt().coerceAtLeast(1)
-        val h = (height * ratio).toInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(this, w, h, true)
     }
 }

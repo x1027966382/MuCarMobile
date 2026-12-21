@@ -1530,7 +1530,7 @@ private fun CommentAvatar(url: String?, nick: String, accent: Color) {
         val bytes = CommentStore.avatarBytes(url)
         bitmap = bytes?.let {
             runCatching {
-                android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)
+                com.mucar.player.data.BitmapDecode.decodeSampled(it, 128)
             }.getOrNull()?.asImageBitmap()
         }
     }

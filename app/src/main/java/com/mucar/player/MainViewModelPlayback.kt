@@ -638,6 +638,7 @@ fun MainViewModel.applyNormalizationFor(song: Song) {
     val processor = com.mucar.player.player.PlayerHolder.gainProcessor
     if (!effects.state.value.normalizationEnabled) {
         processor.baseGain = 1f
+        com.mucar.player.audio.LoudnessNormalizer.cancelAll()
         return
     }
     val songId = song.id

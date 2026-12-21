@@ -2,7 +2,6 @@ package com.mucar.player.data.online
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import com.mucar.player.data.LrcLine
 import com.mucar.player.data.LrcParser
 import com.mucar.player.data.Prefs
@@ -773,11 +772,10 @@ object OnlineStore {
      * 表现为「封面模糊 / 多首歌同一张图 / 通知栏显示暂时无法查看」。
      * 真实专辑封面各平台至少 300x300，故以 120 为阈值：正方形且宽高 <=120 一律视为占位图。
      */
-    private fun isPlaceholder(bmp: Bitmap?): Boolean {
-        if (bmp == null) return true
-        val w = bmp.width
-        val h = bmp.height
-        return w <= 120 && h <= 120
+    // 只看尺寸不解码像素：验占位图没必要把整张封面解进内存
+    private fun isPlaceholder(dimensions: Pair<Int, Int>?): Boolean {
+        if (dimensions == null) return true
+        return dimensions.first <= 120 && dimensions.second <= 120
     }
 
     suspend fun ensureCover(
@@ -790,22 +788,22 @@ object OnlineStore {
         // 3.4.14：旧缓存也要过占位图校验，命中占位图就当不存在，允许重下真封面。
         val old = f.takeIf {
             it.isFile && it.length() > 1024 && !isPlaceholder(runCatching {
-                BitmapFactory.decodeFile(it.absolutePath)
+                com.mucar.player.data.BitmapDecode.dimensions(it)
             }.getOrNull())
         }
         if (!refresh && old != null) return@withContext old
         if (url.isNullOrBlank()) return@withContext old
         val bytes = httpGetBytes(url) ?: return@withContext old
         if (bytes.size < 1024) return@withContext old
-        // 3.4.14：下载完先解码验尺寸，占位图不落盘，避免再次缓存错误封面。
-        val decoded = runCatching {
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        // 3.4.14：下载完先验尺寸（只读 bounds 不解码），占位图不落盘。
+        val dimensions = runCatching {
+            com.mucar.player.data.BitmapDecode.dimensions(bytes)
         }.getOrNull()
-        if (isPlaceholder(decoded)) {
+        if (isPlaceholder(dimensions)) {
             com.mucar.player.data.AppLog.w(
                 "封面",
                 "拒绝占位图 songId=$songId url=${url.take(80)} size=${bytes.size} " +
-                    "dim=${decoded?.width}x${decoded?.height}",
+                    "dim=${dimensions?.first}x${dimensions?.second}",
             )
             return@withContext old
         }
@@ -819,10 +817,13 @@ object OnlineStore {
     fun cachedCover(context: Context, songId: Long): Bitmap? {
         val f = coverFile(context, songId)
         if (!f.isFile || f.length() <= 1024) return null
-        val bmp = runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
         // 3.4.14：旧版本缓存的 120x120 占位图不认，触发重新补全真封面。
-        if (isPlaceholder(bmp)) return null
-        return bmp
+        if (isPlaceholder(runCatching {
+                com.mucar.player.data.BitmapDecode.dimensions(f)
+            }.getOrNull())) return null
+        return runCatching {
+            com.mucar.player.data.BitmapDecode.decodeSampled(f, 512)
+        }.getOrNull()
     }
 
     /** 把在线歌词转成 App 内部的（行, 是否带时间轴） */

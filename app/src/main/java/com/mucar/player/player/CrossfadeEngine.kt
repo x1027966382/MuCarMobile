@@ -1299,7 +1299,10 @@ object CrossfadeEngine {
             return
         }
         val mediaId = nextItem.mediaId
-        com.mucar.player.audio.LoudnessNormalizer.requestGain(ctx, uri) { gain ->
+        com.mucar.player.audio.LoudnessNormalizer.requestGain(
+            ctx, uri,
+            com.mucar.player.audio.LoudnessNormalizer.PRIORITY_NEXT,
+        ) { gain ->
             // 次级已换成别的歌时作废
             if (preloadedId == mediaId || secondary?.currentMediaItem?.mediaId == mediaId) {
                 sg.baseGain = gain

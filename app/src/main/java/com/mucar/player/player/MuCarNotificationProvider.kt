@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.util.LruCache
 import androidx.core.app.NotificationCompat
@@ -48,7 +47,7 @@ class MuCarNotificationProvider(private val context: Context) : MediaNotificatio
             .apply { setSmallIcon(R.drawable.ic_stat_mucar) }
 
     private var lastFailedArtworkKey: String? = null
-    private val artCache = object : LruCache<String, Bitmap>(8 * 1024) {
+    private val artCache = object : LruCache<String, Bitmap>(4 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 
@@ -274,7 +273,9 @@ class MuCarNotificationProvider(private val context: Context) : MediaNotificatio
         if (bytes == null) return null
         val key = "${bytes.size}:${bytes.contentHashCode()}"
         artCache.get(key)?.let { return it }
-        val bitmap = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+        val bitmap = runCatching {
+            com.mucar.player.data.BitmapDecode.decodeSampled(bytes, 512)
+        }
             .onFailure { NotificationDiag.recordError(context, "通知封面解码失败: ${it.javaClass.simpleName}") }
             .getOrNull()
         if (bitmap == null && key != lastFailedArtworkKey) {

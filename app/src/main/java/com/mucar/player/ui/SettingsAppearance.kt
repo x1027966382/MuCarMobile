@@ -95,6 +95,7 @@ internal fun SettingsAppearanceSection(state: SettingsState, events: SettingsEve
     val card = MaterialTheme.colorScheme.surface
     val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     var glassEnabled by remember { mutableStateOf(GlassConfig.enabled(ctx)) }
+    val recordRecent = LocalSettingsRecentRecorder.current
     SectionHeader("主题")
     SettingsCard(cardColor = card) {
         Row(
@@ -141,8 +142,12 @@ internal fun SettingsAppearanceSection(state: SettingsState, events: SettingsEve
             modifier = Modifier.fillMaxWidth().settingsAnchor("appearance.lyricsColor")
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
-            Text("歌词填色", style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onBackground)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("歌词填色", style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.weight(1f))
+                SettingsValueText(SettingsValues.lyricColorName(state.lyricsColor))
+            }
             Text("逐字歌词高亮用的颜色，点色块切换",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -161,7 +166,10 @@ internal fun SettingsAppearanceSection(state: SettingsState, events: SettingsEve
                                 else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
                                 shape = CircleShape,
                             )
-                            .clickable { events.onLyricsColor(i) },
+                            .clickable {
+                                recordRecent("appearance.lyricsColor")
+                                events.onLyricsColor(i)
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (selected) {
@@ -220,4 +228,15 @@ internal fun SettingsAppearanceSection(state: SettingsState, events: SettingsEve
             }
         }
     }
+
+    SettingsResetCard(
+        section = SettingsResetSection.Appearance,
+        state = state,
+        events = events,
+        glassEnabled = glassEnabled,
+        onResetGlass = {
+            glassEnabled = it
+            GlassConfig.setEnabled(ctx, it)
+        },
+    )
 }

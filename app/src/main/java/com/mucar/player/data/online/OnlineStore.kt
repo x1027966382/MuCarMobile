@@ -29,8 +29,8 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * | 源 | 提供 | 说明 |
  * | --- | --- | --- |
- * | QQ音乐 | 同步歌词 LRC + 翻译 LRC + 专辑封面 + 评论 | 公开接口，曲库最全 |
- * | 网易云音乐 | 原文 LRC / tlyric 翻译 / 600×600 封面 + 评论 | 公开接口，匿名可取 |
+ * | QQ音乐 | 同步歌词 LRC + 专辑封面 + 评论 | 公开接口，曲库最全 |
+ * | 网易云音乐 | 原文 LRC / 600×600 封面 + 评论 | 公开接口，匿名可取 |
  * | 酷狗音乐 | LRC 歌词 + 480 封面 + 评论（Android 签名，免登录） | 补 DJ / Remix / 老歌 |
  * | 酷我音乐 | LRC 歌词 + 500 封面（匿名 r.s + H5） | 老接口，补外语 / 冷门 |
  *
@@ -43,15 +43,13 @@ import java.util.concurrent.ConcurrentHashMap
  * - 歌词：QQ音乐 → 网易云 → 酷狗音乐 → 酷我音乐
  * - 封面/专辑/年份/时长：网易云 → QQ音乐 → 酷狗音乐 → 酷我音乐
  * - 评论：见 CommentStore（QQ + 网易云 + 酷狗）
- * - 翻译：见 TranslationStore（网易云 tlyric → QQ trans）
  *
  * ## 关键坑（GitHub 调研 + 实测）
  *
  * 1. QQ 音乐搜索**不能带 `new_json=1`**，否则上游返回空列表
  *    （[Rain120/qq-music-api](https://github.com/Rain120/qq-music-api) 2026-08-14 的修复提交）。
- * 2. QQ 音乐歌词 `lyric` / `trans` 字段是 **Base64 编码的标准 LRC**；无歌词时 `retcode: 1101`。
+ * 2. QQ 音乐歌词 `lyric` 字段是 **Base64 编码的标准 LRC**；无歌词时 `retcode: 1101`。
  * 3. QQ 音乐封面 `_600.jpg` 实测返回 120×120 PNG，尺寸固定，够用。
- * 4. 网易云 `tlyric` 是**独立时间轴的翻译 LRC**，需要按时间戳贴回原文。
  *
  * ## 缓存
  *
@@ -486,7 +484,7 @@ object OnlineStore {
         val title = cleanTitle(song.title, song.artist)
         if (title.isBlank()) return LyricOutcome(null, "歌名为空")
 
-        // 主源：QQ音乐（曲库最全，且歌词接口同时带 trans 翻译字段）
+        // 主源：QQ音乐（曲库最全）
         val qqHit = qq.hit
         if (qqHit != null) {
             val lr = QqStore.lyric(qqHit.id, qqHit.mid)

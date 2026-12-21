@@ -36,9 +36,13 @@ object WeatherStore {
         val code: Int,          // WMO weather code
         val city: String?,
         val fetchedAt: Long,
+        /** 定位坐标（粗略）：点开逐小时预报时复用，不再重新定位；旧缓存没有为 null。 */
+        val lat: Double? = null,
+        val lon: Double? = null,
     )
 
     private const val CACHE_KEY = "weatherCacheV1"
+    private const val HOURLY_KEY = "weatherHourlyV1"
     private const val ASKED_KEY = "weatherPermAsked"
     private const val TTL_MS = 60L * 60 * 1000
 
@@ -52,12 +56,17 @@ object WeatherStore {
 
     fun markPermissionAsked() = Prefs.setRawString(ASKED_KEY, "1")
 
-    /** 天气缓存字节数（缓存管理统计用）。 */
+    /** 天气缓存字节数（缓存管理统计用，含逐小时预报）。 */
     fun cacheBytes(): Long =
-        Prefs.rawString(CACHE_KEY)?.toByteArray(Charsets.UTF_8)?.size?.toLong() ?: 0L
+        listOf(CACHE_KEY, HOURLY_KEY).sumOf {
+            Prefs.rawString(it)?.toByteArray(Charsets.UTF_8)?.size?.toLong() ?: 0L
+        }
 
     /** 清天气缓存；定位授权标记保留，不会因此重新弹窗要权限。 */
-    fun clearCache() = Prefs.removeRaw(CACHE_KEY)
+    fun clearCache() {
+        Prefs.removeRaw(CACHE_KEY)
+        Prefs.removeRaw(HOURLY_KEY)
+    }
 
     /** 上次缓存（可能过期）；无缓存返回 null。 */
     fun cached(): Weather? {
@@ -69,6 +78,8 @@ object WeatherStore {
                 code = o.getInt("code"),
                 city = o.optString("city").takeIf { it.isNotBlank() },
                 fetchedAt = o.getLong("at"),
+                lat = o.optDouble("lat", Double.NaN).takeIf { !it.isNaN() },
+                lon = o.optDouble("lon", Double.NaN).takeIf { !it.isNaN() },
             )
         }.getOrNull()
     }
@@ -81,6 +92,12 @@ object WeatherStore {
                 .put("code", w.code)
                 .put("city", w.city ?: "")
                 .put("at", w.fetchedAt)
+                .apply {
+                    if (w.lat != null && w.lon != null) {
+                        put("lat", w.lat)
+                        put("lon", w.lon)
+                    }
+                }
                 .toString(),
         )
     }
@@ -89,9 +106,11 @@ object WeatherStore {
      * 取天气：缓存未过期直接用；过期则定位+拉取，失败回退旧缓存。
      * 无定位权限返回旧缓存（可能为 null），不抛异常。
      */
-    suspend fun load(context: Context): Weather? {
+    suspend fun load(context: Context, force: Boolean = false): Weather? {
         val cache = cached()
-        if (cache != null && System.currentTimeMillis() - cache.fetchedAt < TTL_MS) return cache
+        if (!force && cache != null &&
+            System.currentTimeMillis() - cache.fetchedAt < TTL_MS
+        ) return cache
         if (!hasPermission(context)) return cache
         val fresh = runCatching { fetch(context.applicationContext) }.getOrNull()
         if (fresh != null) save(fresh)
@@ -112,6 +131,8 @@ object WeatherStore {
             code = current.optInt("weather_code", -1),
             city = reverseCity(context, loc),
             fetchedAt = System.currentTimeMillis(),
+            lat = loc.latitude,
+            lon = loc.longitude,
         )
     }
 
@@ -201,6 +222,96 @@ object WeatherStore {
             ?.removeSuffix("市")
             ?.takeIf { it.isNotBlank() }
     }
+
+
+    /**
+     * 逐小时预报（点天气行展开）：Open-Meteo hourly，未来 24 小时。
+     * 坐标优先复用当前天气缓存里的粗略定位，没有才重新定位一次；
+     * 原始响应缓存 1 小时（与当前天气同 TTL），无网回退旧缓存截取，
+     * 完全没有数据返回空列表（UI 显示暂无，不抛异常、不反复要权限）。
+     */
+    suspend fun loadHourly(context: Context): List<HourForecast> {
+        val nowIso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm", Locale.US)
+            .format(java.util.Date())
+        cachedHourlyRaw()?.let { (raw, at) ->
+            if (System.currentTimeMillis() - at < TTL_MS) {
+                return parseHourly(raw, nowIso)
+            }
+        }
+        val cache = cached()
+        val cachedLat = cache?.lat
+        val cachedLon = cache?.lon
+        val latLon: Pair<Double, Double>? =
+            if (cachedLat != null && cachedLon != null) {
+                cachedLat to cachedLon
+            } else if (hasPermission(context)) {
+                val loc = lastKnown(context) ?: requestOnce(context)
+                loc?.let { it.latitude to it.longitude }
+            } else {
+                null
+            }
+        if (latLon != null) {
+            val url = "https://api.open-meteo.com/v1/forecast" +
+                "?latitude=${latLon.first}&longitude=${latLon.second}" +
+                "&hourly=temperature_2m,weather_code,precipitation_probability" +
+                "&forecast_days=2&timezone=auto"
+            val json = withContext(Dispatchers.IO) { httpGet(url) }
+            if (json != null) {
+                Prefs.setRawString(
+                    HOURLY_KEY,
+                    JSONObject()
+                        .put("at", System.currentTimeMillis())
+                        .put("raw", json)
+                        .toString(),
+                )
+                return parseHourly(json, nowIso)
+            }
+        }
+        // 拉不到新的：旧缓存哪怕过期也比空白强（截取会自动只留未来小时）
+        return cachedHourlyRaw()?.let { (raw, _) -> parseHourly(raw, nowIso) }
+            ?: emptyList()
+    }
+
+    private fun cachedHourlyRaw(): Pair<String, Long>? {
+        val raw = Prefs.rawString(HOURLY_KEY) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            o.getString("raw") to o.getLong("at")
+        }.getOrNull()
+    }
+
+    /** Open-Meteo hourly JSON → 平行数组 → 纯逻辑截取（HomePolish.HourlyForecast）。 */
+    private fun parseHourly(json: String, nowIso: String): List<HourForecast> =
+        runCatching {
+            val hourly = JSONObject(json).optJSONObject("hourly")
+                ?: return@runCatching emptyList()
+            fun strings(name: String): List<String> {
+                val arr = hourly.optJSONArray(name) ?: return emptyList()
+                return (0 until arr.length()).map { arr.optString(it) }
+            }
+            fun doubles(name: String): List<Double> {
+                val arr = hourly.optJSONArray(name) ?: return emptyList()
+                return (0 until arr.length()).map { arr.optDouble(it, Double.NaN) }
+            }
+            fun ints(name: String): List<Int> {
+                val arr = hourly.optJSONArray(name) ?: return emptyList()
+                return (0 until arr.length()).map { arr.optInt(it, -1) }
+            }
+            fun nullableInts(name: String): List<Int?> {
+                val arr = hourly.optJSONArray(name) ?: return emptyList()
+                return (0 until arr.length()).map<Int?> {
+                    if (arr.isNull(it)) null else arr.optInt(it, -1).takeIf { v -> v >= 0 }
+                }
+            }
+            HourlyForecast.select(
+                times = strings("time"),
+                temps = doubles("temperature_2m"),
+                codes = ints("weather_code"),
+                precipProbs = nullableInts("precipitation_probability"),
+                nowIso = nowIso,
+                count = 24,
+            )
+        }.getOrDefault(emptyList())
 
     /** WMO weather code → 中文状况。 */
     fun conditionText(code: Int): String = when (code) {

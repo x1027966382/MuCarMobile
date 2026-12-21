@@ -21,9 +21,6 @@ data class SettingsState(
     val onlineNote: String = "",
     /** 自动刮削状态（在线补全页展示） */
     val scrapeStatus: String = "",
-    val showTranslation: Boolean = true,
-    val onlineTranslation: Boolean = true,
-    val translationStatus: String = "",
     val headsetButtons: Boolean = true,
     val pauseOnBtDisconnect: Boolean = true,
     val resumeOnBtReconnect: Boolean = true,
@@ -41,6 +38,11 @@ data class SettingsState(
         com.mucar.player.data.LibraryHealthUi(),
     val batchFill: com.mucar.player.data.BatchFillUi =
         com.mucar.player.data.BatchFillUi(),
+    /** 当前音效预设名（设置列表行当前值展示；切换在播放页音效面板） */
+    val effectPresetName: String = "关闭",
+    val effectEnabled: Boolean = true,
+    /** Navidrome 每页条数，0 = 自动（网络与存储页展示/重置用） */
+    val subsonicPageSize: Int = 0,
 )
 
 data class SettingsEvents(
@@ -56,11 +58,6 @@ data class SettingsEvents(
     val onOnlineAutoLyrics: (Boolean) -> Unit = {},
     val onOnlineAutoCover: (Boolean) -> Unit = {},
     val onRematchOnline: () -> Unit = {},
-    val onShowTranslation: (Boolean) -> Unit = {},
-    val onOnlineTranslation: (Boolean) -> Unit = {},
-    val onConfirmModel: () -> Unit = {},
-    val onDeclineModel: () -> Unit = {},
-    val onRetryTranslation: () -> Unit = {},
     val onHeadsetButtons: (Boolean) -> Unit = {},
     val onPauseOnBtDisconnect: (Boolean) -> Unit = {},
     val onResumeOnBtReconnect: (Boolean) -> Unit = {},
@@ -91,4 +88,5 @@ data class SettingsEvents(
     val onCancelLibraryHealthScan: () -> Unit = {},
     val onBatchFillMissing: () -> Unit = {},
     val onCancelBatchFill: () -> Unit = {},
+    val onSubsonicPageSize: (Int) -> Unit = {},
 )

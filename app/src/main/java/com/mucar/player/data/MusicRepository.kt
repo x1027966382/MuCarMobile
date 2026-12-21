@@ -67,7 +67,11 @@ class MusicRepository(private val context: Context) {
                     }
                 }
         }
-        result
+        // 在线下载到本地的歌曲并入曲库（filesDir/downloads + 清单）
+        val downloaded = runCatching {
+            com.mucar.player.data.online.OnlineDownloader.downloadedSongs(context)
+        }.getOrDefault(emptyList())
+        (result + downloaded).distinctBy { it.id }
     }
 
     private fun clean(raw: String?): String? {

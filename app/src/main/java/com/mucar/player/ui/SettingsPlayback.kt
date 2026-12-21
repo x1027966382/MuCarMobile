@@ -92,6 +92,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun SettingsPlaybackSection(state: SettingsState, events: SettingsEvents) {
     val card = MaterialTheme.colorScheme.surface
+    val recordRecent = LocalSettingsRecentRecorder.current
     SectionHeader("启动")
     SettingsCard(cardColor = card) {
         ToggleRow(
@@ -160,14 +161,21 @@ internal fun SettingsPlaybackSection(state: SettingsState, events: SettingsEvent
             }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ModeChip("直接切换", state.transitionMode == 0) { events.onTransitionMode(0) }
-                ModeChip("淡出淡入", state.transitionMode == 1) { events.onTransitionMode(1) }
-                ModeChip("混音衔接", state.transitionMode == 2) { events.onTransitionMode(2) }
+                ModeChip("直接切换", state.transitionMode == 0) {
+                    recordRecent("playback.transition"); events.onTransitionMode(0)
+                }
+                ModeChip("淡出淡入", state.transitionMode == 1) {
+                    recordRecent("playback.transition"); events.onTransitionMode(1)
+                }
+                ModeChip("混音衔接", state.transitionMode == 2) {
+                    recordRecent("playback.transition"); events.onTransitionMode(2)
+                }
             }
             if (state.transitionMode != 0) {
                 Slider(
                     value = state.crossfadeSeconds.toFloat(),
                     onValueChange = { events.onCrossfadeSeconds(it.roundToInt()) },
+                    onValueChangeFinished = { recordRecent("playback.transition") },
                     valueRange = 1f..12f,
                     steps = 10,
                     modifier = Modifier.fillMaxWidth(),
@@ -223,8 +231,15 @@ internal fun SettingsPlaybackSection(state: SettingsState, events: SettingsEvent
                 if (state.autoMix) {
                     Spacer(Modifier.height(12.dp))
                     Column(modifier = Modifier.fillMaxWidth().settingsAnchor("playback.autoMixStrength")) {
-                        Text("混音强度", style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onBackground)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("混音强度", style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.weight(1f))
+                            SettingsValueText(
+                                com.mucar.player.audio.AutoMixStrength
+                                    .label(state.autoMixStrength),
+                            )
+                        }
                         Text(
                             text = when (state.autoMixStrength) {
                                 0 -> "轻柔：4 秒交叉、曲线平缓，节拍把握不大就回退普通交叉"
@@ -238,9 +253,18 @@ internal fun SettingsPlaybackSection(state: SettingsState, events: SettingsEvent
                         )
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ModeChip("轻柔", state.autoMixStrength == 0) { events.onAutoMixStrength(0) }
-                            ModeChip("标准", state.autoMixStrength == 1) { events.onAutoMixStrength(1) }
-                            ModeChip("强劲", state.autoMixStrength == 2) { events.onAutoMixStrength(2) }
+                            ModeChip("轻柔", state.autoMixStrength == 0) {
+                                recordRecent("playback.autoMixStrength")
+                                events.onAutoMixStrength(0)
+                            }
+                            ModeChip("标准", state.autoMixStrength == 1) {
+                                recordRecent("playback.autoMixStrength")
+                                events.onAutoMixStrength(1)
+                            }
+                            ModeChip("强劲", state.autoMixStrength == 2) {
+                                recordRecent("playback.autoMixStrength")
+                                events.onAutoMixStrength(2)
+                            }
                         }
                     }
                 }
@@ -255,8 +279,15 @@ internal fun SettingsPlaybackSection(state: SettingsState, events: SettingsEvent
             modifier = Modifier.fillMaxWidth().settingsAnchor("playback.sleepDefault")
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
-            Text("睡眠定时默认", style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onBackground)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("睡眠定时默认", style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.weight(1f))
+                SettingsValueText(
+                    if (state.sleepTimerDefault == 0) "关"
+                    else "${state.sleepTimerDefault} 分钟",
+                )
+            }
             Text(
                 if (state.sleepTimerDefault == 0) "不自动开启，播放页里手动设定"
                 else "每次打开 App 首次播放时，自动开启 ${state.sleepTimerDefault} 分钟睡眠定时",
@@ -269,7 +300,10 @@ internal fun SettingsPlaybackSection(state: SettingsState, events: SettingsEvent
                     ModeChip(
                         label = if (min == 0) "关" else "${min}分",
                         selected = state.sleepTimerDefault == min,
-                    ) { events.onSleepTimerDefault(min) }
+                    ) {
+                        recordRecent("playback.sleepDefault")
+                        events.onSleepTimerDefault(min)
+                    }
                 }
             }
         }
@@ -278,8 +312,15 @@ internal fun SettingsPlaybackSection(state: SettingsState, events: SettingsEvent
             modifier = Modifier.fillMaxWidth().settingsAnchor("playback.speedDefault")
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
-            Text("播放倍速默认", style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onBackground)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("播放倍速默认", style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.weight(1f))
+                SettingsValueText(
+                    com.mucar.player.data.PlaybackDefaults
+                        .speedLabel(state.playbackSpeedDefault),
+                )
+            }
             Text(
                 "启动时应用此倍速，改动立即生效；智能混音衔接会跟随同一倍速",
                 style = MaterialTheme.typography.labelSmall,
@@ -291,9 +332,31 @@ internal fun SettingsPlaybackSection(state: SettingsState, events: SettingsEvent
                     ModeChip(
                         label = com.mucar.player.data.PlaybackDefaults.speedLabel(speed),
                         selected = state.playbackSpeedDefault == speed,
-                    ) { events.onPlaybackSpeedDefault(speed) }
+                    ) {
+                        recordRecent("playback.speedDefault")
+                        events.onPlaybackSpeedDefault(speed)
+                    }
                 }
             }
+        }
+    }
+
+    SectionHeader("音效")
+    SettingsCard(cardColor = card) {
+        Row(
+            modifier = Modifier.fillMaxWidth().settingsAnchor("playback.effectPreset")
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("音效预设", style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground)
+                Text("当前预设；在播放页打开音效面板切换与调节",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(10.dp))
+            SettingsValueText(SettingsValues.effectPresetLabel(state))
         }
     }
 
@@ -311,4 +374,6 @@ internal fun SettingsPlaybackSection(state: SettingsState, events: SettingsEvent
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
     }
+
+    SettingsResetCard(SettingsResetSection.Playback, state, events)
 }

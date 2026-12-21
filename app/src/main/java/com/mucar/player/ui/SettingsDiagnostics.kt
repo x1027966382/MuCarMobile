@@ -87,7 +87,7 @@ import com.mucar.player.ui.theme.MToken
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-/** 设置 · 数据与诊断（权限总览/备份/日志/崩溃/播放诊断）与关于。 */
+/** 设置 · 数据与诊断（权限总览/备份/日志/崩溃/播放诊断）。关于页见 SettingsAbout。 */
 
 @Composable
 internal fun SettingsDiagnosticsSection(events: SettingsEvents) {
@@ -303,49 +303,5 @@ internal fun SettingsDiagnosticsSection(events: SettingsEvents) {
                 }) { Text("清除") }
             },
         )
-    }
-}
-
-@Composable
-internal fun SettingsAboutSection() {
-    val ctx = LocalContext.current
-    val card = MaterialTheme.colorScheme.surface
-    SectionHeader("关于")
-    SettingsCard(cardColor = card) {
-        Column(modifier = Modifier.fillMaxWidth().settingsAnchor("about.version")
-            .padding(horizontal = 16.dp, vertical = 14.dp)) {
-            Text("MuMusic ${remember(ctx) {
-                val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
-                info.versionName ?: "未知版本"
-            }}", style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onBackground)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "MuMusic 是安卓手机本地音乐播放器，支持蓝牙耳机与手环；启用在线补全时并发访问 QQ音乐 / 网易云 / 酷狗音乐 / 酷我音乐四平台匹配歌词、封面与歌曲详情。\n" +
-                    "网易云/QQ译文优先；无译文时外语歌词可用 ML Kit 端侧翻译（支持英语、日语、韩语、俄语、阿拉伯语、印地语、希腊语、泰语、希伯来语、孟加拉语等），歌词不上传。中文歌词不会触发翻译，避免出现两行。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(12.dp))
-            Text("本版更新", style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.height(5.dp))
-            Text(
-                "• 智能混音：对拍切入 + EQ 交接，自动衔接不再顿一下\n" +
-                                "• iOS 27.2 黑白新品牌：单色界面、蓝色选中态、悬浮玻璃标签栏\n" +
-                                "• 首页新增「继续播放」，推荐改为后台计算不卡切歌\n" +
-                                "• 设置按外观/播放/歌词与通知/媒体库/网络与存储/数据与诊断重组\n" +
-                                "• 歌词四平台竞速补全（QQ / 网易云 / 酷狗 / 酷我），播放页音量键实时同步",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "通知栏 / 锁屏不显示播放条时：请确认已允许通知，并且打开一次播放页让媒体会话激活。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
 }

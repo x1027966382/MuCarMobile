@@ -2,14 +2,13 @@ package com.mucar.player.data
 
 import android.content.Context
 import com.mucar.player.data.online.OnlineStore
-import com.mucar.player.data.online.TranslationStore
 import java.io.File
 
 /**
  * 缓存管理（设置 · 网络与存储）：封面 / 歌词 / 节拍网格 / 天气四类缓存的
  * 占用统计与清理。只清可再生缓存，绝不碰用户数据：
  * - 封面只清在线下载的 online_cover 目录，用户手选封面（song_covers）不动；
- * - 歌词只剥掉 OnlineStore 缓存里的歌词字段与译文缓存，
+ * - 歌词只剥掉 OnlineStore 缓存里的歌词字段，
  *   歌曲详情/命中 id 保留，清完下次播放会按需重新补歌词；
  * - 节拍网格清掉后智能混音会重新分析一次；
  * - 天气清掉后首页下次打开重新定位拉取。
@@ -30,11 +29,8 @@ object CacheManager {
         val entries = mutableListOf<Pair<CacheKind, Long>>()
         dirFiles(File(ctx.filesDir, OnlineStore.COVER_DIR_NAME))
             .forEach { entries += CacheKind.COVER to it.length() }
-        // 歌词：OnlineStore 里的歌词字段字节 + 译文缓存整表字节，按条计数
-        val lyricEntries = OnlineStore.lyricsCacheEntryBytes(ctx)
-        lyricEntries.forEach { entries += CacheKind.LYRICS to it }
-        val transBytes = TranslationStore.cacheBytes(ctx)
-        if (transBytes > 0L) entries += CacheKind.LYRICS to transBytes
+        OnlineStore.lyricsCacheEntryBytes(ctx)
+            .forEach { entries += CacheKind.LYRICS to it }
         dirFiles(File(ctx.filesDir, "beatgrid"))
             .forEach { entries += CacheKind.BEATGRID to it.length() }
         val weatherBytes = WeatherStore.cacheBytes()
@@ -51,10 +47,7 @@ object CacheManager {
                     .forEach { runCatching { it.delete() } }
                 AlbumArtStore.clearMemory()
             }
-            CacheKind.LYRICS -> {
-                OnlineStore.clearLyricsCache(ctx)
-                TranslationStore.clearCache(ctx)
-            }
+            CacheKind.LYRICS -> OnlineStore.clearLyricsCache(ctx)
             CacheKind.BEATGRID -> dirFiles(File(ctx.filesDir, "beatgrid"))
                 .forEach { runCatching { it.delete() } }
             CacheKind.WEATHER -> WeatherStore.clearCache()

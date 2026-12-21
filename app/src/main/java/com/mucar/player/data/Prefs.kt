@@ -2,6 +2,9 @@ package com.mucar.player.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.mucar.player.audio.EffectProfile
+import com.mucar.player.audio.EffectProfileJson
+import com.mucar.player.audio.EffectPresets
 import com.mucar.player.audio.EffectState
 import org.json.JSONObject
 
@@ -43,6 +46,11 @@ object Prefs {
         if (ready) sp.edit().remove(key).apply()
     }
 
+    /** 设置页最近使用 anchor 列表（逗号拼接，解析/过滤见 ui.SettingsRecent）。 */
+    var recentSettingsAnchorsRaw: String
+        get() = if (ready) sp.getString("settingsRecentAnchors", "") ?: "" else ""
+        set(value) { if (ready) sp.edit().putString("settingsRecentAnchors", value).apply() }
+
     // ---------- 收藏 ----------
 
     fun favoriteIds(): Set<Long> {
@@ -81,22 +89,6 @@ object Prefs {
     var lyricsColor: Int
         get() = if (ready) sp.getInt("lyricsColor", 0) else 0
         set(value) { if (ready) sp.edit().putInt("lyricsColor", value).apply() }
-
-    /** 播放页歌词是否在原文下方显示译文小字（只管显示，不管联网） */
-    var showTranslation: Boolean
-        get() = if (ready) sp.getBoolean("showTranslation", true) else true
-        set(value) { if (ready) sp.edit().putBoolean("showTranslation", value).apply() }
-
-    /** 是否联网找翻译歌词（网易云 tlyric）；关掉就只用本地双语 LRC */
-    var onlineTranslation: Boolean
-        get() = if (ready) sp.getBoolean("onlineTranslation", true) else true
-        set(value) { if (ready) sp.edit().putBoolean("onlineTranslation", value).apply() }
-
-    fun modelApproved(language: String): Boolean = ready && sp.getBoolean("mlModel_$language", false)
-
-    fun approveModel(language: String) {
-        if (ready) sp.edit().putBoolean("mlModel_$language", true).apply()
-    }
 
     // ---------- 桌面浮动歌词 ----------
 
@@ -143,18 +135,18 @@ object Prefs {
 
     /** 单曲偏移，没单独调过就用全局默认 */
     fun lyricOffset(songId: Long): Long {
-        if (!ready || songId < 0) return 0L
+        if (!ready || songId == 0L) return 0L
         val key = offsetKey(songId)
         return if (sp.contains(key)) sp.getLong(key, 0L) else lyricOffsetDefault
     }
 
     fun setLyricOffset(songId: Long, ms: Long) {
-        if (!ready || songId < 0) return
+        if (!ready || songId == 0L) return
         sp.edit().putLong(offsetKey(songId), ms.coerceIn(-10_000L, 10_000L)).apply()
     }
 
     fun clearLyricOffset(songId: Long) {
-        if (!ready || songId < 0) return
+        if (!ready || songId == 0L) return
         sp.edit().remove(offsetKey(songId)).apply()
     }
 
@@ -361,12 +353,12 @@ object Prefs {
     fun loadSession(): SavedSession? {
         if (!ready) return null
         val raw = sp.getString("lastSessionIds", null) ?: return null
-        val ids = raw.split(",").mapNotNull { it.trim().toLongOrNull() }.filter { it > 0 }
+        val ids = raw.split(",").mapNotNull { it.trim().toLongOrNull() }.filter { it != 0L }
         if (ids.isEmpty()) return null
         val idx = sp.getInt("lastSessionIndex", 0).coerceIn(0, ids.lastIndex)
         val savedCurrent = sp.getLong("lastSessionCurrentId", 0L)
         // 兼容旧存档：没有 currentId 时用 index 处的 id 兜底。
-        val currentId = if (savedCurrent > 0L && ids.contains(savedCurrent)) savedCurrent else ids[idx]
+        val currentId = if (savedCurrent != 0L && ids.contains(savedCurrent)) savedCurrent else ids[idx]
         return SavedSession(
             ids = ids,
             index = idx,
@@ -405,8 +397,12 @@ object Prefs {
         if (!ready) return
         runCatching {
             val json = JSONObject()
+                .put("v", 2)
                 .put("presetId", state.presetId)
                 .put("enabled", state.enabled)
+                .put("normalizationEnabled", state.normalizationEnabled)
+                .put("profile", EffectProfileJson.encode(state.profile))
+                // 旧字段保留：回滚旧版本时设置不丢
                 .put("bass", state.bass)
                 .put("mid", state.mid)
                 .put("treble", state.treble)
@@ -420,16 +416,72 @@ object Prefs {
         if (!ready) return null
         return runCatching {
             val json = JSONObject(sp.getString("effect", null) ?: return null)
+            val profileJson = json.optString("profile", "")
+            val profile = if (profileJson.isNotBlank()) {
+                EffectProfileJson.decode(profileJson, trustCategory = true)
+                    ?: EffectPresets.find(json.optString("presetId")) ?: EffectPresets.off
+            } else {
+                // 旧版三锚点迁移
+                EffectPresets.fromLegacy(
+                    presetId = json.getString("presetId"),
+                    bass = json.getInt("bass"),
+                    mid = json.getInt("mid"),
+                    treble = json.getInt("treble"),
+                    surround = json.getInt("surround"),
+                    loudness = json.getInt("loudness"),
+                )
+            }
             EffectState(
-                presetId = json.getString("presetId"),
-                enabled = json.getBoolean("enabled"),
-                bass = json.getInt("bass"),
-                mid = json.getInt("mid"),
-                treble = json.getInt("treble"),
-                surround = json.getInt("surround"),
-                loudness = json.getInt("loudness"),
+                profile = profile,
+                enabled = json.optBoolean("enabled", true),
+                normalizationEnabled = json.optBoolean("normalizationEnabled", false),
             )
         }.getOrNull()
+    }
+
+    fun saveCustomEffectProfiles(profiles: List<EffectProfile>) {
+        if (!ready) return
+        runCatching {
+            sp.edit().putString("effectCustomProfiles", EffectProfileJson.encodeList(profiles)).apply()
+        }
+    }
+
+    /** 按设备音效档案：key -> (label, EffectState) */
+    fun saveDeviceEffect(key: String, label: String, state: EffectState) {
+        if (!ready || key.isBlank()) return
+        runCatching {
+            val root = JSONObject(sp.getString("effectDevices", "{}") ?: "{}")
+            root.put(key, JSONObject()
+                .put("label", label)
+                .put("enabled", state.enabled)
+                .put("normalizationEnabled", state.normalizationEnabled)
+                .put("profile", EffectProfileJson.encode(state.profile)))
+            sp.edit().putString("effectDevices", root.toString()).apply()
+        }
+    }
+
+    fun loadDeviceEffect(key: String): EffectState? {
+        if (!ready || key.isBlank()) return null
+        return runCatching {
+            val root = JSONObject(sp.getString("effectDevices", "{}") ?: "{}")
+            val obj = root.optJSONObject(key) ?: return null
+            val profile = EffectProfileJson.decode(
+                obj.optString("profile", ""), trustCategory = true) ?: return null
+            EffectState(
+                profile = profile,
+                enabled = obj.optBoolean("enabled", true),
+                normalizationEnabled = obj.optBoolean("normalizationEnabled", false),
+                deviceKey = key,
+                deviceLabel = obj.optString("label", ""),
+            )
+        }.getOrNull()
+    }
+
+    fun loadCustomEffectProfiles(): List<EffectProfile> {
+        if (!ready) return emptyList()
+        return runCatching {
+            EffectProfileJson.decodeList(sp.getString("effectCustomProfiles", "[]") ?: "[]")
+        }.getOrDefault(emptyList())
     }
 
     // ---------- 3.4.15：LX 自定义音源脚本 ----------

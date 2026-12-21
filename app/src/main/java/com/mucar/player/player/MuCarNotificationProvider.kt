@@ -107,6 +107,11 @@ class MuCarNotificationProvider(private val context: Context) : MediaNotificatio
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOngoing(true)
             .setColor(0xFF9C8CFF.toInt())
+            .apply {
+                if (showLyric) {
+                    setProgress(100, (SystemLyrics.progress * 100).toInt(), false)
+                }
+            }
             .addAction(broadcastAction(R.drawable.ic_notif_prev, R.string.notif_prev, PlaybackActionReceiver.ACTION_PREV, 11))
             .addAction(
                 broadcastAction(
@@ -128,10 +133,21 @@ class MuCarNotificationProvider(private val context: Context) : MediaNotificatio
 
         loadArtwork(metadata.artworkData)?.let { builder.setLargeIcon(it) }
 
-        if (Prefs.focusNotification && XiaomiFocus.isXiaomi()) {
+        if (Prefs.focusNotification && XiaomiFocus.isXiaomi() &&
+            XiaomiFocus.protocolVersion(context) > 0 &&
+            XiaomiFocus.hasFocusPermission(context)
+        ) {
             val json = XiaomiFocus.mediaParamJson(
-                ticker = if (isPlaying) "正在播放 · $title" else "已暂停 · $title",
-                aodTitle = if (artist.isBlank()) title else "$title - $artist",
+                ticker = when {
+                    isPlaying && showLyric -> lyric!!
+                    isPlaying -> "正在播放 · $title"
+                    else -> "已暂停 · $title"
+                },
+                aodTitle = when {
+                    isPlaying && showLyric -> "$title · ${lyric!!}"
+                    artist.isBlank() -> title
+                    else -> "$title - $artist"
+                },
             )
             if (json.isNotBlank()) {
                 builder.addExtras(Bundle().apply { putString("miui.focus.param", json) })
@@ -181,6 +197,11 @@ class MuCarNotificationProvider(private val context: Context) : MediaNotificatio
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOngoing(true)
             .setColor(0xFF9C8CFF.toInt())
+            .apply {
+                if (showLyric) {
+                    setProgress(100, (SystemLyrics.progress * 100).toInt(), false)
+                }
+            }
 
         val prev = factory.createMediaAction(
             session,
@@ -215,10 +236,21 @@ class MuCarNotificationProvider(private val context: Context) : MediaNotificatio
 
         // 小米焦点通知 / 超级岛：媒体通知本身就会被系统识别为「播放器岛」，
         // 这里再补 ticker / aodTitle，让状态栏与息屏文案是人话。
-        if (Prefs.focusNotification && XiaomiFocus.isXiaomi()) {
+        if (Prefs.focusNotification && XiaomiFocus.isXiaomi() &&
+            XiaomiFocus.protocolVersion(context) > 0 &&
+            XiaomiFocus.hasFocusPermission(context)
+        ) {
             val json = XiaomiFocus.mediaParamJson(
-                ticker = if (isPlaying) "正在播放 · $title" else "已暂停 · $title",
-                aodTitle = if (artist.isBlank()) title else "$title - $artist",
+                ticker = when {
+                    isPlaying && showLyric -> lyric!!
+                    isPlaying -> "正在播放 · $title"
+                    else -> "已暂停 · $title"
+                },
+                aodTitle = when {
+                    isPlaying && showLyric -> "$title · ${lyric!!}"
+                    artist.isBlank() -> title
+                    else -> "$title - $artist"
+                },
             )
             if (json.isNotBlank()) {
                 builder.addExtras(Bundle().apply { putString("miui.focus.param", json) })

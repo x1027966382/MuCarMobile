@@ -21,12 +21,6 @@ data class LrcLine(
     val timeMs: Long,
     val text: String,
     val words: List<LyricWord> = emptyList(),
-    /**
-     * 译文（原文下方的第二行小字）。
-     * 两个来源：本地双语 LRC（同时间戳两行 / `[lang:xx]` 标记），
-     * 或联网拿到的一份独立带时间戳的译文 LRC 贴回来的。
-     */
-    val translation: String? = null,
 )
 
 data class Lyrics(
@@ -35,19 +29,14 @@ data class Lyrics(
     val wordLevel: Boolean = false,
     /** 来源说明，UI 上显示「歌词来自 xxx」 */
     val source: String = "",
-    /** 译文来源说明（如「网易云」/「本地双语 LRC」），自检用 */
-    val translationSource: String? = null,
-) {
-    val hasTranslation: Boolean get() = lines.any { !it.translation.isNullOrBlank() }
-}
+)
 
 /**
  * LRC 解析：
  * - 行级：[mm:ss.xx]歌词，支持一行多个时间戳
  * - 逐字：A2 扩展，[00:12.00]<00:12.00>你<00:12.50>好<00:13.00>
  * - 全局偏移：[offset:+500]，正值表示歌词整体提前 500ms（LRC 规范）
- * - 双语：同一时间戳连着两行（第二行是译文），或 `[lang:zh]` 标记的译文行
- *   （Booming Music / Nora 等播放器通行的本地双语写法）
+ * - `[lang:xx]` 标记行是译文行，App 已取消翻译功能，解析时直接丢弃
  */
 object LrcParser {
 
@@ -55,11 +44,6 @@ object LrcParser {
     private val wordTagRegex = Regex("<(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?>")
     private val offsetTagRegex = Regex("\\[offset:\\s*([+-]?\\d+)\\s*]", RegexOption.IGNORE_CASE)
     private val langTagRegex = Regex("\\[lang:\\s*([\\w-]+)\\s*]", RegexOption.IGNORE_CASE)
-    /** 制作信息行（网易云 LRC 开头常见），不参与双语合并，否则「作词/作曲」会互相当译文 */
-    private val creditTagRegex = Regex(
-        """^\s*(作词|作曲|编曲|制作人|监制|演唱|词|曲|Lyricist|Composer|Arranger)\s*[:：]""",
-        RegexOption.IGNORE_CASE,
-    )
     /**
      * 歌词净化：去掉水印行 / 纯时间戳行 / 滚动字幕噪声。
      * 这些行没有演唱意义，出现在锁屏会明显违和，故整行剔除。
@@ -98,8 +82,6 @@ object LrcParser {
             val timeMs: Long,
             val text: String,
             val words: List<LyricWord>,
-            val isTranslation: Boolean = false,
-            val translation: String? = null,
         )
 
         // 文件级 offset（很多中文 LRC 靠它整体对齐，之前被忽略会导致整体错位）
@@ -114,9 +96,9 @@ object LrcParser {
             if (lineMatches.isEmpty()) return@forEach
             sawLineTag = true
             val tagged = lineTagRegex.replace(src, "")
-            // `[lang:xx]` 是译文行的显式标记（Nora / StarryPlayer 生态的写法）
-            val langMatch = langTagRegex.find(tagged)
-            val body = if (langMatch != null) langTagRegex.replace(tagged, "") else tagged
+            // `[lang:xx]` 译文行直接丢弃（翻译功能已取消）
+            if (langTagRegex.containsMatchIn(tagged)) return@forEach
+            val body = tagged
             val wm = wordTagRegex.findAll(body).toList()
             val plainText = wordTagRegex.replace(body, "").trim()
             if (plainText.isEmpty() && wm.isEmpty()) return@forEach
@@ -142,7 +124,7 @@ object LrcParser {
             }
             if (cleanedText != null) {
                 for (m in lineMatches) {
-                    out += RawLine(tagToMs(m), cleanedText, words, langMatch != null)
+                    out += RawLine(tagToMs(m), cleanedText, words)
                 }
             }
         }
@@ -153,28 +135,12 @@ object LrcParser {
         val sorted = out.map { it.copy(timeMs = (it.timeMs - shift).coerceAtLeast(0L)) }
             .sortedBy { it.timeMs }
 
-        // 本地双语 LRC：同一时间戳（±30ms）的第二行，或带 [lang:xx] 的那行，当作上一行的译文。
-        // 逐字歌词行不参与合并，避免把 A2 增强时间轴拆坏。
-        val merged = ArrayList<RawLine>(sorted.size)
-        for (line in sorted) {
-            val prev = merged.lastOrNull()
-            val near = prev != null && kotlin.math.abs(line.timeMs - prev.timeMs) <= 30L
-            val canMerge = prev != null && !prev.isTranslation && prev.translation == null &&
-                prev.words.isEmpty() && line.words.isEmpty() &&
-                (line.isTranslation || near) && line.text.isNotBlank() && line.text != prev.text &&
-                !creditTagRegex.containsMatchIn(prev.text) &&
-                !creditTagRegex.containsMatchIn(line.text)
-            if (canMerge) {
-                merged[merged.lastIndex] = prev.copy(translation = line.text)
-            } else {
-                merged += line
-            }
-        }
+        val merged = sorted
 
         // 最后一个逐字的结束时间：用下一行起点封顶，避免拖尾
         return merged.mapIndexed { i, line ->
             if (line.words.isEmpty()) {
-                LrcLine(line.timeMs, line.text, translation = line.translation)
+                LrcLine(line.timeMs, line.text)
             } else {
                 val nextStart = merged.getOrNull(i + 1)?.timeMs ?: (line.timeMs + 10000L)
                 val ws = line.words.map { w ->
@@ -183,7 +149,7 @@ object LrcParser {
                     val cap = minOf(shiftedEnd, nextStart)
                     LyricWord(w.text, shiftedStart, cap)
                 }
-                LrcLine(line.timeMs, line.text, ws, line.translation)
+                LrcLine(line.timeMs, line.text, ws)
             }
         }
     }
@@ -191,9 +157,9 @@ object LrcParser {
 
 /**
  * 歌词来源（按优先级）：
- * 1. 音频同目录下与歌名同名的 .lrc —— 直接读文件（需要「所有文件访问」权限）
- * 2. 同一份 .lrc 走 MediaStore.Files 打开（部分机型/目录可行，不需要额外权限）
- * 3. 音频内嵌歌词标签（MP3 的 USLT、FLAC 的 LYRICS 注释、M4A 的 ©lyr）
+ * 1. 音频内嵌歌词标签（ID3 USLT/SYLT、FLAC/Vorbis LYRICS、M4A ©lyr 等）
+ * 2. 音频同目录下与歌名同名的 .lrc（直接读文件或走 MediaStore.Files）
+ * 3. 在线搜索补全（QQ音乐 / 网易云 / JS 音源）
  *
  * Android 13+ 只给了 READ_MEDIA_AUDIO，直接 File 读写同目录 .lrc 会被安全策略拦掉，
  * 这是之前「放了歌词却不显示」的根因。
@@ -203,11 +169,11 @@ object LyricsProvider {
     private const val MAX_TEXT_BYTES = 4 * 1024 * 1024
 
     suspend fun load(context: Context, song: Song): Lyrics? = withContext(Dispatchers.IO) {
-        // 1 + 2：同名 .lrc
-        runCatching { fromLrcFile(context, song) }.getOrNull()?.let { return@withContext it }
-        // 3：内嵌标签
+        // 1：内嵌标签（跟着音频文件走，不需要额外权限）
         runCatching { EmbeddedLyrics.load(context, song) }.getOrNull()?.let { return@withContext it }
-        // 4：在线（QQ音乐 / 网易云）。只在前三级都落空时才发请求，且结果会缓存，第二次直接命中
+        // 2：同名 .lrc
+        runCatching { fromLrcFile(context, song) }.getOrNull()?.let { return@withContext it }
+        // 3：在线搜索补全。只在本地都落空时才发请求，且结果会缓存，第二次直接命中
         if (runCatching { Prefs.onlineEnabled && Prefs.onlineAutoLyrics }.getOrDefault(false)) {
             runCatching { fromOnline(context, song) }.getOrNull()?.let { return@withContext it }
         }
@@ -215,15 +181,15 @@ object LyricsProvider {
     }
 
     /**
-     * 只走前三级本地来源，完全不联网。
+     * 只走本地来源（内嵌 > 同名 .lrc），完全不联网。
      *
      * 3.2.0 起 MainViewModel 用它把「读本地歌词」与「一次在线补全」拆开：
      * 以前歌词和封面各调一次 OnlineStore.lookup，两个国内源会被重复搜索；
      * 现在先读本地，再按缺口发一次 lookup，歌词/封面/详情/命中曲目 id 一起拿回来。
      */
     suspend fun loadLocal(context: Context, song: Song): Lyrics? = withContext(Dispatchers.IO) {
-        runCatching { fromLrcFile(context, song) }.getOrNull()?.let { return@withContext it }
         runCatching { EmbeddedLyrics.load(context, song) }.getOrNull()?.let { return@withContext it }
+        runCatching { fromLrcFile(context, song) }.getOrNull()?.let { return@withContext it }
         null
     }
 

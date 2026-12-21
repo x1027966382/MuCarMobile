@@ -85,6 +85,8 @@ class PlaybackService : MediaLibraryService() {
     /** 后台/锁屏歌词驱动：ViewModel 销毁后由服务持续喂歌词给系统；最近一次喂入行用于去重 */
     private var lyricLoopJob: kotlinx.coroutines.Job? = null
     private var lastFedLine: String? = null
+    private var lastFedProgressBucket = -1
+    private var lastLyricMediaId = ""
     /** 后台提升前台被系统拒绝过（Android 12+）：置位后停止重试，避免每 10 秒刷一条错误；播放恢复时重置 */
     private var bgPromoteBlocked = false
     private var lastKnownPresent = true
@@ -134,13 +136,26 @@ class PlaybackService : MediaLibraryService() {
                 // 歌词同步会不停 replaceMediaItem 刷新元数据，也会走到这里；
                 // mediaId 没变就不算换歌，别每次都重建桌面小组件（要读文件解封面，很费）
                 val id = mediaItem?.mediaId.orEmpty()
+                if (id != lastLyricMediaId) {
+                    // 切歌立刻撤掉上一首歌词，避免新歌配旧词（歌词加载完会重新喂）
+                    lastLyricMediaId = id
+                    lastFedLine = null
+                    lastFedProgressBucket = -1
+                    if (LyricHolder.songId.toString() != id) {
+                        // 撤旧词 + 还原当前项可能残留的上次歌词元数据（回播旧曲污染）
+                        SystemLyrics.clearAndRestore(this@PlaybackService)
+                    }
+                }
                 if (id != lastWidgetMediaId) {
                     lastWidgetMediaId = id
                     MuCarWidgetProvider.push(this@PlaybackService)
                 }
-                // 切歌必须落盘：进程随时可能被回收
-                SessionState.save(PlayerHolder.playerOrNull, force = true)
-                pushNotification(force = true)
+                // 真切歌才落盘+强刷通知；歌词 replaceMediaItem（PLAYLIST_CHANGED）
+                // 每句都会走这里，无条件 save/push 会造成落盘与通知风暴。
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                    SessionState.save(PlayerHolder.playerOrNull, force = true)
+                    pushNotification(force = true)
+                }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -182,7 +197,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /**
-     * 服务侧歌词驱动循环：每 500ms 按播放位置算当前行，喂给 SystemLyrics 写进 MediaSession 元数据。
+     * 服务侧歌词驱动循环：每 250ms 按播放位置算当前行+逐字进度，喂给 SystemLyrics。
      * 放在服务（而非 ViewModel）里，是为了 App 退后台/锁屏/杀进程后锁屏歌词仍继续刷新——
      * 手机端 ViewModel 随 Activity 销毁会停摆。播放停止时空转（lineAt 返回 null 不写）。
      */
@@ -190,14 +205,34 @@ class PlaybackService : MediaLibraryService() {
         lyricLoopJob?.cancel()
         lyricLoopJob = scope.launch {
             while (true) {
-                kotlinx.coroutines.delay(500L)
+                kotlinx.coroutines.delay(250L)
                 val p = runCatching { session?.player }.getOrNull() ?: continue
-                if (!p.isPlaying || p.mediaItemCount == 0) continue
-                val line = LyricHolder.lineAt(p.currentPosition)
-                // 行没变就别重复写元数据（SystemLyrics 内部也去重，这里省一次跨层调用）
-                if (line != lastFedLine) {
-                    SystemLyrics.update(this@PlaybackService, line)
+                if (p.mediaItemCount == 0) continue
+                // 三开关全关：清一次后直接跳过，不再每句 restore
+                if (!com.mucar.player.data.Prefs.lyricInNotification &&
+                    !com.mucar.player.data.Prefs.lyricReplaceArtist &&
+                    !com.mucar.player.data.Prefs.lyricToBluetooth
+                ) {
+                    if (SystemLyrics.line != null) {
+                        SystemLyrics.clearAndRestore(this@PlaybackService)
+                        lastFedLine = null
+                    }
+                    continue
+                }
+                val mediaId = p.currentMediaItem?.mediaId.orEmpty()
+                // 防串歌：歌词源不属于当前曲目时不喂（切歌后新歌词还没加载完）
+                if (LyricHolder.songId.toString() != mediaId) continue
+                val state = LyricHolder.stateAt(p.currentPosition)
+                val line = state?.line
+                // 逐字进度按 5% 分桶，避免每 250ms 都刷通知
+                val bucket = ((state?.progress ?: 0f) * 20).toInt()
+                if (line != lastFedLine || (p.isPlaying && bucket != lastFedProgressBucket)) {
+                    SystemLyrics.updateState(
+                        this@PlaybackService, line,
+                        state?.progress ?: 0f, state?.nextLine,
+                    )
                     lastFedLine = line
+                    lastFedProgressBucket = bucket
                 }
             }
         }

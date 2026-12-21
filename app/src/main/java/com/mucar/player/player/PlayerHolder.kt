@@ -79,6 +79,33 @@ object PlayerHolder {
     val playerOrNull: ExoPlayer?
         get() = instance
 
+    /**
+     * 主/次播放器共用的 MediaSourceFactory：
+     * - mumusic-online:// 引用在 loader 线程懒解析成真实直链（单飞+缓存，见 OnlineUrlCache）；
+     * - http 直链注入脚本登记的 Referer/UA 头；
+     * - 本地文件原样放行。
+     */
+    fun mediaSourceFactory(context: Context): DefaultMediaSourceFactory {
+        val resolving = ResolvingDataSource.Factory(
+            DefaultDataSource.Factory(context.applicationContext),
+        ) { dataSpec: DataSpec ->
+            val uri = dataSpec.uri
+            if (uri.scheme == "mumusic-online") {
+                val resolved = com.mucar.player.data.online.OnlineUrlCache
+                    .resolveBlocking(uri.toString())
+                dataSpec.buildUpon()
+                    .setUri(android.net.Uri.parse(resolved.url))
+                    .setHttpRequestHeaders(resolved.headers)
+                    .build()
+            } else {
+                val headers = com.mucar.player.data.online.OnlineHeaders.get(uri.toString())
+                if (headers.isEmpty()) dataSpec
+                else dataSpec.buildUpon().setHttpRequestHeaders(headers).build()
+            }
+        }
+        return DefaultMediaSourceFactory(resolving)
+    }
+
     fun init(context: Context): ExoPlayer {
         instance?.let { return it }
 
@@ -115,26 +142,13 @@ object PlayerHolder {
             }
         }.setEnableDecoderFallback(true)
 
-        // 在线直链常需 Referer/UA 才不 403：包一层 ResolvingDataSource，
-        // 加载时按 url 从 OnlineHeaders 取登记表注入请求头，本地文件无登记则原样放行。
-        val resolving = ResolvingDataSource.Factory(
-            DefaultDataSource.Factory(app),
-        ) { dataSpec: DataSpec ->
-            // 在线直链(LX) 按 url 取请求头（Referer/UA）。
-            // Navidrome/Subsonic 的 stream 直链自带鉴权参数，Media3 原生支持 Range → seek，
-            // 无需注入请求头。
-            val url = dataSpec.uri.toString()
-            val headers = com.mucar.player.data.online.OnlineHeaders.get(url)
-            if (headers.isEmpty()) dataSpec
-            else dataSpec.buildUpon().setHttpRequestHeaders(headers).build()
-        }
         val exo = ExoPlayer.Builder(app, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(resolving))
+            .setMediaSourceFactory(mediaSourceFactory(app))
             .build()
         this.downsampleProcessor = downsampleProcessor
         exo.setAudioAttributes(attrs, /* handleAudioFocus = */ true)
         exo.setHandleAudioBecomingNoisy(true)
-        exo.setWakeMode(C.WAKE_MODE_LOCAL)
+        exo.setWakeMode(C.WAKE_MODE_NETWORK)
 
         exo.addListener(object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {

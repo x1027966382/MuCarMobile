@@ -30,6 +30,12 @@ object AlbumArtStore {
         val key = "${song.albumId}-${song.id}"
         cache.get(key)?.let { return@withContext it }
 
+        // 在线曲目：搜索结果封面 URL 先落到封面缓存，再统一读取
+        com.mucar.player.data.online.OnlineTrack.refOf(song)?.coverUrl?.let { url ->
+            runCatching {
+                com.mucar.player.data.online.OnlineStore.ensureCover(context, song.id, url)
+            }
+        }
         val bitmap = runCatching { fromThumbnail(context, song) }.getOrNull()
             ?: runCatching { fromEmbedded(context, song) }.getOrNull()
             // 3：在线补全下载到本地的封面（已经下好才用，渲染路径上不发请求）

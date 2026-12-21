@@ -1,99 +1,138 @@
 package com.mucar.player.audio
 
 import android.media.audiofx.BassBoost
+import android.media.audiofx.EnvironmentalReverb
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.PresetReverb
 import android.media.audiofx.Virtualizer
 import com.mucar.player.data.Prefs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlin.math.log10
 
 data class EffectState(
-    val presetId: String = "car_standard",
+    val profile: EffectProfile = EffectPresets.find("car_harman") ?: EffectPresets.off,
     val enabled: Boolean = true,
-    val bass: Int = 62,
-    val mid: Int = 52,
-    val treble: Int = 58,
-    val surround: Int = 30,
-    val loudness: Int = 25,
     val available: Boolean = false,
-)
+    val reverbAvailable: Boolean = false,
+    val normalizationEnabled: Boolean = false,
+    val deviceKey: String = "",
+    val deviceLabel: String = "",
+) {
+    val presetId: String get() = profile.id
+    // 旧三锚点派生值（兼容诊断/旧调用方）：由对应频段 dB 反算 0..100
+    val bass: Int get() = dbToAnchor(profile.eqBandsDb.getOrElse(1) { 0f })
+    val mid: Int get() = dbToAnchor(profile.eqBandsDb.getOrElse(5) { 0f })
+    val treble: Int get() = dbToAnchor(profile.eqBandsDb.getOrElse(7) { 0f })
+    val surround: Int get() = profile.surround
+    val loudness: Int get() = profile.loudnessCompensation
+
+    private fun dbToAnchor(db: Float): Int =
+        (50f + db / 12f * 50f).toInt().coerceIn(0, 100)
+}
 
 /**
  * 把系统 AudioEffect 挂到 ExoPlayer 的 audioSessionId 上。
  *
- * 注意：不同机型对四个效果的支持程度不一样（尤其 Virtualizer，很多厂商根本没实现），
- * 所有调用都包在 runCatching 里，缺哪个就少一个维度，不会崩。
+ * 一期：10 段 EQ（映射设备实际频段）+ 独立低音/环绕/混响/响度补偿。
+ * 混响优先 EnvironmentalReverb，不支持降级 PresetReverb，再不支持就少一个维度。
+ * 所有调用包 runCatching，厂商缺哪个效果都不崩。
+ *
+ * [persist]=false 用于智能混音次级播放器：只跟随主引擎参数，不落盘、不抢设备档案。
  */
-class AudioEffectEngine {
+class AudioEffectEngine(private val persist: Boolean = true) {
 
     private var sessionId: Int = 0
     private var equalizer: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private var virtualizer: Virtualizer? = null
     private var loudness: LoudnessEnhancer? = null
+    private var envReverb: EnvironmentalReverb? = null
+    private var presetReverb: PresetReverb? = null
 
     private val _state = MutableStateFlow(EffectState())
     val state: StateFlow<EffectState> = _state.asStateFlow()
 
+    private val _customProfiles = MutableStateFlow<List<EffectProfile>>(emptyList())
+    val customProfiles: StateFlow<List<EffectProfile>> = _customProfiles.asStateFlow()
+
     init {
-        // 恢复上次的音效设置（Prefs 在 Application.onCreate 里初始化）
-        Prefs.loadEffect()?.let { _state.value = it }
+        if (persist) {
+            Prefs.loadEffect()?.let { _state.value = it }
+            _customProfiles.value = Prefs.loadCustomEffectProfiles()
+        }
     }
 
     /** ExoPlayer 准备好之后 audioSessionId 才有效，每次变化都要重新挂载。 */
     fun attach(newSessionId: Int) {
         if (newSessionId <= 0) return
         if (newSessionId == sessionId && equalizer != null) return
-
-        release()
-
+        releaseEffects()
         sessionId = newSessionId
-        equalizer = runCatching {
-            Equalizer(0, newSessionId).apply { enabled = true }
-        }.getOrNull()
+        equalizer = runCatching { Equalizer(0, newSessionId).apply { enabled = true } }.getOrNull()
         bassBoost = runCatching { BassBoost(0, newSessionId) }.getOrNull()
         virtualizer = runCatching { Virtualizer(0, newSessionId) }.getOrNull()
         loudness = runCatching { LoudnessEnhancer(newSessionId) }.getOrNull()
-
-        applyInternal(_state.value.copy(available = equalizer != null))
+        envReverb = runCatching { EnvironmentalReverb(0, newSessionId) }.getOrNull()
+        if (envReverb == null) {
+            presetReverb = runCatching { PresetReverb(0, newSessionId) }.getOrNull()
+        }
+        applyInternal(
+            _state.value.copy(
+                available = equalizer != null,
+                reverbAvailable = envReverb != null || presetReverb != null,
+            ),
+            save = false,
+        )
     }
 
     fun selectPreset(presetId: String) {
-        val preset = CarPresets.find(presetId) ?: return
+        val preset = EffectPresets.find(presetId)
+            ?: _customProfiles.value.firstOrNull { it.id == presetId }
+            ?: return
+        applyProfile(preset, enabled = preset.id != EffectPresets.OFF)
+    }
+
+    fun applyProfile(profile: EffectProfile, enabled: Boolean = true) {
         applyInternal(
-            _state.value.copy(
-                presetId = preset.id,
-                enabled = preset.id != CarPresets.OFF,
-                bass = preset.bass,
-                mid = preset.mid,
-                treble = preset.treble,
-                surround = preset.surround,
-                loudness = preset.loudness,
+            _state.value.copy(profile = profile.normalized(), enabled = enabled)
+        )
+    }
+
+    /** 拖动 EQ 某一段 / 调滑杆后进入自定义（保留当前曲线，只改一项）。 */
+    fun setEqBand(index: Int, db: Float) {
+        if (index !in 0 until EffectProfile.BAND_COUNT) return
+        val cur = _state.value.profile
+        val eq = cur.eqBandsDb.toMutableList()
+        eq[index] = db.coerceIn(-EffectProfile.MAX_DB, EffectProfile.MAX_DB)
+        applyProfile(cur.copy(id = EffectPresets.CUSTOM, name = "自定义",
+            category = EffectCategory.CUSTOM, eqBandsDb = eq))
+    }
+
+    fun setCustom(
+        bassBoost: Int? = null,
+        surround: Int? = null,
+        reverb: Int? = null,
+        loudnessCompensation: Int? = null,
+    ) {
+        val cur = _state.value.profile
+        applyProfile(
+            cur.copy(
+                id = EffectPresets.CUSTOM, name = "自定义",
+                category = EffectCategory.CUSTOM,
+                bassBoost = bassBoost ?: cur.bassBoost,
+                surround = surround ?: cur.surround,
+                reverb = reverb ?: cur.reverb,
+                loudnessCompensation = loudnessCompensation ?: cur.loudnessCompensation,
             )
         )
     }
 
-    fun setCustom(
-        bass: Int? = null,
-        mid: Int? = null,
-        treble: Int? = null,
-        surround: Int? = null,
-        loudness: Int? = null,
-    ) {
-        val cur = _state.value
-        applyInternal(
-            cur.copy(
-                presetId = CarPresets.CUSTOM,
-                enabled = true,
-                bass = bass ?: cur.bass,
-                mid = mid ?: cur.mid,
-                treble = treble ?: cur.treble,
-                surround = surround ?: cur.surround,
-                loudness = loudness ?: cur.loudness,
-            )
+    /** 旧三锚点入口兼容（次级同步已改走 applyProfile，这里保留给旧调用方）。 */
+    fun setLegacyCustom(bass: Int, mid: Int, treble: Int, surround: Int, loudness: Int) {
+        applyProfile(
+            EffectPresets.fromLegacy(EffectPresets.CUSTOM, bass, mid, treble, surround, loudness)
         )
     }
 
@@ -101,86 +140,185 @@ class AudioEffectEngine {
         applyInternal(_state.value.copy(enabled = enabled))
     }
 
+    fun setNormalizationEnabled(enabled: Boolean) {
+        applyInternal(_state.value.copy(normalizationEnabled = enabled))
+    }
+
+    // ---------- 自定义预设 ----------
+
+    fun saveCustomProfile(name: String): EffectProfile? {
+        if (!persist) return null
+        val clean = name.trim().take(EffectProfile.MAX_NAME_LEN)
+        if (clean.isBlank()) return null
+        val cur = _state.value.profile
+        val existing = _customProfiles.value.firstOrNull { it.name == clean }
+        val profile = cur.copy(
+            id = existing?.id ?: "custom_${System.currentTimeMillis()}",
+            name = clean, desc = "自定义音效", category = EffectCategory.CUSTOM,
+        ).normalized()
+        val next = (_customProfiles.value.filterNot { it.id == profile.id } + profile)
+            .takeLast(EffectProfileJson.MAX_CUSTOM)
+        _customProfiles.value = next
+        Prefs.saveCustomEffectProfiles(next)
+        applyProfile(profile)
+        return profile
+    }
+
+    fun deleteCustomProfile(id: String) {
+        if (!persist) return
+        val next = _customProfiles.value.filterNot { it.id == id }
+        _customProfiles.value = next
+        Prefs.saveCustomEffectProfiles(next)
+    }
+
+    /** 导入 JSON（单个或数组）。返回成功导入条数；导入后应用第一条。 */
+    fun importProfiles(json: String): Int {
+        if (!persist) return 0
+        val single = EffectProfileJson.decode(json)
+        val list = if (single != null) listOf(single) else EffectProfileJson.decodeList(json)
+        if (list.isEmpty()) return 0
+        val stamped = list.mapIndexed { i, p ->
+            p.copy(
+                id = "custom_${System.currentTimeMillis()}_$i",
+                category = EffectCategory.CUSTOM,
+            ).normalized()
+        }
+        val next = (_customProfiles.value + stamped).takeLast(EffectProfileJson.MAX_CUSTOM)
+        _customProfiles.value = next
+        Prefs.saveCustomEffectProfiles(next)
+        applyProfile(stamped.first())
+        return stamped.size
+    }
+
+    fun exportCurrentJson(): String = EffectProfileJson.encode(
+        _state.value.profile.copy(category = EffectCategory.CUSTOM)
+    )
+
     fun release() {
+        releaseEffects()
+        sessionId = 0
+    }
+
+    private fun releaseEffects() {
         runCatching { equalizer?.release() }
         runCatching { bassBoost?.release() }
         runCatching { virtualizer?.release() }
         runCatching { loudness?.release() }
-        equalizer = null
-        bassBoost = null
-        virtualizer = null
-        loudness = null
-        sessionId = 0
+        runCatching { envReverb?.release() }
+        runCatching { presetReverb?.release() }
+        equalizer = null; bassBoost = null; virtualizer = null
+        loudness = null; envReverb = null; presetReverb = null
     }
 
-    private fun applyInternal(state: EffectState) {
-        _state.value = state
-        Prefs.saveEffect(state)
-        val on = state.enabled && state.presetId != CarPresets.OFF
+    /**
+     * 输出设备切换：保存旧设备档案，加载新设备档案（首次继承当前设置）。
+     * 混音交接中途的切换由调用方延迟，引擎本身只做即时应用。
+     */
+    fun onDeviceChanged(key: String, label: String) {
+        if (!persist || key.isBlank()) return
+        val cur = _state.value
+        if (cur.deviceKey == key) {
+            if (cur.deviceLabel != label) {
+                _state.value = cur.copy(deviceLabel = label)
+            }
+            return
+        }
+        if (cur.deviceKey.isNotBlank()) {
+            Prefs.saveDeviceEffect(cur.deviceKey, cur.deviceLabel, cur)
+        }
+        val stored = Prefs.loadDeviceEffect(key)
+        val next = if (stored != null) {
+            stored.copy(
+                available = cur.available,
+                reverbAvailable = cur.reverbAvailable,
+                deviceKey = key, deviceLabel = label,
+            )
+        } else {
+            cur.copy(deviceKey = key, deviceLabel = label)
+        }
+        applyInternal(next)
+    }
 
-        val eq = equalizer
-        if (eq != null) {
+    internal fun applyInternal(state: EffectState, save: Boolean = true) {
+        _state.value = state
+        if (persist && save) {
+            Prefs.saveEffect(state)
+            if (state.deviceKey.isNotBlank()) {
+                Prefs.saveDeviceEffect(state.deviceKey, state.deviceLabel, state)
+            }
+        }
+        val profile = state.profile
+        val on = state.enabled && profile.id != EffectPresets.OFF
+
+        equalizer?.let { eq ->
             runCatching {
                 val range = eq.bandLevelRange
-                val lo = range[0].toInt()
-                val hi = range[1].toInt()
-                val bassDb = (state.bass - 50) / 50f * 12f
-                val midDb = (state.mid - 50) / 50f * 12f
-                val trebleDb = (state.treble - 50) / 50f * 12f
                 val bands = eq.numberOfBands.toInt()
-                for (i in 0 until bands) {
-                    val freqHz = eq.getCenterFreq(i.toShort()) / 1000f
-                    val db = if (on) gainAt(freqHz, bassDb, midDb, trebleDb) else 0f
-                    val level = (db * 100).toInt().coerceIn(lo, hi)
-                    eq.setBandLevel(i.toShort(), level.toShort())
-                }
+                val freqs = (0 until bands).map { eq.getCenterFreq(it.toShort()) / 1000f }
+                val levels = if (on) {
+                    EqMapping.mapToDeviceBands(profile, freqs, range[0].toInt(), range[1].toInt())
+                } else List(bands) { 0 }
+                levels.forEachIndexed { i, level -> eq.setBandLevel(i.toShort(), level.toShort()) }
                 eq.enabled = on
             }
         }
 
         runCatching {
             bassBoost?.let { bb ->
-                if (on && bb.strengthSupported) {
-                    bb.setStrength((state.bass / 100f * 1000f).toInt().toShort())
+                if (bb.strengthSupported) {
+                    bb.setStrength((profile.bassBoost / 100f * 1000f).toInt().toShort())
                 }
-                bb.enabled = on
+                bb.enabled = on && profile.bassBoost > 0
             }
         }
 
         runCatching {
             virtualizer?.let { v ->
                 if (v.strengthSupported) {
-                    v.setStrength((state.surround / 100f * 1000f).toInt().toShort())
+                    v.setStrength((profile.surround / 100f * 1000f).toInt().toShort())
                 }
-                v.enabled = on && state.surround > 0
+                v.enabled = on && profile.surround > 0
             }
         }
 
         runCatching {
             loudness?.let { le ->
-                le.setTargetGain((state.loudness / 100f * 1500f).toInt())
-                le.enabled = on && state.loudness > 0
+                le.setTargetGain((profile.loudnessCompensation / 100f * 1500f).toInt())
+                le.enabled = on && profile.loudnessCompensation > 0
+            }
+        }
+
+        applyReverb(on, profile.reverb)
+    }
+
+    private fun applyReverb(on: Boolean, strength: Int) {
+        val active = on && strength > 0
+        envReverb?.let { er ->
+            runCatching {
+                if (active) {
+                    // 强度映射：房间 -2000..0 mB、衰减 800..3500ms、湿声 -2400..-600 mB
+                    er.roomLevel = (-2000 + strength * 20).toShort()
+                    er.decayTime = 800 + strength * 27
+                    er.reverbLevel = (-2400 + strength * 18).toShort()
+                    er.diffusion = 700.toShort()
+                    er.density = 700.toShort()
+                }
+                er.enabled = active
+            }
+            return
+        }
+        presetReverb?.let { pr ->
+            runCatching {
+                if (active) {
+                    pr.preset = when {
+                        strength < 25 -> PresetReverb.PRESET_SMALLROOM
+                        strength < 50 -> PresetReverb.PRESET_MEDIUMROOM
+                        strength < 75 -> PresetReverb.PRESET_LARGEROOM
+                        else -> PresetReverb.PRESET_LARGEHALL
+                    }
+                }
+                pr.enabled = active
             }
         }
     }
-
-    /** 三个锚点：100Hz 看低音，1kHz 看中音，8kHz 看高音，中间按对数频率线性过渡。 */
-    private fun gainAt(freqHz: Float, bassDb: Float, midDb: Float, trebleDb: Float): Float {
-        val f = freqHz.coerceAtLeast(1f)
-        return when {
-            f <= 100f -> bassDb
-            f < 1000f -> lerp(bassDb, midDb, ratio(f, 100f, 1000f))
-            f < 8000f -> lerp(midDb, trebleDb, ratio(f, 1000f, 8000f))
-            else -> trebleDb
-        }
-    }
-
-    private fun ratio(f: Float, from: Float, to: Float): Float {
-        val a = log10(f.toDouble())
-        val b = log10(from.toDouble())
-        val c = log10(to.toDouble())
-        return ((a - b) / (c - b)).toFloat().coerceIn(0f, 1f)
-    }
-
-    private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 }

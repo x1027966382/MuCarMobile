@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,6 +54,8 @@ import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -176,7 +179,27 @@ internal fun SettingsNetworkSection(state: SettingsState, events: SettingsEvents
             "填地址 / 账号 / 密码，先测连接再入库", anchor = "network.navidrome") { wdMsg = ""; showSubsonicDialog = true }
     }
 
-CacheManagementSection(card)
+    SettingsCard(cardColor = card) {
+        Row(
+            modifier = Modifier.fillMaxWidth().settingsAnchor("network.pageSize")
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Navidrome 每页条数", style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground)
+                Text("在 Navidrome 浏览页调整；自动 = 按网络快慢动态决定",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.width(10.dp))
+            SettingsValueText(SettingsValues.subsonicPageSizeLabel(state.subsonicPageSize))
+        }
+    }
+
+    CacheManagementSection(card, events)
+
+    SettingsResetCard(SettingsResetSection.Network, state, events)
 
 if (showSubsonicDialog) {
     AlertDialog(
@@ -222,30 +245,280 @@ if (showSubsonicDialog) {
 
 }
 
-
 /**
- * 缓存管理：封面/歌词/节拍/天气四类占用 + 单清/全清（确认后执行，IO 线程）。
- * 只清可再生缓存，用户手选封面与歌曲详情/匹配记录不动（见 CacheManager）。
+ * 存储占用 + 下载管理 + 缓存管理（设置 · 网络与存储）：
+ * - 占用分解：已下载歌曲 / 可再生缓存 / 未登记文件与合计，单色比例条；
+ * - 下载管理：多选批量删除（只删清单登记的音频+.lrc），删后刷新曲库；
+ * - 缓存管理：封面/歌词/节拍/天气四类单清/全清（原有，只清可再生缓存）。
+ * 三块共用一次 IO 扫描，避免重复遍历目录。
  */
 @Composable
-internal fun CacheManagementSection(card: Color) {
+internal fun CacheManagementSection(card: Color, events: SettingsEvents) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val recordRecent = LocalSettingsRecentRecorder.current
     var stats by remember { mutableStateOf<List<com.mucar.player.data.CacheStat>?>(null) }
+    var downloads by remember {
+        mutableStateOf<List<com.mucar.player.data.online.OnlineDownloader.DownloadedEntry>?>(null)
+    }
+    var downloadsDirBytes by remember { mutableStateOf(0L) }
+    var orphanBytes by remember { mutableStateOf(0L) }
+    var orphanCount by remember { mutableStateOf(0) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var busy by remember { mutableStateOf(false) }
-    // null = 不弹窗；Kind = 清一类；ALL 哨兵用单独布尔
     var confirmKind by remember { mutableStateOf<com.mucar.player.data.CacheKind?>(null) }
-    var confirmAll by remember { mutableStateOf(false) }
+    var confirmAllCache by remember { mutableStateOf(false) }
+    var confirmDeleteDownloads by remember { mutableStateOf(false) }
+    var confirmClearOrphans by remember { mutableStateOf(false) }
 
     fun refresh() {
         scope.launch {
-            stats = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.mucar.player.data.CacheManager.stats(ctx)
+            val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val downloader = com.mucar.player.data.online.OnlineDownloader
+                val entries = downloader.downloadedEntries(ctx)
+                val orphans = downloader.orphanDownloadFiles(ctx)
+                Triple(
+                    com.mucar.player.data.CacheManager.stats(ctx),
+                    entries,
+                    Triple(
+                        downloader.downloadsDirUsage(ctx).first,
+                        orphans.sumOf { it.length() },
+                        orphans.size,
+                    ),
+                )
             }
+            stats = loaded.first
+            downloads = loaded.second
+            downloadsDirBytes = loaded.third.first
+            orphanBytes = loaded.third.second
+            orphanCount = loaded.third.third
+            selected = DownloadSelection.retainExisting(
+                selected, loaded.second.map { it.path },
+            )
         }
     }
     LaunchedEffect(Unit) { refresh() }
 
+    val cacheTotal = stats?.let { com.mucar.player.data.CacheManager.totalBytes(it) } ?: 0L
+    val downloadedBytes = downloads?.sumOf { it.bytes } ?: 0L
+    val storageTotal = downloadsDirBytes + cacheTotal
+    val format = com.mucar.player.data.CacheManager::formatBytes
+
+    // ---------- 存储占用分解 ----------
+    SectionHeader("存储占用")
+    SettingsCard(cardColor = card) {
+        Column(
+            modifier = Modifier.fillMaxWidth().settingsAnchor("network.storage")
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            if (stats == null || downloads == null) {
+                Text(
+                    "正在统计存储占用…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                // 单色比例条：黑=下载歌曲，灰=缓存（iOS 27.2 黑白品牌）
+                if (storageTotal > 0L) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(8.dp)
+                            .clip(RoundedCornerShape(50)),
+                    ) {
+                        val downloadWeight =
+                            (downloadsDirBytes.toFloat() / storageTotal).coerceIn(0.02f, 0.98f)
+                        Box(
+                            modifier = Modifier.weight(downloadWeight).fillMaxHeight()
+                                .background(MaterialTheme.colorScheme.onBackground),
+                        )
+                        Box(
+                            modifier = Modifier.weight(1f - downloadWeight).fillMaxHeight()
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+                StorageBreakdownRow(
+                    "已下载歌曲", "${downloads?.size ?: 0} 首 · 含同名歌词",
+                    format(downloadedBytes),
+                )
+                StorageBreakdownRow(
+                    "缓存", "封面 / 歌词 / 节拍 / 天气，可再生",
+                    format(cacheTotal),
+                )
+                if (orphanCount > 0) {
+                    StorageBreakdownRow(
+                        "未登记文件", "$orphanCount 个 · 多为下载中断残留",
+                        format(orphanBytes),
+                    )
+                }
+                Divider()
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "合计", style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        format(storageTotal),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+                Text(
+                    "本地曲库歌曲在系统媒体库里，不计入这里。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
+    }
+
+    // ---------- 下载管理（批量删除） ----------
+    SectionHeader("已下载歌曲")
+    SettingsCard(cardColor = card) {
+        Column(modifier = Modifier.fillMaxWidth().settingsAnchor("network.downloads")) {
+            val entries = downloads
+            when {
+                entries == null -> Text(
+                    "正在读取下载清单…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                )
+                entries.isEmpty() -> Text(
+                    "还没有已下载歌曲。在线搜索里下载的歌会出现在这里，可批量删除。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                )
+                else -> {
+                    val allPaths = entries.map { it.path }
+                    val selectedBytes = entries.filter { it.path in selected }
+                        .sumOf { it.bytes }
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = DownloadSelection.isAllSelected(selected, allPaths),
+                            onCheckedChange = {
+                                selected = DownloadSelection.toggleAll(selected, allPaths)
+                            },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = MaterialTheme.colorScheme.onBackground,
+                                checkmarkColor = MaterialTheme.colorScheme.background,
+                            ),
+                        )
+                        Text(
+                            if (selected.isEmpty()) "全选（共 ${entries.size} 首）"
+                            else "已选 ${selected.size} 首 · ${format(selectedBytes)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            enabled = !busy && selected.isNotEmpty(),
+                            onClick = {
+                                recordRecent("network.downloads")
+                                confirmDeleteDownloads = true
+                            },
+                        ) {
+                            Text(
+                                "删除所选",
+                                color = if (selected.isEmpty()) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                            )
+                        }
+                    }
+                    Divider()
+                    entries.take(DOWNLOAD_LIST_MAX).forEachIndexed { i, entry ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    selected = DownloadSelection.toggle(selected, entry.path)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = entry.path in selected,
+                                onCheckedChange = {
+                                    selected = DownloadSelection.toggle(selected, entry.path)
+                                },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = MaterialTheme.colorScheme.onBackground,
+                                    checkmarkColor = MaterialTheme.colorScheme.background,
+                                ),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    entry.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    entry.artist,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            SettingsValueText(format(entry.bytes))
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        if (i < minOf(entries.size, DOWNLOAD_LIST_MAX) - 1) ThinDivider()
+                    }
+                    if (entries.size > DOWNLOAD_LIST_MAX) {
+                        Text(
+                            "只显示最近 ${DOWNLOAD_LIST_MAX} 首，其余 ${entries.size - DOWNLOAD_LIST_MAX} 首" +
+                                "包含在「全选」里。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            }
+            if (orphanCount > 0) {
+                Divider()
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "未登记文件", style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Text(
+                            "$orphanCount 个 · ${format(orphanBytes)}，清理不影响曲库",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(
+                        enabled = !busy,
+                        onClick = { confirmClearOrphans = true },
+                    ) { Text("清理") }
+                }
+            }
+        }
+    }
+
+    // ---------- 缓存管理（原有四类） ----------
     SectionHeader("缓存管理")
     SettingsCard(cardColor = card) {
         Column(modifier = Modifier.fillMaxWidth().settingsAnchor("network.cache")) {
@@ -274,7 +547,7 @@ internal fun CacheManagementSection(card: Color) {
                             )
                         }
                         Text(
-                            com.mucar.player.data.CacheManager.formatBytes(stat.bytes),
+                            format(stat.bytes),
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onBackground,
@@ -302,34 +575,107 @@ internal fun CacheManagementSection(card: Color) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Text(
-                        com.mucar.player.data.CacheManager.formatBytes(
-                            com.mucar.player.data.CacheManager.totalBytes(current),
-                        ),
+                        format(cacheTotal),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     Spacer(Modifier.width(8.dp))
                     TextButton(
-                        enabled = !busy &&
-                            com.mucar.player.data.CacheManager.totalBytes(current) > 0L,
-                        onClick = { confirmAll = true },
+                        enabled = !busy && cacheTotal > 0L,
+                        onClick = { confirmAllCache = true },
                     ) { Text("全部清除") }
                 }
             }
         }
     }
 
-    val kind = confirmKind
-    if (kind != null || confirmAll) {
+    // ---------- 确认弹窗 ----------
+    if (confirmDeleteDownloads) {
+        val count = selected.size
+        val bytes = downloads?.filter { it.path in selected }?.sumOf { it.bytes } ?: 0L
         AlertDialog(
-            onDismissRequest = { confirmKind = null; confirmAll = false },
-            title = { Text(if (confirmAll) "清除全部缓存？" else "清除${kind?.label}？") },
+            onDismissRequest = { confirmDeleteDownloads = false },
+            title = { Text("删除所选 $count 首下载？") },
             text = {
                 Text(
-                    if (confirmAll) {
+                    "将删除这 $count 首已下载歌曲的音频与同名歌词（共 ${format(bytes)}），" +
+                        "并从曲库移除。本地曲库里的其它歌曲不受影响，删掉后可重新下载。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeleteDownloads = false
+                    val paths = selected
+                    busy = true
+                    scope.launch {
+                        val deleted = kotlinx.coroutines.withContext(
+                            kotlinx.coroutines.Dispatchers.IO,
+                        ) {
+                            com.mucar.player.data.online.OnlineDownloader
+                                .deleteDownloadedPaths(ctx, paths)
+                        }
+                        busy = false
+                        selected = emptySet()
+                        refresh()
+                        events.onRefreshLibrary()
+                        Toast.makeText(
+                            ctx, "已删除 $deleted 首下载", Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteDownloads = false }) { Text("取消") }
+            },
+        )
+    }
+    if (confirmClearOrphans) {
+        AlertDialog(
+            onDismissRequest = { confirmClearOrphans = false },
+            title = { Text("清理未登记文件？") },
+            text = {
+                Text(
+                    "$orphanCount 个文件（共 ${format(orphanBytes)}）不在下载清单里，" +
+                        "多为下载中断的残留。清理不影响曲库与已下载歌曲。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClearOrphans = false
+                    busy = true
+                    scope.launch {
+                        val cleared = kotlinx.coroutines.withContext(
+                            kotlinx.coroutines.Dispatchers.IO,
+                        ) {
+                            com.mucar.player.data.online.OnlineDownloader
+                                .clearOrphanDownloads(ctx)
+                        }
+                        busy = false
+                        refresh()
+                        Toast.makeText(
+                            ctx, "已清理 $cleared 个文件", Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }) { Text("清理") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearOrphans = false }) { Text("取消") }
+            },
+        )
+    }
+    val kind = confirmKind
+    if (kind != null || confirmAllCache) {
+        AlertDialog(
+            onDismissRequest = { confirmKind = null; confirmAllCache = false },
+            title = { Text(if (confirmAllCache) "清除全部缓存？" else "清除${kind?.label}？") },
+            text = {
+                Text(
+                    if (confirmAllCache) {
                         "封面、歌词、节拍分析与天气缓存都会清掉，之后按需重新下载/分析。" +
-                            "歌曲文件、手选封面与匹配记录不受影响。"
+                            "歌曲文件、已下载歌曲、手选封面与匹配记录不受影响。"
                     } else {
                         kind?.note.orEmpty() + "。"
                     },
@@ -338,8 +684,8 @@ internal fun CacheManagementSection(card: Color) {
             confirmButton = {
                 TextButton(onClick = {
                     val target = kind
-                    val all = confirmAll
-                    confirmKind = null; confirmAll = false
+                    val all = confirmAllCache
+                    confirmKind = null; confirmAllCache = false
                     busy = true
                     scope.launch {
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -356,8 +702,29 @@ internal fun CacheManagementSection(card: Color) {
                 }) { Text("清除") }
             },
             dismissButton = {
-                TextButton(onClick = { confirmKind = null; confirmAll = false }) { Text("取消") }
+                TextButton(onClick = { confirmKind = null; confirmAllCache = false }) {
+                    Text("取消")
+                }
             },
         )
+    }
+}
+
+private const val DOWNLOAD_LIST_MAX = 50
+
+@Composable
+private fun StorageBreakdownRow(title: String, note: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onBackground)
+            Text(note, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(10.dp))
+        SettingsValueText(value)
     }
 }

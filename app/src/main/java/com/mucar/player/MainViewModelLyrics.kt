@@ -58,6 +58,7 @@ import kotlinx.coroutines.launch
  */
 fun MainViewModel.loadLyrics(song: Song?) {
     if (song == null) {
+        com.mucar.player.player.LyricHolder.clear()
         _lyrics.value = null
         _lyricOffset.value = 0L
         _onlineDetail.value = null
@@ -67,6 +68,7 @@ fun MainViewModel.loadLyrics(song: Song?) {
         return
     }
     onlineDetailSongId = song.id
+    com.mucar.player.player.LyricHolder.songId = song.id
     // 先把上次查到的详情填上（有缓存就是瞬间），再去补
     _onlineDetail.value = runCatching {
         com.mucar.player.data.online.OnlineStore.cached(getApplication(), song.id)
@@ -79,9 +81,6 @@ fun MainViewModel.loadLyrics(song: Song?) {
     }
     if (lyricsForId == song.id) return
     lyricsForId = song.id
-    translationJob?.cancel()
-    pendingLanguage = null
-    _translationStatus.value = ""
     _lyrics.value = null
     // 切歌先把上一首的歌词从通知栏 / 锁屏上撤掉，避免新歌配旧词
     com.mucar.player.player.SystemLyrics.clear(getApplication())
@@ -94,7 +93,7 @@ fun MainViewModel.loadLyrics(song: Song?) {
         val app = getApplication<Application>()
         val started = android.os.SystemClock.elapsedRealtime()
 
-        // 1) 本地三级（同名 .lrc / 内嵌标签），完全不联网 —— 读到就立刻上屏
+        // 1) 本地歌词（内嵌 > 同名 .lrc），完全不联网 —— 读到就立刻上屏
         val local = runCatching { LyricsProvider.loadLocal(app, song) }.getOrNull()
         if (lyricsForId == song.id) {
             com.mucar.player.data.AppLog.i(
@@ -102,10 +101,7 @@ fun MainViewModel.loadLyrics(song: Song?) {
                 "本地=${if (local != null) "${local.lines.size}行/${local.source}" else "无"} 歌曲=${song.title}" +
                     "(${android.os.SystemClock.elapsedRealtime() - started}ms)",
             )
-            if (local != null) {
-                _lyrics.value = local
-                attachTranslation(song, local)
-            }
+            if (local != null) _lyrics.value = local
         }
 
         // 2) 一次在线补全（只为补齐本地缺口：歌词没有、封面、详情）
@@ -150,10 +146,7 @@ fun MainViewModel.loadLyrics(song: Song?) {
             }
         } else null
         if (lyricsForId == song.id && _queue.value.getOrNull(_index.value)?.id == song.id) {
-            if (local == null) {
-                _lyrics.value = result
-                if (result != null) attachTranslation(song, result)
-            }
+            if (local == null) _lyrics.value = result
         }
 
         // 4) 详情 + 封面落定
@@ -211,116 +204,6 @@ fun MainViewModel.loadLyrics(song: Song?) {
 }
 
 /**
- * 给当前歌词补译文。本地双语 LRC 自带译文、纯中文歌词、开关关闭时都不联网。
- * 对齐率不足时 TranslationStore 会整份丢弃，所以不会出现「译文贴错句」。
- */
-
-fun MainViewModel.confirmModelDownload() {
-    val language = pendingLanguage ?: return
-    val song = _queue.value.getOrNull(_index.value) ?: return
-    val base = _lyrics.value ?: return
-    pendingLanguage = null
-    Prefs.approveModel(language)
-    attachTranslation(song, base)
-}
-
-fun MainViewModel.declineModelDownload() {
-    pendingLanguage = null
-    _translationStatus.value = "已取消模型下载；可在下次切歌或重新匹配时再试"
-}
-
-fun MainViewModel.retryTranslation() {
-    val song = _queue.value.getOrNull(_index.value) ?: return
-    val base = _lyrics.value ?: return
-    attachTranslation(song, base, force = true)
-}
-
-// ---------- 本地账号（借鉴多用户，纯端侧） ----------
-
-
-internal fun MainViewModel.attachTranslation(song: Song, base: Lyrics, force: Boolean = false) {
-    if (base.lines.all { it.text.isBlank() || !it.translation.isNullOrBlank() }) return
-    if (!com.mucar.player.data.LyricLanguage.needsTranslation(base.lines)) {
-        _translationStatus.value = "中文歌词无需翻译"
-        return
-    }
-    if (!force && translationJob?.isActive == true) return
-    translationJob?.cancel()
-    pendingLanguage = null
-    translationJob = viewModelScope.launch {
-        val started = android.os.SystemClock.elapsedRealtime()
-        var finish = "已结束"
-        try {
-        val app = getApplication<Application>()
-        val out = if (Prefs.onlineEnabled && Prefs.onlineTranslation) {
-            kotlinx.coroutines.withTimeoutOrNull(30_000L) {
-                com.mucar.player.data.online.TranslationStore.fetch(app, song, force = force)
-            } ?: run {
-                finish = "在线查询超时，继续尝试端侧翻译"
-                com.mucar.player.data.online.TranslationStore.Outcome(note = finish)
-            }
-        } else com.mucar.player.data.online.TranslationStore.Outcome()
-        if (lyricsForId != song.id || _queue.value.getOrNull(_index.value)?.id != song.id) {
-            finish = "已取消(歌曲已切换)"
-            return@launch
-        }
-        val cur = _lyrics.value ?: return@launch
-        if (cur.lines.map { it.timeMs to it.text } != base.lines.map { it.timeMs to it.text }) return@launch
-        if (out.lrc != null) {
-            val (attached, n) = com.mucar.player.data.online.TranslationStore.attach(cur.lines, out.lrc)
-            if (n > 0) {
-                _lyrics.value = cur.copy(lines = attached, translationSource = out.source)
-                _translationStatus.value = "已找到 $n 行(${out.source})"
-                finish = _translationStatus.value
-                return@launch
-            }
-        }
-        val device = com.mucar.player.data.online.OnDeviceTranslation
-        val language = device.language(cur.lines)
-        if (language == null) {
-            _translationStatus.value = "未识别到可翻译的外语歌词(或为中文，无需翻译)"
-            return@launch
-        }
-        if (!Prefs.modelApproved(language)) {
-            pendingLanguage = language
-            _translationStatus.value = "等待确认下载${device.label(language)}模型"
-            return@launch
-        }
-        _translationStatus.value = "正在准备${device.label(language)}端侧模型并翻译..."
-        try {
-            val translated = kotlinx.coroutines.withTimeout(90_000L) {
-                device.translate(cur.lines, language)
-            }
-            if (lyricsForId != song.id || _queue.value.getOrNull(_index.value)?.id != song.id || _lyrics.value !== cur) {
-                finish = "已取消(歌曲或歌词已变化)"
-                return@launch
-            }
-            _lyrics.value = cur.copy(lines = translated, translationSource = "ML Kit 端侧翻译")
-            _translationStatus.value = "端侧翻译完成(${device.label(language)})"
-            finish = _translationStatus.value
-        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-            finish = "端侧翻译失败：90秒超时，可重试"
-            _translationStatus.value = finish
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            _translationStatus.value = "模型下载或翻译失败：${e.message ?: e.javaClass.simpleName}；请重试(国内网络可能无法连接模型服务)"
-            finish = _translationStatus.value
-        }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            finish = "已取消(切歌或重新匹配)"
-            throw e
-        } catch (e: Exception) {
-            finish = "失败：${e.message ?: e.javaClass.simpleName}"
-            _translationStatus.value = finish
-        } finally {
-            val status = if (finish == "已结束") _translationStatus.value.ifBlank { "未找到译文" } else finish
-            com.mucar.player.data.AppLog.i("翻译", "${song.title}: $status(${android.os.SystemClock.elapsedRealtime() - started}ms)")
-        }
-    }
-}
-
-/**
  * 设置页刚打开「自动补封面」时单独补一次。
  * 主链路已经在 [loadLyrics] 里一次查全，这里只服务于开关切换的即时反馈。
  */
@@ -367,16 +250,6 @@ fun MainViewModel.lyricsStatus(): String = buildString {
     appendLine()
     appendLine("--- 歌曲衔接 ---")
     appendLine(com.mucar.player.player.CrossfadeEngine.status())
-    appendLine()
-    appendLine("--- 翻译歌词 ---")
-    val ly = _lyrics.value
-    val transCount = ly?.lines?.count { !it.translation.isNullOrBlank() } ?: 0
-    appendLine(
-        "显示 " + on(Prefs.showTranslation) + "，联网 " + on(Prefs.onlineTranslation) +
-            "，" + if (transCount > 0) {
-                transCount.toString() + " 行(" + (ly?.translationSource ?: "本地双语 LRC") + ")"
-            } else "无"
-    )
     appendLine()
     appendLine("--- 在线补全 ---")
     appendLine(

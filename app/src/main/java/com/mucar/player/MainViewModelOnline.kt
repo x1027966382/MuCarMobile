@@ -172,33 +172,8 @@ fun MainViewModel.matchOnline(queryTitle: String? = null, queryArtist: String? =
             )
             applyCoverToCurrentItem(song, refresh = true)
         }
-        // 译文：与歌词 / 封面 / 详情一起作为「匹配」的第 4 项。
-        // 用面板里可能改过的检索词，force=true 忽略负缓存；结果同时写进缓存，
-        // 接下来 loadLyrics() 触发的自动补译文会直接命中，不会重复发请求。
-        val trans = if (Prefs.onlineTranslation) {
-            com.mucar.player.data.online.TranslationStore.fetch(
-                context = app,
-                song = song,
-                queryTitle = qt,
-                queryArtist = qa,
-                force = true,
-            )
-        } else {
-            com.mucar.player.data.online.TranslationStore.Outcome(note = "译文补全已关闭")
-        }
-        val transText = trans.lrc?.takeIf { it.isNotBlank() }
-        if (transText != null) {
-            val cur = _lyrics.value
-            if (cur != null && lyricsForId == song.id) {
-                val (attached, n) =
-                    com.mucar.player.data.online.TranslationStore.attach(cur.lines, transText)
-                if (n > 0 && _queue.value.getOrNull(_index.value)?.id == song.id) {
-                    _lyrics.value = cur.copy(lines = attached, translationSource = trans.source)
-                }
-            }
-        }
         _onlineDetail.value = r
-        // 新歌词可能带时间轴，重新走一遍四级来源（本地 .lrc 仍优先）
+        // 新歌词可能带时间轴，重新走一遍来源优先级（内嵌 > 同名 .lrc > 在线）
         lyricsForId = -1L
         loadLyrics(song)
         if (onlineDetailSongId == song.id) _onlineDetail.value = r
@@ -219,11 +194,6 @@ fun MainViewModel.matchOnline(queryTitle: String? = null, queryArtist: String? =
             },
             coverLine = if (r.coverUrl != null) "已找到" else "未找到",
             detailLine = listOfNotNull(r.year, r.genre).joinToString(" · ").ifEmpty { "未找到" },
-            translationLine = when {
-                !Prefs.onlineTranslation -> "未开启"
-                transText != null -> "已找到 ${trans.lineCount} 行(${trans.source})"
-                else -> "未找到"
-            },
             note = r.note.ifBlank { "这次没有查到新内容" },
         )
     }

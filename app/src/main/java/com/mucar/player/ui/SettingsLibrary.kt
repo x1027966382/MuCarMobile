@@ -105,10 +105,14 @@ internal fun SettingsLibrarySection(state: SettingsState, events: SettingsEvents
     SectionHeader("在线与音源")
     SettingsCard(cardColor = card) {
         NavRow(Icons.Rounded.CloudDownload, "在线补全",
-            "联网补歌词/封面、翻译、自动刮削", anchor = "library.onlineNav") { onOpenOnline() }
+            "联网补歌词/封面、自动刮削",
+            value = if (state.onlineEnabled) "开" else "关",
+            anchor = "library.onlineNav") { onOpenOnline() }
         ThinDivider()
         NavRow(Icons.Rounded.Build, "JS 音源（自定义源）",
-            "导入 LX 脚本、优先级、连通性检测", anchor = "library.jsNav") { onOpenJsSource() }
+            "导入 LX 脚本、优先级、连通性检测",
+            value = if (com.mucar.player.data.Prefs.jsSourceEnabled) "开" else "关",
+            anchor = "library.jsNav") { onOpenJsSource() }
     }
 
     SectionHeader("曲库健康")
@@ -188,6 +192,8 @@ internal fun SettingsLibrarySection(state: SettingsState, events: SettingsEvents
             )
         }
     }
+
+    SettingsResetCard(SettingsResetSection.Library, state, events)
 }
 
 @Composable
@@ -233,6 +239,7 @@ internal fun JsSourceSection(cardColor: Color) {
     var importText by remember { mutableStateOf("") }
     var importError by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    val importScope = rememberCoroutineScope()
 
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
@@ -248,7 +255,7 @@ internal fun JsSourceSection(cardColor: Color) {
 
     SettingsCard(cardColor = cardColor) {
         ToggleRow(
-            title = "启用 JS 音源兜底",
+            title = "启用 JS 音源",
             subtitle = "导入 LX 格式自定义源脚本，用于网络歌曲在线播放解析(musicUrl)与歌词/封面补全。不登录账号，脚本来自你本地导入，MuMusic 不内置、不联网下载。导入时记录 SHA-256 供校验",
             checked = enabled,
             anchor = "js.enabled",
@@ -280,8 +287,19 @@ internal fun JsSourceSection(cardColor: Color) {
                     )
                     val shaShort = if (meta.sha256.length >= 12) meta.sha256.take(12) else meta.sha256
                     Text(
-                        text = if (meta.enabled) "已启用" + if (meta.author.isNotBlank()) " · ${meta.author}" else "" + " · SHA $shaShort"
-                        else "已停用 · SHA $shaShort",
+                        text = buildString {
+                            append(if (meta.enabled) "已启用" else "已停用")
+                            if (meta.author.isNotBlank()) append(" · ${meta.author}")
+                            append(" · SHA $shaShort")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "平台 ${meta.sources.joinToString("/").ifBlank { "未声明" }}" +
+                            " · 能力 ${meta.actions.joinToString("/").ifBlank { "musicUrl" }}" +
+                            if ("musicUrl" !in meta.actions && meta.actions.isNotEmpty())
+                                " · 未声明 musicUrl，不能在线播放" else "",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -319,8 +337,20 @@ internal fun JsSourceSection(cardColor: Color) {
 
         ActionRow(Icons.Rounded.Add, "导入 JS 音源脚本",
             "从本地 .js 文件导入(LX 自定义源格式)。导入即验证能否运行") { filePicker.launch("*/*") }
+        ActionRow(Icons.Rounded.Add, "粘贴导入 JS 音源",
+            "粘贴脚本全文导入。MuMusic 不内置、不联网下载任何音源脚本") {
+            importText = ""; importError = ""; showImport = true
+        }
+        if (scripts.isEmpty()) {
+            Text(
+                text = "还没有音源脚本：在线搜索能搜到歌，但播放/下载需要你导入自己的 LX 脚本。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
         Text(
-            text = "提示：搜索到的网络歌曲会按音源优先级依次调用脚本的 musicUrl 解析直链播放。脚本由第三方编写，MuMusic 已记录 SHA-256 供你核对完整性，但无法校验其内容，请自行判断可信度。",
+            text = "提示：在线歌曲按脚本优先级多源竞速解析直链，失效自动换源。脚本由第三方编写，MuMusic 已记录 SHA-256 供你核对完整性，但无法校验其内容，请自行判断可信度。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -383,7 +413,7 @@ internal fun JsSourceSection(cardColor: Color) {
             confirmButton = {
                 TextButton(enabled = !busy && importText.isNotBlank(), onClick = {
                     busy = true
-                    kotlinx.coroutines.MainScope().launch {
+                    importScope.launch {
                         val init = com.mucar.player.data.online.JsSourceHost.initialize(importText)
                         busy = false
                         if (!init.ok) {
@@ -396,7 +426,10 @@ internal fun JsSourceSection(cardColor: Color) {
                                 description = init.description, content = importText, enabled = true,
                                 sha256 = sha, priority = scripts.size, sources = init.sources, actions = init.actions,
                             )
-                            val next = scripts + meta
+                            val duplicate = scripts.any { it.sha256 == sha }
+                            val next = scripts.filterNot { it.sha256 == sha } + meta.copy(
+                                priority = scripts.count { it.sha256 != sha },
+                            )
                             com.mucar.player.data.online.JsSourceHost.save(next)
                             scripts = next
                             com.mucar.player.data.Prefs.jsSourceEnabled = true
@@ -404,7 +437,11 @@ internal fun JsSourceSection(cardColor: Color) {
                             showImport = false
                             importText = ""
                             importError = ""
-                            Toast.makeText(ctx, "已导入：${init.name}", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                ctx,
+                                if (duplicate) "已更新同内容脚本：${init.name}" else "已导入：${init.name}",
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         }
                     }
                 }) { Text("导入并验证") }

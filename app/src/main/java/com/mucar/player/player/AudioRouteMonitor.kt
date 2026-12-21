@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.Player
+import com.mucar.player.audio.DeviceEffectProfile
 import com.mucar.player.data.Prefs
 
 /**
@@ -52,6 +53,7 @@ object AudioRouteMonitor {
     private const val DISCONNECT_CONFIRM_MS = 1_500L
 
     private var disconnectJob: Runnable? = null
+    private var deviceCheckJob: Runnable? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -62,6 +64,7 @@ object AudioRouteMonitor {
         val am = runCatching { ctx.getSystemService(AudioManager::class.java) }.getOrNull() ?: return
 
         lastBluetoothActive = bluetoothRouteActive(ctx)
+        scheduleDeviceEffectCheck(ctx)
         lastEvent = if (lastBluetoothActive) "初始：蓝牙在走" else "初始：没用蓝牙"
 
         val cb = object : AudioDeviceCallback() {
@@ -82,6 +85,8 @@ object AudioRouteMonitor {
 
     fun detach() {
         cancelDisconnectConfirm()
+        deviceCheckJob?.let { mainHandler.removeCallbacks(it) }
+        deviceCheckJob = null
         val ctx = appContext
         val cb = callback
         callback = null
@@ -99,6 +104,7 @@ object AudioRouteMonitor {
     }
 
     private fun evaluate(ctx: Context, why: String) {
+        scheduleDeviceEffectCheck(ctx)
         val player = PlayerHolder.playerOrNull ?: return
         val bt = bluetoothRouteActive(ctx)
         val wasBt = lastBluetoothActive
@@ -159,6 +165,52 @@ object AudioRouteMonitor {
     private fun cancelDisconnectConfirm() {
         disconnectJob?.let { mainHandler.removeCallbacks(it) }
         disconnectJob = null
+    }
+
+    /**
+     * 按设备音效档案切换：路由变化后等 400ms 再确认实际输出设备，
+     * 避免蓝牙协议协商期间反复跳变。混音交接中再多等一会儿，不打断换手。
+     */
+    private fun scheduleDeviceEffectCheck(ctx: Context) {
+        deviceCheckJob?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable {
+            deviceCheckJob = null
+            if (CrossfadeEngine.isTransitioning()) {
+                scheduleDeviceEffectCheck(ctx)
+                return@Runnable
+            }
+            val device = currentOutputDevice(ctx) ?: return@Runnable
+            val key = DeviceEffectProfile.key(device.type, device.productName?.toString() ?: "")
+            val label = DeviceEffectProfile.label(device.type, device.productName?.toString() ?: "")
+            PlayerHolder.effects.onDeviceChanged(key, label)
+        }
+        deviceCheckJob = task
+        mainHandler.postDelayed(task, 400L)
+    }
+
+    /** 当前媒体实际路由的输出设备（API33+ 按 attributes 查，低版本取输出列表首选）。 */
+    private fun currentOutputDevice(ctx: Context): AudioDeviceInfo? {
+        val am = runCatching { ctx.getSystemService(AudioManager::class.java) }.getOrNull()
+            ?: return null
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+                am.getAudioDevicesForAttributes(attrs).firstOrNull()
+            } else {
+                val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+                outputs.firstOrNull { isBluetoothType(it.type) }
+                    ?: outputs.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    }
+                    ?: outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    ?: outputs.firstOrNull()
+            }
+        }.getOrNull()
     }
 
     /** 当前媒体音频实际走的是不是蓝牙 */

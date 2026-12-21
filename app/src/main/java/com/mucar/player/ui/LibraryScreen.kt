@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Person
@@ -120,7 +121,9 @@ fun LibraryScreen(
     onToggleFavOnly: () -> Unit,
     onToggleFavorite: (Song) -> Unit,
     onSortChange: (Int) -> Unit,
-    onPlayOnline: (String, String, String, String, String) -> Unit = { url, title, artist, album, platform -> },
+    onPlayOnlineResults: (List<Result>, Int) -> Unit = { _, _ -> },
+    onDownloadOnline: (Result) -> Unit = {},
+    onlineSongs: List<Song> = emptyList(),
     /** 首页分类跳转请求：(目标 tab, 递增计数)；计数变化时切到目标 tab 并退出歌单详情 */
     tabRequest: Pair<Int, Int> = 0 to 0,
     /** 首页专辑/艺人跳转：(目标, 递增计数)，计数变化时套用筛选进歌曲列表/艺人页 */
@@ -164,14 +167,20 @@ fun LibraryScreen(
     var netResults by remember { mutableStateOf<List<OnlineSearch.Result>>(emptyList()) }
     var netLoading by remember { mutableStateOf(false) }
     var netSearched by remember { mutableStateOf(false) }
+    var netError by remember { mutableStateOf("") }
     var playingKey by remember { mutableStateOf<String?>(null) } // 正在解析播放的行
     val scope = rememberCoroutineScope()
     var netSearchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
-    val songsById = remember(songs) { songs.associateBy { it.id } }
+    val songsById = remember(songs, onlineSongs) {
+        (songs + onlineSongs).distinctBy { it.id }.associateBy { it.id }
+    }
 
-    val filtered = remember(songs, query, albumFilter, artistFilter, folderFilter, favOnly, favorites) {
-        songs.filter { song ->
+    val filtered = remember(songs, onlineSongs, query, albumFilter, artistFilter, folderFilter, favOnly, favorites) {
+        val base = if (favOnly) {
+            (songs + onlineSongs.filter { it.id in favorites }).distinctBy { it.id }
+        } else songs
+        base.filter { song ->
             (!favOnly || song.id in favorites) &&
                 (albumFilter == null || song.albumId == albumFilter) &&
                 (artistFilter == null || song.artist == artistFilter) &&
@@ -198,7 +207,10 @@ fun LibraryScreen(
             delay(400) // 防抖
             netLoading = true
             netSearched = true
-            netResults = OnlineSearch.search(keyword)
+            netError = ""
+            netResults = runCatching { OnlineSearch.search(keyword) }
+                .onFailure { netError = "网络搜索失败，请检查网络后重试" }
+                .getOrDefault(emptyList())
             netLoading = false
         }
     }
@@ -223,10 +235,10 @@ fun LibraryScreen(
             .sortedBy { it.first }
     }
 
-    val playlistSongs = remember(openPlaylist, songsById, recentIds, playCounts, playlists) {
+    val playlistSongs = remember(openPlaylist, songsById, songs, onlineSongs, recentIds, playCounts, playlists) {
         when (openPlaylist) {
             PL_RECENT -> recentIds.mapNotNull { songsById[it] }
-            PL_TOP -> songs
+            PL_TOP -> (songs + onlineSongs).distinctBy { it.id }
                 .filter { (playCounts[it.id] ?: 0) > 0 }
                 .sortedByDescending { playCounts[it.id] ?: 0 }
             null -> null
@@ -637,21 +649,35 @@ fun LibraryScreen(
                                     modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp),
                                 )
                             }
-                            itemsIndexed(netResults, key = { _, it -> "net-" + it.source + it.songId }) { _, item ->
+                            if (!OnlineSearch.hasUsableScript()) {
+                                item {
+                                    Text(
+                                        "在线播放需要 JS 音源：设置 → 媒体库 → JS 音源，导入你自己的 LX 脚本（MuMusic 不内置音源）",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    )
+                                }
+                            }
+                            if (netError.isNotBlank()) {
+                                item {
+                                    Text(
+                                        netError,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                    )
+                                }
+                            }
+                            itemsIndexed(netResults, key = { _, it -> "net-" + it.source + it.songId }) { index, item ->
+                                val onlineSong = com.mucar.player.data.online.OnlineTrackRef.fromResult(item).toSong()
                                 NetSongRow(
                                     item = item,
                                     isPlaying = playingKey == "net-" + item.source + item.songId,
-                                    onClick = {
-                                        val key = "net-" + item.source + item.songId
-                                        playingKey = key
-                                        scope.launch {
-                                            val resolved = OnlineSearch.resolveUrl(item)
-                                            playingKey = null
-                                            if (resolved != null) {
-                                                onPlayOnline(resolved.first, item.title, item.artist, item.album, resolved.second)
-                                            }
-                                        }
-                                    },
+                                    isFavorite = onlineSong.id in favorites,
+                                    onClick = { onPlayOnlineResults(netResults, index) },
+                                    onDownload = { onDownloadOnline(item) },
+                                    onToggleFavorite = { onToggleFavorite(onlineSong) },
                                 )
                             }
                         }
@@ -1168,7 +1194,14 @@ private fun EmptyHint() {
  * 用行内加载态显示解析进度，不覆盖列表。
  */
 @Composable
-private fun NetSongRow(item: Result, isPlaying: Boolean, onClick: () -> Unit) {
+private fun NetSongRow(
+    item: Result,
+    isPlaying: Boolean,
+    isFavorite: Boolean = false,
+    onClick: () -> Unit,
+    onDownload: () -> Unit = {},
+    onToggleFavorite: () -> Unit = {},
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1180,15 +1213,7 @@ private fun NetSongRow(item: Result, isPlaying: Boolean, onClick: () -> Unit) {
         Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
             if (!item.coverUrl.isNullOrBlank()) {
                 AlbumArt(
-                    song = Song(
-                        id = 0,
-                        uri = item.coverUrl,
-                        title = item.title,
-                        artist = item.artist,
-                        album = item.album,
-                        albumId = 0,
-                        durationMs = item.durationMs,
-                    ),
+                    song = com.mucar.player.data.online.OnlineTrackRef.fromResult(item).toSong(),
                     modifier = Modifier.size(44.dp),
                     corner = 8.dp,
                 )
@@ -1224,6 +1249,22 @@ private fun NetSongRow(item: Result, isPlaying: Boolean, onClick: () -> Unit) {
                 text = formatNetDuration(item.durationMs),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        IconButton(onClick = onToggleFavorite) {
+            Icon(
+                if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                contentDescription = "收藏",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        IconButton(onClick = onDownload) {
+            Icon(
+                Icons.Rounded.Download,
+                contentDescription = "下载到本地",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
             )
         }
         if (isPlaying) {

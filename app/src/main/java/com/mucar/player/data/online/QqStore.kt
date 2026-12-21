@@ -55,10 +55,7 @@ object QqStore {
 
     data class SearchOutcome(val hit: SongHit?, val note: String, val score: Int = 0)
 
-    data class LyricResult(
-        val lrc: String?,
-        val translation: String?,
-    )
+    data class LyricResult(val lrc: String?)
 
     /**
      * 3.2.1 多路降级搜索（LDDC / 163MusicLyrics 的做法）。
@@ -279,9 +276,7 @@ object QqStore {
             o.optString(key).takeIf { it.isNotBlank() }
         val lrcB64 = text("lyric") ?: return null
         val lrc = runCatching { String(java.util.Base64.getDecoder().decode(lrcB64), Charsets.UTF_8) }.getOrNull() ?: return null
-        val t = runCatching { String(java.util.Base64.getDecoder().decode(text("trans") ?: ""), Charsets.UTF_8) }.getOrNull()
-            ?.takeIf { it.isNotBlank() }
-        return LyricResult(lrc, t)
+        return LyricResult(lrc)
     }
 
     /**

@@ -8,7 +8,7 @@ object CacheStats {
 
     enum class Kind(val label: String, val note: String) {
         COVER("封面缓存", "在线补全下载的专辑封面，清掉后按需重新下载"),
-        LYRICS("歌词缓存", "在线歌词与译文，清掉后按需重新查询（详情与匹配记录保留）"),
+        LYRICS("歌词缓存", "在线歌词，清掉后按需重新查询（详情与匹配记录保留）"),
         BEATGRID("节拍分析缓存", "智能混音的节拍网格，清掉后重新分析一次"),
         WEATHER("天气缓存", "首页问候天气，清掉后重新定位拉取"),
     }

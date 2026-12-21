@@ -73,8 +73,6 @@ fun LyricsView(
     colorIndex: Int,
     offsetMs: Long = 0L,
     playbackSpeed: Float = 1f,
-    /** 是否在每行原文下方显示译文小字（播放页「译」胶囊 / 设置页开关） */
-    showTranslation: Boolean = true,
     onSeek: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -87,8 +85,8 @@ fun LyricsView(
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
             Text(
                 text = "暂无歌词\n" +
-                    "① 把与歌曲同名的 .lrc 放进同一目录\n" +
-                    "② 或在设置里开启'所有文件访问'\n" +
+                    "① 优先读取文件内嵌歌词，其次同名 .lrc\n" +
+                    "② 或开启在线补全自动搜索歌词\n" +
                     "支持逐字歌词(增强版 LRC)",
                 style = MaterialTheme.typography.bodySmall,
                 color = dim,
@@ -119,7 +117,6 @@ fun LyricsView(
             horizontalAlignment = Alignment.Start,
         ) {
             itemsIndexed(lyrics.lines) { _, line ->
-                val trans = if (showTranslation) line.translation?.takeIf { it.isNotBlank() } else null
                 Column(
                     horizontalAlignment = Alignment.Start,
                     modifier = Modifier
@@ -134,15 +131,6 @@ fun LyricsView(
                         textAlign = TextAlign.Start,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (trans != null) {
-                        Text(
-                            text = trans,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = dim,
-                            textAlign = TextAlign.Start,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
                 }
             }
         }
@@ -224,7 +212,6 @@ fun LyricsView(
                 sung = sung,
                 unsung = dim,
                 fontSizeSp = if (isCurrent) 28f else 24f,
-                showTranslation = showTranslation,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 12.dp)
@@ -246,7 +233,6 @@ private fun KaraokeLine(
     sung: Color,
     unsung: Color,
     fontSizeSp: Float,
-    showTranslation: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val annotated = remember(line, nextStartMs, nowMs, active, sung, unsung) {
@@ -304,26 +290,5 @@ private fun KaraokeLine(
             ),
             modifier = Modifier.fillMaxWidth(),
         )
-        // 译文：原文下方一行小字，跟同一句一起高亮；Booming Music / Halcyon 的双语排法
-        val trans = if (showTranslation) line.translation?.takeIf { it.isNotBlank() } else null
-        if (trans != null) {
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = trans,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = androidx.compose.ui.unit.TextUnit(
-                        kotlin.math.max(fontSizeSp * 0.64f, 12f),
-                        androidx.compose.ui.unit.TextUnitType.Sp,
-                    )
-                ),
-                color = if (active) unsung.copy(alpha = 0.98f) else unsung,
-                textAlign = TextAlign.Start,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 0.dp),
-            )
-        }
     }
 }

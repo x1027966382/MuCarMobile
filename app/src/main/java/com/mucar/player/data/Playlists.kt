@@ -88,7 +88,7 @@ object PlaylistStore {
                 val ids = o.optJSONArray("ids") ?: return@mapNotNull null
                 Playlist(
                     name = o.getString("name"),
-                    songIds = (0 until ids.length()).mapNotNull { ids.optLong(it, -1L) }.filter { it > 0 },
+                    songIds = (0 until ids.length()).mapNotNull { ids.optLong(it, -1L) }.filter { it != 0L && it != -1L },
                 )
             }
         }.getOrDefault(emptyList())
@@ -138,7 +138,7 @@ object PlaylistStore {
         val raw = sp.getString("recent", null) ?: return mutableListOf()
         return runCatching {
             val arr = JSONArray(raw)
-            (0 until arr.length()).mapNotNull { arr.optLong(it, -1L) }.filter { it > 0 }.toMutableList()
+            (0 until arr.length()).mapNotNull { arr.optLong(it, -1L) }.filter { it != 0L && it != -1L }.toMutableList()
         }.getOrDefault(mutableListOf())
     }
 

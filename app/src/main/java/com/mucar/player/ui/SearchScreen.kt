@@ -56,13 +56,16 @@ fun SearchScreen(
     onQueryChange: (String) -> Unit,
     localSongs: List<Song>,
     onPlayLocal: (List<Song>, Int) -> Unit,
-    onPlayOnline: (String, String, String, String, String) -> Unit,
+    onPlayOnlineResults: (List<OnlineSearch.Result>, Int) -> Unit,
     onDownload: (OnlineSearch.Result) -> Unit = {},
+    favorites: Set<Long> = emptySet(),
+    onToggleFavorite: (Song) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var netResults by remember { mutableStateOf<List<OnlineSearch.Result>>(emptyList()) }
     var netLoading by remember { mutableStateOf(false) }
     var netSearched by remember { mutableStateOf(false) }
+    var netError by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     var netJob by remember { mutableStateOf<Job?>(null) }
 
@@ -73,8 +76,11 @@ fun SearchScreen(
             netResults = emptyList(); netSearched = false; return@LaunchedEffect
         }
         netJob = scope.launch {
-            netLoading = true; netSearched = true
-            netResults = OnlineSearch.search(keyword)
+            kotlinx.coroutines.delay(400) // 防抖：别每个字都打四平台
+            netLoading = true; netSearched = true; netError = ""
+            netResults = runCatching { OnlineSearch.search(keyword) }
+                .onFailure { netError = "网络搜索失败，请检查网络后重试" }
+                .getOrDefault(emptyList())
             netLoading = false
         }
     }
@@ -148,20 +154,30 @@ fun SearchScreen(
                         modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp),
                     )
                 }
-                itemsIndexed(netResults, key = { _, r -> "net-${r.source}${r.songId}" }) { _, item ->
-                    NetSearchRow(item = item, onClick = {
-                        scope.launch {
-                            val resolved = OnlineSearch.resolveUrl(item)
-                            if (resolved != null) {
-                                onPlayOnline(resolved.first, item.title, item.artist, item.album, resolved.second)
-                            }
-                        }
-                    }, onDownload = { onDownload(item) })
+                if (!OnlineSearch.hasUsableScript()) {
+                    item {
+                        Text(
+                            "在线播放需要 JS 音源：设置 → 媒体库 → JS 音源，导入你自己的 LX 脚本（MuMusic 不内置音源）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+                itemsIndexed(netResults, key = { _, r -> "net-${r.source}${r.songId}" }) { index, item ->
+                    val onlineSong = com.mucar.player.data.online.OnlineTrackRef.fromResult(item).toSong()
+                    NetSearchRow(
+                        item = item,
+                        isFavorite = onlineSong.id in favorites,
+                        onClick = { onPlayOnlineResults(netResults, index) },
+                        onDownload = { onDownload(item) },
+                        onToggleFavorite = { onToggleFavorite(onlineSong) },
+                    )
                 }
             } else if (netSearched && netResults.isEmpty() && !netLoading && localFiltered.isEmpty()) {
                 item {
                     Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                        Text("没有找到结果", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(netError.ifBlank { "没有找到结果" }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -192,7 +208,13 @@ private fun LocalSearchRow(song: Song, onClick: () -> Unit) {
 }
 
 @Composable
-private fun NetSearchRow(item: OnlineSearch.Result, onClick: () -> Unit, onDownload: () -> Unit = {}) {
+private fun NetSearchRow(
+    item: OnlineSearch.Result,
+    isFavorite: Boolean = false,
+    onClick: () -> Unit,
+    onDownload: () -> Unit = {},
+    onToggleFavorite: () -> Unit = {},
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -214,11 +236,20 @@ private fun NetSearchRow(item: OnlineSearch.Result, onClick: () -> Unit, onDownl
         }
         if (!item.coverUrl.isNullOrBlank()) {
             AlbumArt(
-                song = Song(0L, item.coverUrl ?: "", item.title, item.artist, item.album, 0L, item.durationMs),
+                song = com.mucar.player.data.online.OnlineTrackRef.fromResult(item).toSong(),
                 modifier = Modifier.size(44.dp), corner = MToken.RadiusSM,
             )
         } else {
             Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+        }
+        IconButton(onClick = onToggleFavorite) {
+            Icon(
+                if (isFavorite) androidx.compose.material.icons.Icons.Rounded.Favorite
+                else androidx.compose.material.icons.Icons.Rounded.FavoriteBorder,
+                contentDescription = "收藏",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp),
+            )
         }
         IconButton(onClick = { onDownload() }) {
             Icon(Icons.Rounded.Download, contentDescription = "下载到本地", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))

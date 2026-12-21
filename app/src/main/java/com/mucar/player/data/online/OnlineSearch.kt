@@ -118,78 +118,46 @@ object OnlineSearch {
         results
     }
 
+    /** 是否有可用于在线播放的 JS 音源（启用且声明了平台源）。UI 据此给导入引导。 */
+    fun hasUsableScript(): Boolean =
+        Prefs.jsSourceEnabled && JsSourceHost.all().any {
+            it.enabled && it.content.isNotBlank() && it.sources.isNotEmpty()
+        }
+
     /**
-     * 把搜索结果解析成在线播放直链（走 JS 音源脚本 musicUrl）。
-     * 3.4.22：多平台挨个试——同一首歌的各平台候选依次解析，哪个平台的源能出链接就用哪个。
-     * [result] 搜索结果（含多平台候选）；返回 (直链, 成功平台标签)，失败返回 null。
+     * 把搜索结果解析成在线播放直链（JS 音源 musicUrl，多源竞速 + 失败换源）。
+     * [excludedKeys] 播放失效后已失败的尝试，排除后自动换下一个源。
      */
-    suspend fun resolveUrl(result: Result): Pair<String, String>? {
+    suspend fun resolveDetailed(
+        result: OnlineSearch.Result,
+        excludedKeys: Set<String> = emptySet(),
+    ): ResolvedOnline? {
         if (!Prefs.jsSourceEnabled) return null
-        val scripts = JsSourceHost.all()
-            .filter { it.enabled && it.content.isNotBlank() }
-            .sortedBy { it.priority }
-        if (scripts.isEmpty()) return null
-
-        fun lxSourceOf(sid: String): String? = when (sid) {
-            SourceIds.QQ -> "tx"
-            SourceIds.NETEASE -> "wy"
-            SourceIds.KUGOU -> "kg"
-            SourceIds.KUWO -> "kw"
-            else -> null
-        }
-
-        fun labelOfLx(lx: String): String = SourceRegistry.labelOf(
-            when (lx) {
-                "tx" -> SourceIds.QQ
-                "wy" -> SourceIds.NETEASE
-                "kg" -> SourceIds.KUGOU
-                "kw" -> SourceIds.KUWO
-                else -> lx
-            },
-        ).ifBlank { lx }
-
-        // 1) 多平台挨个试：主平台候选 + 同首歌的其他平台候选，按来源优先级顺序
-        val mainDur = result.durationMs
-        val mainCand = Candidate(result.source, result.songId, result.songmid, mainDur)
-        // 时长接近主结果的候选优先试，减少同名 Live/翻唱版本被误播
-        val orderedAlt = result.alternates.sortedBy { cand ->
-            if (cand.durationMs <= 0L || mainDur <= 0L) Long.MAX_VALUE / 2
-            else kotlin.math.abs(cand.durationMs - mainDur)
-        }
-        val candidates = listOf(mainCand) + orderedAlt
-        for (cand in candidates) {
-            val lxSource = lxSourceOf(cand.source) ?: continue
-            for (meta in scripts) {
-                if (!meta.sources.contains(lxSource)) continue
-                val r = JsSourceHost.resolveMusicUrl(
-                    meta.content, lxSource, cand.songmid.ifBlank { cand.songId },
-                    result.title, result.artist, result.album,
-                )
-                val url = OnlinePlayback.extractUrl(r.text)
-                if (url != null) {
-                    OnlineHeaders.put(url, OnlinePlayback.extractHeaders(r.text))
-                    AppLog.i(TAG, "解析命中 ${result.title} -> ${meta.name}[$lxSource]")
-                    return url to labelOfLx(lxSource)
-                }
-            }
-        }
-
-        // 2) 兜底：让所有脚本自行搜索
-        for (meta in scripts) {
-            for (sid in meta.sources) {
-                val r = JsSourceHost.resolveMusicUrl(
-                    meta.content, sid, "", result.title, result.artist, result.album,
-                )
-                val url = OnlinePlayback.extractUrl(r.text)
-                if (url != null) {
-                    OnlineHeaders.put(url, OnlinePlayback.extractHeaders(r.text))
-                    AppLog.i(TAG, "兜底命中 ${result.title} -> ${meta.name}[$sid]")
-                    return url to labelOfLx(sid)
-                }
-            }
-        }
-        return null
+        val attempts = OnlineResolve.plan(result, JsSourceHost.all(), excludedKeys)
+        if (attempts.isEmpty()) return null
+        val winner = OnlineResolve.race(attempts) { attempt ->
+            val r = JsSourceHost.resolveMusicUrl(
+                attempt.scriptContent, attempt.lxSource, attempt.songmid,
+                result.title, result.artist, result.album,
+            )
+            val url = OnlinePlayback.extractUrl(r.text) ?: return@race null
+            ResolvedOnline(
+                url = url,
+                platformLabel = attempt.platformLabel,
+                scriptName = attempt.scriptName,
+                attemptKey = attempt.key,
+                headers = OnlinePlayback.extractHeaders(r.text),
+            )
+        } ?: return null
+        val resolved = winner.second
+        OnlineHeaders.put(resolved.url, resolved.headers)
+        AppLog.i(TAG, "竞速命中 ${result.title} -> ${resolved.scriptName}[${winner.first.lxSource}]")
+        return resolved
     }
+
+    /** 兼容旧调用：返回 (直链, 成功平台标签)。 */
+    suspend fun resolveUrl(result: OnlineSearch.Result): Pair<String, String>? =
+        resolveDetailed(result)?.let { it.url to it.platformLabel }
 
     /** 检测源结果项 */
     data class SourceStatus(

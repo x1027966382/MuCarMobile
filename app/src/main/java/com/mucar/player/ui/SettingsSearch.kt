@@ -31,12 +31,11 @@ object SettingsSearch {
         Entry("playback.autoMixStrength", "混音强度", "轻柔 标准 强劲 强度 automix", SettingsPage.Playback),
         Entry("playback.sleepDefault", "睡眠定时默认", "睡眠 定时 默认 自动暂停", SettingsPage.Playback),
         Entry("playback.speedDefault", "播放倍速默认", "倍速 速度 默认 1.5x 变速", SettingsPage.Playback),
+        Entry("playback.effectPreset", "音效预设", "音效 预设 eq 均衡器 preset", SettingsPage.Playback),
         // 歌词与通知
         Entry("lyrics.status", "歌词状态", "歌词 检查 来源", SettingsPage.Lyrics),
         Entry("lyrics.allFiles", "所有文件访问", "lrc 同目录 权限 所有文件", SettingsPage.Lyrics),
         Entry("lyrics.floating", "桌面浮动歌词", "悬浮 浮动歌词 桌面", SettingsPage.Lyrics),
-        Entry("lyrics.translationShow", "显示翻译歌词", "翻译 译文 双语", SettingsPage.Lyrics),
-        Entry("lyrics.translationOnline", "联网找译文", "翻译 联网 mlkit 模型", SettingsPage.Lyrics),
         Entry("lyrics.lockscreenNav", "锁屏 / 通知歌词", "锁屏 通知栏 蓝牙 歌手行", SettingsPage.Lyrics),
         Entry("lyrics.notificationNav", "通知与超级岛", "通知 超级岛 焦点通知 小米", SettingsPage.Lyrics),
         Entry("lockscreen.inNotification", "通知栏显示歌词", "通知栏 歌词 卡片", SettingsPage.Lockscreen),
@@ -60,6 +59,9 @@ object SettingsSearch {
         // 网络与存储
         Entry("network.navidrome", "Navidrome 音乐库", "navidrome subsonic nas 服务器 直连", SettingsPage.Network),
         Entry("network.cache", "缓存管理", "缓存 清理 占用 封面 歌词 节拍 天气 存储", SettingsPage.Network),
+        Entry("network.storage", "存储占用", "存储 占用 空间 下载 大小", SettingsPage.Network),
+        Entry("network.downloads", "已下载歌曲", "下载 批量删除 已下载 download", SettingsPage.Network),
+        Entry("network.pageSize", "Navidrome 每页条数", "每页 条数 分页 pagesize", SettingsPage.Network),
         // 数据与诊断 / 关于
         Entry("diagnostics.permissions", "权限总览", "权限 通知 所有文件 悬浮窗 定位 授权", SettingsPage.Diagnostics),
         Entry("diagnostics.playback", "播放诊断", "诊断 没声音 播不了", SettingsPage.Diagnostics),
@@ -67,7 +69,15 @@ object SettingsSearch {
         Entry("diagnostics.backupExport", "导出数据备份", "备份 导出 json", SettingsPage.Diagnostics),
         Entry("diagnostics.backupImport", "导入数据备份", "备份 导入 恢复", SettingsPage.Diagnostics),
         Entry("diagnostics.log", "诊断日志", "日志 debug 复制 分享", SettingsPage.Diagnostics),
-        Entry("about.version", "关于 MuMusic", "版本 关于 更新", SettingsPage.About),
+        Entry("about.version", "关于 MuMusic", "版本 关于", SettingsPage.About),
+        Entry("about.update", "检查更新", "检查更新 github release 新版本 升级", SettingsPage.About),
+        Entry("about.changelog", "更新日志", "更新日志 changelog 本版更新", SettingsPage.About),
+        // 分区重置（anchor 与 SettingsResetSection 一致）
+        Entry("reset.appearance", "恢复外观默认设置", "恢复默认 重置 外观", SettingsPage.Appearance),
+        Entry("reset.playback", "恢复播放默认设置", "恢复默认 重置 播放", SettingsPage.Playback),
+        Entry("reset.lyrics", "恢复歌词与通知默认设置", "恢复默认 重置 歌词 通知", SettingsPage.Lyrics),
+        Entry("reset.library", "恢复媒体库默认设置", "恢复默认 重置 媒体库 在线", SettingsPage.Library),
+        Entry("reset.network", "恢复网络与存储默认设置", "恢复默认 重置 网络 存储", SettingsPage.Network),
     )
 
     /**

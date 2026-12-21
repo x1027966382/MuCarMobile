@@ -8,10 +8,8 @@ import com.mucar.player.scanLibraryHealth
 import com.mucar.player.batchFillMissing
 import com.mucar.player.cancelLibraryHealthScan
 import com.mucar.player.cancelBatchFill
-import com.mucar.player.confirmModelDownload
 import com.mucar.player.createPlaylist
 import com.mucar.player.cycleRepeat
-import com.mucar.player.declineModelDownload
 import com.mucar.player.deletePlaylist
 import com.mucar.player.dismissOnlineMatch
 import com.mucar.player.importPlaylist
@@ -28,7 +26,7 @@ import com.mucar.player.play
 import com.mucar.player.playAllShuffled
 import com.mucar.player.resumeLastSession
 import com.mucar.player.playNext
-import com.mucar.player.playOnlineUrl
+import com.mucar.player.playOnlineResults
 import com.mucar.player.playSubsonicSong
 import com.mucar.player.previous
 import com.mucar.player.refreshComments
@@ -38,10 +36,15 @@ import com.mucar.player.rematchOnline
 import com.mucar.player.removeSubsonicServer
 import com.mucar.player.resetLyricOffset
 import com.mucar.player.retryCommentsWithQuery
-import com.mucar.player.retryTranslation
 import com.mucar.player.seekTo
 import com.mucar.player.selectPreset
-import com.mucar.player.setCustom
+import com.mucar.player.deleteCustomEffect
+import com.mucar.player.exportEffectJson
+import com.mucar.player.importEffectProfiles
+import com.mucar.player.saveCustomEffect
+import com.mucar.player.setEffectCustom
+import com.mucar.player.setEqBand
+import com.mucar.player.setNormalizationEnabled
 import com.mucar.player.setDynamicColor
 import com.mucar.player.setEffectsEnabled
 import com.mucar.player.setFavOnly
@@ -161,6 +164,44 @@ private fun hasAudioPermission(context: Context): Boolean =
 fun AppRoot(vm: MainViewModel = viewModel()) {
     val context = LocalContext.current
     val dlScope = rememberCoroutineScope()
+    val downloadingIds = remember { mutableStateOf<Set<String>>(emptySet()) }
+    fun downloadOnline(r: com.mucar.player.data.online.OnlineSearch.Result) {
+        val key = r.source + "|" + r.songId
+        if (key in downloadingIds.value) {
+            android.widget.Toast.makeText(context, "正在下载: " + r.title, android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        downloadingIds.value = downloadingIds.value + key
+        android.widget.Toast.makeText(context, "开始下载: " + r.title, android.widget.Toast.LENGTH_SHORT).show()
+        dlScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                com.mucar.player.data.online.OnlineDownloader.download(
+                    context,
+                    com.mucar.player.data.online.OnlineDownloader.DownloadJob(
+                        title = r.title, artist = r.artist, album = r.album,
+                        durationMs = r.durationMs, sourceLabel = r.sourceLabel,
+                        coverUrl = r.coverUrl, source = r,
+                    ),
+                )
+            }.onSuccess { downloaded ->
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    downloadingIds.value = downloadingIds.value - key
+                    android.widget.Toast.makeText(
+                        context,
+                        if (downloaded.alreadyExisted) "已在本地曲库: " + r.title
+                        else "下载完成，已加入曲库: " + r.title,
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                    vm.refreshLibrary()
+                }
+            }.onFailure { e ->
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    downloadingIds.value = downloadingIds.value - key
+                    android.widget.Toast.makeText(context, "下载失败: " + e.message, android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
 
     var hasPermission by remember { mutableStateOf(hasAudioPermission(context)) }
     var query by remember { mutableStateOf("") }
@@ -267,7 +308,9 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val shuffle by vm.shuffle.collectAsState()
     val repeatMode by vm.repeatMode.collectAsState()
     val effectState by vm.effectState.collectAsState()
+    val customEffectProfiles by vm.customEffectProfiles.collectAsState()
     val favorites by vm.favorites.collectAsState()
+    val onlineSongs by vm.onlineSongs.collectAsState()
     val favOnly by vm.favOnly.collectAsState()
     val sortMode by vm.sortMode.collectAsState()
     val queue by vm.queue.collectAsState()
@@ -304,9 +347,6 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val onlineAutoCover by vm.onlineAutoCover.collectAsState()
     val onlineDetail by vm.onlineDetail.collectAsState()
     val onlineMatchUi by vm.onlineMatch.collectAsState()
-    val showTranslation by vm.showTranslation.collectAsState()
-    val onlineTranslation by vm.onlineTranslation.collectAsState()
-    val translationStatus by vm.translationStatus.collectAsState()
     val pauseOnBtDisconnect by vm.pauseOnBtDisconnect.collectAsState()
     val resumeOnBtReconnect by vm.resumeOnBtReconnect.collectAsState()
     val playError by vm.playError.collectAsState()
@@ -317,6 +357,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val subsonicPageSizeState by vm.subsonicPageSize.collectAsState()
     val homeRecommendations by vm.homeRecommendations.collectAsState()
     val continueSession by vm.continueSession.collectAsState()
+    val weeklyReport by vm.weeklyReport.collectAsState()
     // 首页分类跳曲库指定页（歌单 tab / 歌曲 tab）的请求计数，曲库据此切换
     var libraryTabRequest by remember { mutableStateOf(0 to 0) }
     var libraryAlbumRequest by remember { mutableStateOf(0L to 0) }
@@ -456,6 +497,16 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 overlayReturn = route
                                 route = Route.SubsonicBrowse
                             },
+                            favorites = favorites,
+                            onPlayNext = { song -> vm.playNext(song) },
+                            onToggleFavorite = { song -> vm.toggleFavorite(song) },
+                            onDownload = { song ->
+                                // 只有在线曲目会走到这里（长按菜单按 homeSongActions 门控）
+                                com.mucar.player.data.online.OnlineTrack.refOf(song)
+                                    ?.let { downloadOnline(it.toResult()) }
+                            },
+                            onPullRefresh = { vm.refreshHome() },
+                            weeklyReport = weeklyReport,
                             onRequestPermission = { permissionLauncher.launch(audioPermission()) },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -467,30 +518,13 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 requestNotificationPermission(context) { perm -> notificationLauncher.launch(perm) }
                                 vm.play(list, index)
                             },
-                            onPlayOnline = { url, title, artist, album, platform ->
-                                vm.playOnlineUrl(url, title, artist, album, platform)
+                            onPlayOnlineResults = { results, index ->
+                                requestNotificationPermission(context) { perm -> notificationLauncher.launch(perm) }
+                                vm.playOnlineResults(results, index)
                             },
-                            onDownload = { r ->
-                                dlScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                    runCatching {
-                                        com.mucar.player.data.online.OnlineDownloader.download(context,
-                                            com.mucar.player.data.online.OnlineDownloader.DownloadJob(
-                                                title = r.title, artist = r.artist, album = r.album,
-                                                durationMs = r.durationMs, sourceLabel = r.sourceLabel,
-                                                coverUrl = r.coverUrl, source = r,
-                                            )
-                                        )
-                                    }.onSuccess {
-                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                            android.widget.Toast.makeText(context, "下载完成: " + r.title, android.widget.Toast.LENGTH_SHORT).show()
-                                        }
-                                    }.onFailure { e ->
-                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                            android.widget.Toast.makeText(context, "下载失败: " + e.message, android.widget.Toast.LENGTH_LONG).show()
-                                        }
-                                    }
-                                }
-                            },
+                            onDownload = { r -> downloadOnline(r) },
+                            favorites = favorites,
+                            onToggleFavorite = { vm.toggleFavorite(it) },
                             modifier = Modifier.fillMaxSize(),
                         )
                         Route.Library -> Column(modifier = Modifier.fillMaxSize()) {
@@ -533,9 +567,12 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 onShuffleAll = { vm.playAllShuffled(songs) },
                                 onCreatePlaylist = { vm.createPlaylist(it) },
                                 onDeletePlaylist = { vm.deletePlaylist(it) },
-                                onPlayOnline = { url, title, artist, album, platform ->
-                                    vm.playOnlineUrl(url, title, artist, album, platform)
+                                onPlayOnlineResults = { results, index ->
+                                    requestNotificationPermission(context) { perm -> notificationLauncher.launch(perm) }
+                                    vm.playOnlineResults(results, index)
                                 },
+                                onDownloadOnline = { r -> downloadOnline(r) },
+                                onlineSongs = onlineSongs,
                                 tabRequest = libraryTabRequest,
                                 albumRequest = libraryAlbumRequest,
                                 artistRequest = libraryArtistRequest,
@@ -558,9 +595,6 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 onlineNote = if (onlineMatchUi.running) "正在联网匹配歌词 / 封面 / 详情..."
                                 else onlineMatchUi.note.ifBlank { onlineDetail?.note.orEmpty() },
                                 scrapeStatus = scrapeStatus,
-                                showTranslation = showTranslation,
-                                onlineTranslation = onlineTranslation,
-                                translationStatus = translationStatus,
                                 headsetButtons = headsetButtons,
                                 pauseOnBtDisconnect = pauseOnBtDisconnect,
                                 resumeOnBtReconnect = resumeOnBtReconnect,
@@ -576,6 +610,9 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 playbackSpeedDefault = playbackSpeedDefault,
                                 libraryHealth = libraryHealth,
                                 batchFill = batchFill,
+                                effectPresetName = effectState.profile.name,
+                                effectEnabled = effectState.enabled,
+                                subsonicPageSize = subsonicPageSizeState,
                             ),
                             events = SettingsEvents(
                                 onDynamicColor = { vm.setDynamicColor(it) },
@@ -590,11 +627,6 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 onOnlineAutoLyrics = { vm.setOnlineAutoLyrics(it) },
                                 onOnlineAutoCover = { vm.setOnlineAutoCover(it) },
                                 onRematchOnline = { vm.rematchOnline() },
-                                onShowTranslation = { vm.setShowTranslation(it) },
-                                onOnlineTranslation = { vm.setOnlineTranslation(it) },
-                                onConfirmModel = { vm.confirmModelDownload() },
-                                onDeclineModel = { vm.declineModelDownload() },
-                                onRetryTranslation = { vm.retryTranslation() },
                                 onHeadsetButtons = { vm.setHeadsetButtons(it) },
                                 onPauseOnBtDisconnect = { vm.setPauseOnBtDisconnect(it) },
                                 onResumeOnBtReconnect = { vm.setResumeOnBtReconnect(it) },
@@ -624,6 +656,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 onCancelLibraryHealthScan = { vm.cancelLibraryHealthScan() },
                                 onBatchFillMissing = { vm.batchFillMissing() },
                                 onCancelBatchFill = { vm.cancelBatchFill() },
+                                onSubsonicPageSize = { vm.setSubsonicPageSize(it) },
                             ),
                             onBack = {
                                 route = overlayReturn
@@ -788,6 +821,8 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
         when (route) {
             Route.Player -> NowPlayingScreen(
                 song = current,
+                effectsOff = !effectState.enabled &&
+                    !effectState.normalizationEnabled,
                 detailLine = onlineDetail?.let { d ->
                     if (d.year == null && d.genre == null) null
                     else listOfNotNull(d.year, d.genre).joinToString(" · ")
@@ -832,12 +867,6 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                     overlayReturn = Route.Player
                     route = Route.Settings
                 },
-                showTranslation = showTranslation,
-                onToggleTranslation = { vm.setShowTranslation(!showTranslation) },
-                translationStatus = translationStatus,
-                onConfirmModel = { vm.confirmModelDownload() },
-                onDeclineModel = { vm.declineModelDownload() },
-                onRetryTranslation = { vm.retryTranslation() },
                 commentsUi = commentsUi,
                 onLoadComments = { current?.let { vm.loadComments(it) } },
                 onRefreshComments = { vm.refreshComments() },
@@ -847,11 +876,18 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
 
             Route.Effects -> EffectsScreen(
                 state = effectState,
+                customProfiles = customEffectProfiles,
                 onSelectPreset = { vm.selectPreset(it) },
-                onCustom = { bass, mid, treble, surround, loudness ->
-                    vm.setCustom(bass, mid, treble, surround, loudness)
+                onEqBand = { index, db -> vm.setEqBand(index, db) },
+                onCustom = { bass, surround, reverb, loud ->
+                    vm.setEffectCustom(bass, surround, reverb, loud)
                 },
                 onToggleEnabled = { vm.setEffectsEnabled(it) },
+                onToggleNormalization = { vm.setNormalizationEnabled(it) },
+                onSaveCustom = { vm.saveCustomEffect(it) },
+                onDeleteCustom = { vm.deleteCustomEffect(it) },
+                onImportJson = { vm.importEffectProfiles(it) },
+                onExportJson = { vm.exportEffectJson() },
                 onBack = { route = overlayReturn },
             )
 

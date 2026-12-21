@@ -90,6 +90,10 @@ internal fun MainViewModel.sortList(list: List<Song>, mode: Int): List<Song> = w
 // ---------- 收藏 ----------
 
 fun MainViewModel.toggleFavorite(song: Song) {
+    if (com.mucar.player.data.online.OnlineTrack.isOnline(song)) {
+        com.mucar.player.data.online.OnlineTrackStore.remember(song)
+        _onlineSongs.value = com.mucar.player.data.online.OnlineTrackStore.load()
+    }
     _favorites.value = Prefs.toggleFavorite(song.id)
 }
 
@@ -110,6 +114,10 @@ fun MainViewModel.switchAccount(id: String, pin: String?): Boolean {
     _favorites.value = com.mucar.player.data.Prefs.favoriteIds()
     _playCounts.value = com.mucar.player.data.PlaylistStore.loadCounts()
     _recentIds.value = com.mucar.player.data.PlaylistStore.loadRecent()
+    // 周报按档案隔离：切档后立刻换成新档的听歌日志（待落盘段属于旧档，先丢弃防串档）
+    pendingListenMs = 0L
+    pendingListenArtist = ""
+    _weeklyReport.value = com.mucar.player.data.ListeningStore.report()
     viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
         _playlists.value = com.mucar.player.data.PlaylistStore.loadPlaylists()
     }

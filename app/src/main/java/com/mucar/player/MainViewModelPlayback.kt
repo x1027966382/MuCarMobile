@@ -67,7 +67,7 @@ internal fun MainViewModel.restoreLastSessionIfPossible() {
         restoredOnce = true
         return
     }
-    val library = _rawSongs.value
+    val library = (_rawSongs.value + _onlineSongs.value).distinctBy { it.id }
     if (library.isEmpty()) return // 曲库还没读到，等下一次
     restoredOnce = true
     val resolved = com.mucar.player.data.SessionResume.resolve(
@@ -100,14 +100,15 @@ internal fun MainViewModel.applySavedSession(
     // 先占住 mediaId，避免这次 setMediaItems 被当成「切歌」去加播放次数
     lastTransitionMediaId = songs[index].id.toString()
     artworkKey = null
-    player.setMediaItems(
-        songs.map { it.toMediaItem(com.mucar.player.data.online.OnlineStore.coverFile(getApplication(), it.id)) },
-        index,
-        pos,
-    )
+    player.setMediaItems(songs.map { mediaItemForSong(it) }, index, pos)
+    val currentOnline = com.mucar.player.data.online.OnlineTrack.isOnline(songs[index])
+    _isOnlinePlay.value = currentOnline
+    // 在线曲目也直接 prepare：DataSource 层懒解析直链，暂停态恢复同样能预热
     player.prepare()
     loadCurrentArtwork(songs[index])
     player.playWhenReady = autoPlay
+    if (currentOnline) ensureOnlineResolved(index, autoPlayAfter = autoPlay, startPositionMs = pos)
+    preResolveOnlineAround(index)
     // 恢复退出前的随机 / 循环模式。setMediaItems 已按 index+pos 定位好
     // 当前歌曲，这里再补上模式，避免 shuffle 影响「退出前那首」的定位。
     player.repeatMode = saved.repeat.coerceIn(
@@ -145,7 +146,7 @@ fun MainViewModel.resumeLastSession() {
         savedIndex = saved.index,
         currentId = saved.currentId,
         positionMs = saved.position,
-        library = _rawSongs.value,
+        library = (_rawSongs.value + _onlineSongs.value).distinctBy { it.id },
     ) ?: run {
         refreshContinueSession()
         return
@@ -164,7 +165,7 @@ internal fun MainViewModel.refreshContinueSession() {
             savedIndex = it.index,
             currentId = it.currentId,
             positionMs = it.position,
-            library = _rawSongs.value,
+            library = (_rawSongs.value + _onlineSongs.value).distinctBy { it.id },
         )?.let { r ->
             com.mucar.player.data.ContinueSession(
                 song = r.song,
@@ -199,8 +200,17 @@ fun MainViewModel.play(list: List<Song>, index: Int) {
     if (cleanList.isEmpty()) return
     val start = index.coerceIn(0, cleanList.lastIndex)
     playSession++ // 作废仍在进行的后台补全
+    onlineConsecutiveFailures = 0
+    cleanList.getOrNull(index.coerceIn(0, cleanList.lastIndex))?.let {
+        onlineRetryCounts.remove(it.id)
+        if (com.mucar.player.data.online.OnlineTrack.isOnline(it)) {
+            com.mucar.player.data.online.OnlineUrlCache.resetExclusions(it.uri)
+        }
+    }
     subsonicFillJob?.cancel()
 
+    com.mucar.player.data.online.OnlineTrackStore.rememberAll(cleanList)
+    _onlineSongs.value = com.mucar.player.data.online.OnlineTrackStore.load()
     record("开始播放: ${cleanList[start].title}(共 ${cleanList.size} 首，第 ${start + 1} 首)")
 
     _queue.value = cleanList
@@ -217,14 +227,17 @@ fun MainViewModel.play(list: List<Song>, index: Int) {
             song.copy(uri = wav?.toString() ?: song.uri)
         } else song
     }
-    player.setMediaItems(
-        playable.map { it.toMediaItem(com.mucar.player.data.online.OnlineStore.coverFile(app, it.id)) },
-        start,
-        0L,
-    )
+    player.setMediaItems(playable.map { mediaItemForSong(it) }, start, 0L)
+    val startOnline = com.mucar.player.data.online.OnlineTrack.isOnline(cleanList[start])
+    _isOnlinePlay.value = startOnline
     player.prepare()
+    if (startOnline && !com.mucar.player.data.online.OnlineUrlCache.isResolved(cleanList[start].uri)) {
+        _onlineStatus.value = "正在解析在线地址（多源竞速）..."
+    }
     loadCurrentArtwork(cleanList[start])
     player.playWhenReady = true
+    if (startOnline) ensureOnlineResolved(start, autoPlayAfter = true)
+    preResolveOnlineAround(start)
 
     // 立刻落盘：万一进程马上被回收，下次打开也能恢复这首歌
     SessionState.save(player, force = true)
@@ -310,56 +323,195 @@ fun MainViewModel.stopOnline() {
 /** 3.4.17：在线/本地播放切换按钮 */
 fun MainViewModel.toggleOnline() {
     val song = _queue.value.getOrNull(_index.value) ?: return
+    // 队列内在线曲目本身就是在线播放，旧的单曲切换会毁队列，直接忽略
+    if (com.mucar.player.data.online.OnlineTrack.isOnline(song)) return
     if (_isOnlinePlay.value) stopOnline()
     else playOnline(song)
 }
 
-/** 3.4.19：播放网络搜索结果的在线直链 */
+/** 兼容旧调用：已解析直链也进统一队列（收藏/最近播放可用）。 */
 fun MainViewModel.playOnlineUrl(url: String, title: String, artist: String, album: String, platform: String = "") {
-    _onlineStatus.value = "正在播放网络歌曲..."
-    record("网络搜索: $title 播放中")
-    onlineJob?.cancel()
-    onlineJob = viewModelScope.launch {
-        val item = androidx.media3.common.MediaItem.Builder()
-            .setUri(url)
-            .setMediaId("netsearch-" + System.currentTimeMillis())
-            .setMediaMetadata(
-                androidx.media3.common.MediaMetadata.Builder()
-                    .setTitle(title)
-                    .setArtist(artist)
-                    .setAlbumTitle(album)
-                    .build(),
-            )
-            .build()
-        com.mucar.player.player.CrossfadeEngine.cancel()
-        player.setMediaItem(item)
+    val result = com.mucar.player.data.online.OnlineSearch.Result(
+        source = com.mucar.player.data.online.SourceIds.QQ,
+        sourceLabel = platform.ifBlank { "在线" },
+        songId = title + "|" + artist,
+        songmid = "",
+        title = title, artist = artist, album = album,
+        durationMs = 0L, coverUrl = null,
+    )
+    val song = com.mucar.player.data.online.OnlineTrackRef.fromResult(result).toSong()
+    com.mucar.player.data.online.OnlineUrlCache.seed(song.uri, com.mucar.player.data.online.ResolvedOnline(
+        url = url, platformLabel = platform.ifBlank { "在线" },
+        scriptName = "JS 音源", attemptKey = "legacy|${song.id}",
+    ))
+    play(listOf(song), 0)
+}
+
+/** 在线/本地统一 MediaItem：在线未解析时用占位 URI，解析后 replaceMediaItem 换直链。 */
+internal fun MainViewModel.mediaItemForSong(song: Song): MediaItem {
+    val ref = com.mucar.player.data.online.OnlineTrack.refOf(song)
+        ?: return song.toMediaItem(
+            com.mucar.player.data.online.OnlineStore.coverFile(getApplication(), song.id)
+        )
+    return MediaItem.Builder()
+        .setUri(song.uri)
+        .setMediaId(song.id.toString())
+        .setMediaMetadata(
+            MediaMetadata.Builder()
+                .setTitle(song.title)
+                .setArtist(song.artist)
+                .setAlbumTitle(song.album)
+                .setAlbumArtist(song.artist)
+                .setArtworkUri(ref.coverUrl?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) })
+                .setIsBrowsable(false)
+                .setIsPlayable(true)
+                .build()
+        )
+        .build()
+}
+
+/** 搜索结果整队播放：在线歌曲与本地歌曲同队列，可下一首/收藏/最近播放。 */
+fun MainViewModel.playOnlineResults(
+    results: List<com.mucar.player.data.online.OnlineSearch.Result>,
+    index: Int,
+) {
+    if (results.isEmpty()) return
+    val songs = results.map {
+        com.mucar.player.data.online.OnlineTrackRef.fromResult(it).toSong()
+    }
+    play(songs, index)
+}
+
+/** 预热队列某首在线歌的直链缓存（与 DataSource loader 共用单飞，不替换 MediaItem）。 */
+internal fun MainViewModel.ensureOnlineResolved(
+    index: Int,
+    autoPlayAfter: Boolean,
+    startPositionMs: Long = 0L,
+) {
+    val song = _queue.value.getOrNull(index) ?: return
+    val ref = com.mucar.player.data.online.OnlineTrack.refOf(song) ?: return
+    if (com.mucar.player.data.online.OnlineUrlCache.isResolved(song.uri)) {
+        if (index == _index.value) {
+            val resolved = com.mucar.player.data.online.OnlineUrlCache.peek(song.uri)
+            if (resolved != null) {
+                _onlineStatus.value = "在线播放 · ${resolved.platformLabel} · ${resolved.scriptName}"
+            }
+        }
+        return
+    }
+    if (!com.mucar.player.data.online.OnlineSearch.hasUsableScript()) {
+        if (index == _index.value) {
+            _onlineStatus.value = "未导入/启用 JS 音源：到 设置 → 媒体库 → JS 音源 导入脚本后即可在线播放"
+        }
+        return
+    }
+    if (index == _index.value) _onlineStatus.value = "正在解析在线地址（多源竞速）..."
+    viewModelScope.launch {
+        val resolved = com.mucar.player.data.online.OnlineUrlCache.resolve(ref)
+        if (_queue.value.getOrNull(_index.value)?.id != song.id) return@launch
+        if (resolved == null) {
+            _onlineStatus.value = "所有音源都未解析到可用地址，可换一首或检查 JS 音源"
+            record("在线播放解析失败: ${song.title}")
+        } else {
+            _isOnlinePlay.value = true
+            _onlineStatus.value = "在线播放 · ${resolved.platformLabel} · ${resolved.scriptName}"
+            record("在线播放: ${song.title} 已连接(${resolved.scriptName}/${resolved.platformLabel})")
+        }
+    }
+}
+
+/** 提前解析下一首在线歌，避免自动切歌时才等脚本（切歌不卡优先）。 */
+internal fun MainViewModel.preResolveOnlineAround(index: Int) {
+    val next = _queue.value.getOrNull(index + 1) ?: return
+    if (com.mucar.player.data.online.OnlineTrack.isOnline(next)) {
+        ensureOnlineResolved(index + 1, autoPlayAfter = false)
+    }
+}
+
+/**
+ * 在线直链播放中途失效（403/过期/断流）自动换源：排除刚失败的尝试，
+ * 重新 prepare 从原进度续播，DataSource 会竞速解析下一个源。
+ * 单曲最多重试 3 轮；耗尽后跳下一首，连续失败 3 首则停下报错防无限跳歌。
+ * 暂停态出错不换源不跳歌（开机恢复没网时不自动跳走）。
+ */
+internal fun MainViewModel.retryOnlineAfterError(error: PlaybackException): Boolean {
+    val index = _index.value
+    val song = _queue.value.getOrNull(index) ?: return false
+    if (!com.mucar.player.data.online.OnlineTrack.isOnline(song)) return false
+    if (!player.playWhenReady) return false
+    val retries = (onlineRetryCounts[song.id] ?: 0) + 1
+    if (retries > 3) {
+        onlineConsecutiveFailures++
+        if (onlineConsecutiveFailures >= 3 || !player.hasNextMediaItem()) {
+            _onlineStatus.value = "在线播放连续失败，已停止自动跳歌"
+            return false
+        }
+        _onlineStatus.value = "「${song.title}」所有音源失败，跳到下一首"
+        record("在线播放跳过: ${song.title}")
+        player.seekToNextMediaItem()
         player.prepare()
         player.playWhenReady = true
-        _isOnlinePlay.value = true
-        _onlineStatus.value = if (platform.isNotBlank()) "在线播放 · $platform" else "在线播放 · 网络搜索"
+        return true
     }
+    onlineRetryCounts[song.id] = retries
+    com.mucar.player.data.online.OnlineUrlCache.invalidate(song.uri)
+    val pos = player.currentPosition.coerceAtLeast(0L)
+    _onlineStatus.value = "直链失效，正在换源重试（$retries/3）..."
+    record("在线直链失效换源: ${song.title} 第 $retries 次 code=${error.errorCode}")
+    com.mucar.player.player.CrossfadeEngine.cancel()
+    ensureOnlineResolved(index, autoPlayAfter = true, startPositionMs = pos)
+    player.seekTo(index, pos)
+    player.prepare()
+    player.playWhenReady = true
+    return true
 }
 
 /** 下一首播放：插到当前歌曲后面，不打断正在播放的这首（参考 MusicFree） */
 fun MainViewModel.playNext(song: Song) {
+    val existing = _queue.value.indexOfFirst { it.id == song.id }
+    if (existing >= 0 && existing != _index.value) {
+        // 已在队列：移到下一首位置，避免同 mediaId 两份导致计数/衔接混乱
+        val q = _queue.value.toMutableList()
+        val moved = q.removeAt(existing)
+        val insertAt = (_index.value + 1).coerceAtMost(q.size)
+        q.add(insertAt, moved)
+        _queue.value = q
+        if (existing < player.mediaItemCount) {
+            player.moveMediaItem(existing, insertAt)
+        }
+        return
+    }
     val at = if (player.mediaItemCount == 0) 0 else player.currentMediaItemIndex + 1
-    player.addMediaItems(
-        at,
-        listOf(song.toMediaItem(com.mucar.player.data.online.OnlineStore.coverFile(getApplication(), song.id))),
-    )
+    if (com.mucar.player.data.online.OnlineTrack.isOnline(song)) {
+        com.mucar.player.data.online.OnlineTrackStore.remember(song)
+        _onlineSongs.value = com.mucar.player.data.online.OnlineTrackStore.load()
+    }
+    player.addMediaItems(at, listOf(mediaItemForSong(song)))
 
     val q = _queue.value.toMutableList()
     val insertAt = if (q.isEmpty()) 0 else (_index.value + 1).coerceAtMost(q.size)
     q.add(insertAt, song)
     _queue.value = q
     if (_index.value < 0) _index.value = 0
+    if (com.mucar.player.data.online.OnlineTrack.isOnline(song)) {
+        ensureOnlineResolved(at, autoPlayAfter = false)
+    }
 }
 
 fun MainViewModel.jumpTo(index: Int) {
     if (index in 0 until player.mediaItemCount) {
         com.mucar.player.player.CrossfadeEngine.cancel()
         player.seekTo(index, 0L)
-        player.play()
+        val song = _queue.value.getOrNull(index)
+        if (song != null && com.mucar.player.data.online.OnlineTrack.isOnline(song) &&
+            !com.mucar.player.data.online.OnlineUrlCache.isResolved(song.uri)
+        ) {
+            player.playWhenReady = true
+            ensureOnlineResolved(index, autoPlayAfter = true)
+        } else {
+            player.play()
+        }
+        preResolveOnlineAround(index)
     }
 }
 
@@ -368,7 +520,14 @@ fun MainViewModel.togglePlay() {
     com.mucar.player.player.CrossfadeEngine.cancel()
     // 耳机单击是延迟执行的，界面上刚点过就别让那一击再补一次
     com.mucar.player.player.MediaButtons.cancelPending()
-    if (player.isPlaying) {
+    val current = _queue.value.getOrNull(_index.value)
+    if (!player.isPlaying && current != null &&
+        com.mucar.player.data.online.OnlineTrack.isOnline(current) &&
+        !com.mucar.player.data.online.OnlineUrlCache.isResolved(current.uri)
+    ) {
+        player.playWhenReady = true
+        ensureOnlineResolved(_index.value, autoPlayAfter = true)
+    } else if (player.isPlaying) {
         player.pause()
         // 手动暂停就把进度存下来：很多人是「暂停 → 划掉 App」
         SessionState.save(player, force = true)
@@ -454,15 +613,49 @@ fun MainViewModel.cancelSleepTimer() {
 
 fun MainViewModel.selectPreset(presetId: String) = effects.selectPreset(presetId)
 
-fun MainViewModel.setCustom(
-    bass: Int? = null,
-    mid: Int? = null,
-    treble: Int? = null,
+fun MainViewModel.setEqBand(index: Int, db: Float) = effects.setEqBand(index, db)
+
+fun MainViewModel.setEffectCustom(
+    bassBoost: Int? = null,
     surround: Int? = null,
-    loudness: Int? = null,
-) = effects.setCustom(bass, mid, treble, surround, loudness)
+    reverb: Int? = null,
+    loudnessCompensation: Int? = null,
+) = effects.setCustom(bassBoost, surround, reverb, loudnessCompensation)
 
 fun MainViewModel.setEffectsEnabled(enabled: Boolean) = effects.setEnabled(enabled)
+
+fun MainViewModel.setNormalizationEnabled(enabled: Boolean) {
+    effects.setNormalizationEnabled(enabled)
+    currentSong.value?.let { applyNormalizationFor(it) }
+        ?: run { com.mucar.player.player.PlayerHolder.gainProcessor.baseGain = 1f }
+}
+
+/**
+ * 响度均衡：为当前曲请求基础增益。缓存命中立即生效；
+ * 未命中先 1f 播放、后台分析完再平滑下发，绝不阻塞切歌。
+ */
+fun MainViewModel.applyNormalizationFor(song: Song) {
+    val processor = com.mucar.player.player.PlayerHolder.gainProcessor
+    if (!effects.state.value.normalizationEnabled) {
+        processor.baseGain = 1f
+        return
+    }
+    val songId = song.id
+    com.mucar.player.audio.LoudnessNormalizer.requestGain(
+        getApplication(), song.uri,
+    ) { gain ->
+        // 分析期间切走了就作废，避免把上一首的增益套到新歌上
+        if (currentSong.value?.id == songId) processor.baseGain = gain
+    }
+}
+
+fun MainViewModel.saveCustomEffect(name: String) = effects.saveCustomProfile(name)
+
+fun MainViewModel.deleteCustomEffect(id: String) = effects.deleteCustomProfile(id)
+
+fun MainViewModel.importEffectProfiles(json: String): Int = effects.importProfiles(json)
+
+fun MainViewModel.exportEffectJson(): String = effects.exportCurrentJson()
 
 // ---------- 主题 ----------
 

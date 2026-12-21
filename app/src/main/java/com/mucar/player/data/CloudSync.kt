@@ -12,7 +12,7 @@ import java.io.File
  * 私人云盘（借鉴弥音「云盘」，但落地为纯本地/外接存储同步，无第三方云、无登录）。
  *
  * 用 SAF 选一个目录（内置私有目录外的共享区 / U 盘 / SD / 已挂载网盘），把：
- * - 下载的歌曲(cacheDir/downloads)
+ * - 下载的歌曲(filesDir/downloads)
  * - 歌单 + 收藏 + 播放历史 + 设置（用现成 DataMigration 备份）
  * 同步进去，带 .sync_manifest.json 记录已同步项与大小，支持增量（只拷新增/变化）、
  * 断点清单（中断后下次续传）。这是「个人自用的私人云盘」，数据完全自己掌控。
@@ -78,7 +78,7 @@ object CloudSync {
         // 1) 歌曲
         val musicDir = ensureSubDir(context, treeUri, MUSIC_DIR)
         if (musicDir != null) {
-            val dlDir = File(context.cacheDir, "downloads")
+            val dlDir = File(context.filesDir, "downloads")
             val files = dlDir.listFiles()?.filter { it.isFile } ?: emptyList()
             val childUri = DocumentsContract.buildChildDocumentsUriUsingTree(
                 treeUri, DocumentsContract.getTreeDocumentId(musicDir),

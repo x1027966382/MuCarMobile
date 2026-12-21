@@ -17,15 +17,13 @@ import java.net.URL
  *
  * ## 为什么要接它（GitHub 调研 + 本机实测）
  *
- *   理由是译文主观、审核成本高、且属于衍生作品。所以译文只能另找源。
  * - [dsh-music-player 可行性报告](https://github.com/kendu76/dsh-music-player/blob/main/docs/netease-integration-research.md)：
  *   `GET /api/song/lyric?id=&lv=-1&kv=-1&tv=-1` 匿名可拿 `lrc.lyric`（原文）、
- *   `tlyric.lyric`（逐句翻译）、`romalrc.lyric`（罗马音），「歌词是所有能力里最稳定的一类，
+ *   「歌词是所有能力里最稳定的一类，
  *   无频控级反爬、无需登录」。
  * - [StarryPlayer 插件文档](https://github.com/Mrs4s/StarryPlayer/blob/main/docs/plugin-development.md)：
- *   译文的通行契约是**独立带时间戳的 LRC**（`translation?` 字段），不是把两语塞进同一行。
  * - 本机实测：`ブルーバード いきものがかり` → `id=718765`、218453ms（本地 218613ms，差 160ms），
- *   返回 39 行原文 + 36 行中文译文，时间戳逐行对齐；`/api/song/detail` 可取 600×600 封面。
+ *   返回 39 行原文歌词；`/api/song/detail` 可取 600×600 封面。
  *
  * ## 使用边界
  *
@@ -62,14 +60,7 @@ object NeteaseStore {
 
     data class SearchOutcome(val hit: SongHit?, val note: String, val score: Int = 0)
 
-    data class LyricResult(
-        /** 原文 LRC */
-        val lrc: String?,
-        /** 翻译 LRC：独立时间轴，逐句与原文对应 */
-        val translation: String?,
-        /** 罗马音 LRC（本版暂不展示，留作后续） */
-        val romanization: String?,
-    )
+    data class LyricResult(val lrc: String?)
 
     /**
      * 按「歌名 + 歌手」搜一首歌。手动匹配时可用 [queryTitle]/[queryArtist] 覆盖检索词。
@@ -231,7 +222,7 @@ object NeteaseStore {
         return best to bestScore
     }
 
-    /** 取原文 / 翻译 / 罗马音三份独立 LRC；网络失败返回 null（不伪装成「没有歌词」） */
+    /** 取原文 LRC；网络失败返回 null（不伪装成「没有歌词」） */
     suspend fun lyric(id: Long): LyricResult? {
         if (id <= 0L) return null
         val body = httpGet(
@@ -240,7 +231,7 @@ object NeteaseStore {
         val o = runCatching { JSONObject(body) }.getOrNull() ?: return null
         fun text(key: String): String? =
             o.optJSONObject(key)?.optString("lyric", "")?.takeIf { it.isNotBlank() }
-        return LyricResult(text("lrc"), text("tlyric"), text("romalrc"))
+        return LyricResult(text("lrc"))
     }
 
     /**

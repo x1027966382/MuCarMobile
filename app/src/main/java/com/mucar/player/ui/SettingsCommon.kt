@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -95,6 +96,12 @@ import kotlinx.coroutines.launch
 
 /** 设置搜索跳转的高亮锚点（SettingsScreen 提供，数秒后自动清除）。 */
 internal val LocalSettingsHighlight = compositionLocalOf<String?> { null }
+
+/**
+ * 最近使用记录器（SettingsScreen 提供）：带 anchor 的行被改动/打开时调用，
+ * 首页「最近使用」据此置顶。默认空实现，预览/测试不落盘。
+ */
+internal val LocalSettingsRecentRecorder = compositionLocalOf<(String) -> Unit> { {} }
 
 /**
  * 搜索锚点：anchor 与 LocalSettingsHighlight 一致时高亮本行并滚动到可见区。
@@ -206,10 +213,22 @@ internal fun SettingsCard(cardColor: Color, content: @Composable () -> Unit) {
 
 /** 一级/二级页面之间的导航入口（带右箭头） */
 @Composable
-internal fun NavRow(icon: ImageVector, title: String, subtitle: String, anchor: String? = null, onClick: () -> Unit) {
+internal fun NavRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    value: String? = null,
+    anchor: String? = null,
+    onClick: () -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
+    val recordRecent = LocalSettingsRecentRecorder.current
     Row(
-        modifier = Modifier.fillMaxWidth().settingsAnchor(anchor).clickable(onClick = onClick)
+        modifier = Modifier.fillMaxWidth().settingsAnchor(anchor)
+            .clickable {
+                anchor?.let(recordRecent)
+                onClick()
+            }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -225,15 +244,38 @@ internal fun NavRow(icon: ImageVector, title: String, subtitle: String, anchor: 
             Text(title, style = MaterialTheme.typography.bodyLarge, color = cs.onBackground)
             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
         }
+        if (!value.isNullOrBlank()) {
+            Spacer(Modifier.width(10.dp))
+            SettingsValueText(value)
+        }
+        Spacer(Modifier.width(4.dp))
         Icon(Icons.Rounded.ChevronRight, contentDescription = null,
             tint = cs.onSurfaceVariant, modifier = Modifier.size(20.dp))
     }
 }
 
+/** 列表行右侧当前值（iOS 风格灰字，单色不抢标题）。 */
+@Composable
+internal fun SettingsValueText(value: String) {
+    Text(
+        text = value,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.widthIn(max = 150.dp),
+    )
+}
+
 @Composable
 internal fun ToggleRow(title: String, subtitle: String, checked: Boolean, anchor: String? = null, onChange: (Boolean) -> Unit) {
+    val recordRecent = LocalSettingsRecentRecorder.current
+    val change: (Boolean) -> Unit = { v ->
+        anchor?.let(recordRecent)
+        onChange(v)
+    }
     Row(
-        modifier = Modifier.fillMaxWidth().settingsAnchor(anchor).clickable { onChange(!checked) }
+        modifier = Modifier.fillMaxWidth().settingsAnchor(anchor).clickable { change(!checked) }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -243,14 +285,26 @@ internal fun ToggleRow(title: String, subtitle: String, checked: Boolean, anchor
             Text(subtitle, style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        BrandSwitch(checked = checked, onCheckedChange = onChange)
+        BrandSwitch(checked = checked, onCheckedChange = change)
     }
 }
 
 @Composable
-internal fun ActionRow(icon: ImageVector, title: String, subtitle: String, anchor: String? = null, onClick: () -> Unit) {
+internal fun ActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    value: String? = null,
+    anchor: String? = null,
+    onClick: () -> Unit,
+) {
+    val recordRecent = LocalSettingsRecentRecorder.current
     Row(
-        modifier = Modifier.fillMaxWidth().settingsAnchor(anchor).clickable(onClick = onClick)
+        modifier = Modifier.fillMaxWidth().settingsAnchor(anchor)
+            .clickable {
+                anchor?.let(recordRecent)
+                onClick()
+            }
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -263,11 +317,15 @@ internal fun ActionRow(icon: ImageVector, title: String, subtitle: String, ancho
                 modifier = Modifier.size(20.dp))
         }
         Spacer(Modifier.width(14.dp))
-        Column {
+        Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onBackground)
             Text(subtitle, style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (!value.isNullOrBlank()) {
+            Spacer(Modifier.width(10.dp))
+            SettingsValueText(value)
         }
     }
 }

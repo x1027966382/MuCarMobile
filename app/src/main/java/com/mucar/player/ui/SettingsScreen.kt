@@ -45,6 +45,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import com.mucar.player.ui.theme.MToken
 import com.mucar.player.ui.theme.hyperOsTopSafe
 
@@ -70,6 +72,47 @@ fun SettingsScreen(
     val card = MaterialTheme.colorScheme.surface
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var highlightAnchor by remember { mutableStateOf<String?>(null) }
+    val ctx = LocalContext.current
+    // 当前值展示用：玻璃/JS 开关不在 SettingsState 里，每次重组直读，
+    // 从子页改完返回首页立刻是新值（SP 读取很便宜）
+    val glassEnabled = com.mucar.player.ui.glass.GlassConfig.enabled(ctx)
+    val jsEnabled = com.mucar.player.data.Prefs.jsSourceEnabled
+    val versionName = remember(ctx) {
+        runCatching {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+        }.getOrNull() ?: ""
+    }
+    // 最近使用：改动/打开带 anchor 的设置项时记录，首页置顶（最多 5 条）
+    val validAnchors = remember { SettingsSearch.entries.map { it.anchor }.toSet() }
+    var recentAnchors by remember {
+        mutableStateOf(
+            SettingsRecent.parse(
+                com.mucar.player.data.Prefs.recentSettingsAnchorsRaw, validAnchors,
+            ),
+        )
+    }
+    val recordRecent: (String) -> Unit = { anchor ->
+        val next = SettingsRecent.push(recentAnchors, anchor, validAnchors)
+        if (next != recentAnchors) {
+            recentAnchors = next
+            com.mucar.player.data.Prefs.recentSettingsAnchorsRaw =
+                SettingsRecent.serialize(next)
+        }
+    }
+    // 搜索/最近使用共用跳转：子页先经父页入栈，返回路径才自然
+    val navigateToEntry: (SettingsSearch.Entry) -> Unit = { entry ->
+        recordRecent(entry.anchor)
+        highlightAnchor = entry.anchor
+        searchQuery = ""
+        val parent = when (entry.page) {
+            SettingsPage.Lockscreen, SettingsPage.Notification -> SettingsPage.Lyrics
+            SettingsPage.Online, SettingsPage.JsSource -> SettingsPage.Library
+            else -> null
+        }
+        var next = stack
+        if (parent != null) next = SettingsNav.push(next, parent)
+        updateStack(SettingsNav.push(next, entry.page))
+    }
     // 高亮只闪几秒，之后清除，避免用户自己逛回来还亮着
     LaunchedEffect(highlightAnchor) {
         if (highlightAnchor != null) {
@@ -82,7 +125,10 @@ fun SettingsScreen(
         updateStack(SettingsNav.pop(stack))
     }
 
-    CompositionLocalProvider(LocalSettingsHighlight provides highlightAnchor) {
+    CompositionLocalProvider(
+        LocalSettingsHighlight provides highlightAnchor,
+        LocalSettingsRecentRecorder provides recordRecent,
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -143,63 +189,75 @@ fun SettingsScreen(
                             )
                         } else {
                             results.forEachIndexed { i, entry ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth()
-                                        .clickable {
-                                            highlightAnchor = entry.anchor
-                                            searchQuery = ""
-                                            // 子页（锁屏/在线等）要先经父页入栈，返回路径才自然
-                                            val parent = when (entry.page) {
-                                                SettingsPage.Lockscreen, SettingsPage.Notification ->
-                                                    SettingsPage.Lyrics
-                                                SettingsPage.Online, SettingsPage.JsSource ->
-                                                    SettingsPage.Library
-                                                else -> null
-                                            }
-                                            var next = stack
-                                            if (parent != null) next = SettingsNav.push(next, parent)
-                                            updateStack(SettingsNav.push(next, entry.page))
-                                        }
-                                        .padding(horizontal = 16.dp, vertical = 13.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(entry.title,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = MaterialTheme.colorScheme.onBackground)
-                                        Text(entry.page.title,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    Icon(Icons.Rounded.ChevronRight, contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp))
-                                }
+                                SettingsEntryRow(
+                                    entry = entry,
+                                    value = SettingsValues.valueFor(
+                                        entry.anchor, state, glassEnabled, jsEnabled, versionName,
+                                    ),
+                                ) { navigateToEntry(entry) }
                                 if (i < results.lastIndex) ThinDivider()
                             }
                         }
                     }
                 }
+                if (searchQuery.isBlank() && recentAnchors.isNotEmpty()) {
+                    SectionHeader("最近使用")
+                    SettingsCard(cardColor = card) {
+                        val recentEntries = recentAnchors.mapNotNull { anchor ->
+                            SettingsSearch.entries.firstOrNull { it.anchor == anchor }
+                        }
+                        recentEntries.forEachIndexed { i, entry ->
+                            SettingsEntryRow(
+                                entry = entry,
+                                value = SettingsValues.valueFor(
+                                    entry.anchor, state, glassEnabled, jsEnabled, versionName,
+                                ),
+                            ) { navigateToEntry(entry) }
+                            if (i < recentEntries.lastIndex) ThinDivider()
+                        }
+                        ThinDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    recentAnchors = emptyList()
+                                    com.mucar.player.data.Prefs
+                                        .recentSettingsAnchorsRaw = ""
+                                }
+                                .padding(horizontal = 16.dp, vertical = 11.dp),
+                        ) {
+                            Text(
+                                "清除最近使用",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
                 SectionHeader("设置分类")
                 SettingsCard(cardColor = card) {
-                    NavRow(Icons.Rounded.Palette, "外观", "纯黑 · 取色 · 玻璃 · 歌词颜色") {
+                    NavRow(Icons.Rounded.Palette, "外观", "纯黑 · 取色 · 玻璃 · 歌词颜色",
+                        value = SettingsValues.appearanceSummary(state, glassEnabled)) {
                         updateStack(SettingsNav.push(stack, SettingsPage.Appearance))
                     }
                     ThinDivider()
-                    NavRow(Icons.Rounded.PlayArrow, "播放", "恢复播放 · 耳机蓝牙 · 衔接与智能混音") {
+                    NavRow(Icons.Rounded.PlayArrow, "播放", "恢复播放 · 耳机蓝牙 · 衔接与智能混音",
+                        value = SettingsValues.playbackSummary(state)) {
                         updateStack(SettingsNav.push(stack, SettingsPage.Playback))
                     }
                     ThinDivider()
-                    NavRow(Icons.Rounded.Lyrics, "歌词与通知", "逐字歌词 · 翻译 · 锁屏通知 · 超级岛") {
+                    NavRow(Icons.Rounded.Lyrics, "歌词与通知", "逐字歌词 · 内嵌歌词 · 锁屏通知 · 超级岛",
+                        value = SettingsValues.lyricsSummary(state)) {
                         updateStack(SettingsNav.push(stack, SettingsPage.Lyrics))
                     }
                     ThinDivider()
-                    NavRow(Icons.Rounded.LibraryMusic, "媒体库", "扫描 · 在线补全 · JS 音源") {
+                    NavRow(Icons.Rounded.LibraryMusic, "媒体库", "扫描 · 在线补全 · JS 音源",
+                        value = SettingsValues.librarySummary(state, jsEnabled)) {
                         updateStack(SettingsNav.push(stack, SettingsPage.Library))
                     }
                 }
                 SettingsCard(cardColor = card) {
-                    NavRow(Icons.Rounded.Lan, "网络与存储", "Navidrome 直连 · 缓存管理") {
+                    NavRow(Icons.Rounded.Lan, "网络与存储", "Navidrome 直连 · 存储占用 · 下载管理",
+                        value = SettingsValues.networkSummary(state)) {
                         updateStack(SettingsNav.push(stack, SettingsPage.Network))
                     }
                     ThinDivider()
@@ -207,7 +265,8 @@ fun SettingsScreen(
                         updateStack(SettingsNav.push(stack, SettingsPage.Diagnostics))
                     }
                     ThinDivider()
-                    NavRow(Icons.Rounded.Info, "关于", "版本信息 · 本版更新") {
+                    NavRow(Icons.Rounded.Info, "关于", "版本信息 · 更新日志 · 检查更新",
+                        value = if (versionName.isBlank()) null else "v$versionName") {
                         updateStack(SettingsNav.push(stack, SettingsPage.About))
                     }
                 }
@@ -235,5 +294,45 @@ fun SettingsScreen(
 
         Spacer(Modifier.height(24.dp))
     }
+    }
+}
+
+/** 搜索结果 / 最近使用共用行：标题 + 所属分类，右侧当前值 + 箭头。 */
+@Composable
+private fun SettingsEntryRow(
+    entry: SettingsSearch.Entry,
+    value: String?,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                entry.title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                entry.page.title,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (!value.isNullOrBlank()) {
+            Spacer(Modifier.width(10.dp))
+            SettingsValueText(value)
+        }
+        Spacer(Modifier.width(4.dp))
+        Icon(
+            Icons.Rounded.ChevronRight, contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }

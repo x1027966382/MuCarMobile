@@ -43,8 +43,20 @@ object XiaomiFocus {
         method.invoke(null, "persist.sys.feature.island", false) as? Boolean ?: false
     }.getOrDefault(false)
 
-    /** 本应用是否被系统授予「焦点通知」权限（耗时，别在主线程频繁调） */
-    fun hasFocusPermission(context: Context): Boolean = runCatching {
+    @Volatile private var permissionCacheAt = 0L
+    @Volatile private var permissionCache = false
+
+    /** 本应用是否被系统授予「焦点通知」权限（60s 缓存，通知构建路径可安全调用） */
+    fun hasFocusPermission(context: Context): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - permissionCacheAt < 60_000L && permissionCacheAt != 0L) return permissionCache
+        val result = queryFocusPermission(context)
+        permissionCache = result
+        permissionCacheAt = now
+        return result
+    }
+
+    private fun queryFocusPermission(context: Context): Boolean = runCatching {
         val uri = Uri.parse("content://miui.statusbar.notification.public")
         val extras = Bundle().apply { putString("package", context.packageName) }
         val bundle = context.contentResolver.call(uri, "canShowFocus", null, extras)

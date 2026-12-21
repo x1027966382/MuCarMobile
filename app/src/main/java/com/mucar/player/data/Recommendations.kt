@@ -54,6 +54,8 @@ object Recommendations {
      */
     fun computeHome(
         songs: List<Song>,
+        /** 在线曲目：只并入最近/最常/统计，不进每日推荐/场景/专辑（albumId=0 会塌成一张专辑）。 */
+        extraSongs: List<Song> = emptyList(),
         playCounts: Map<Long, Int>,
         recentIds: List<Long>,
         favorites: Set<Long>,
@@ -68,8 +70,8 @@ object Recommendations {
         scene = scenePlaylist(songs, playCounts, recentIds, favorites, hourOfDay, weatherCode, weatherTempC, nowSec = nowSec),
         recentAlbums = recentAlbums(songs, limit = 12),
         topArtists = topArtists(songs, playCounts, limit = 12),
-        recent = recent(songs, recentIds, limit = 20),
-        mostPlayed = mostPlayed(songs, playCounts, limit = 20),
+        recent = recent((songs + extraSongs).distinctBy { it.id }, recentIds, limit = 20),
+        mostPlayed = mostPlayed((songs + extraSongs).distinctBy { it.id }, playCounts, limit = 20),
         freshlyAdded = freshlyAdded(songs, playCounts, limit = 20),
         surprise = surprise(songs, limit = 20, salt = surpriseSalt),
         stats = stats(songs, playCounts, favorites),

@@ -32,9 +32,20 @@ import java.util.concurrent.atomic.AtomicLong
 @UnstableApi
 class GainAudioProcessor : BaseAudioProcessor() {
 
-    /** 目标增益，主线程写：0f 静音 / 1f 原音量 */
+    /** 交叉淡化增益，主线程写：0f 静音 / 1f 原音量 */
     @Volatile
     var gain: Float = 1f
+
+    /**
+     * 响度归一化基础增益（与淡化增益相乘）：1f 不调整，最高约 +6dB。
+     * 主、次播放器各一份，分别对应当前曲与下一曲，交接前后音量一致。
+     */
+    @Volatile
+    var baseGain: Float = 1f
+        set(value) { field = value.coerceIn(0.1f, 2.5f) }
+
+    /** 当前有效增益 = 淡化 × 基础 */
+    val effectiveGain: Float get() = (gain * baseGain).coerceIn(0f, 2.5f)
 
     /** 诊断用：最近一次配置的输入格式描述 */
     @Volatile
@@ -60,7 +71,7 @@ class GainAudioProcessor : BaseAudioProcessor() {
     /** 立即生效（静音 / 复位 / 启动前调用），跳过块内平滑 */
     fun snapTo(value: Float) {
         gain = value.coerceIn(0f, 1f)
-        appliedGain = gain
+        appliedGain = effectiveGain
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -69,7 +80,7 @@ class GainAudioProcessor : BaseAudioProcessor() {
             inputAudioFormat.channelCount + "ch " + encodingName(encoding)
         statConfigured.incrementAndGet()
         // 新格式开始时就对齐到当前目标，避免配置后第一帧沿用旧增益。
-        appliedGain = gain
+        appliedGain = effectiveGain
         // 必须返回「新对象」：isActive() 判定的是
         // pendingOutputAudioFormat != AudioFormat.NOT_SET，返回同值新对象才会被
         // 判定为活跃；值保持不变表示只改数据、不改音频格式。
@@ -83,11 +94,11 @@ class GainAudioProcessor : BaseAudioProcessor() {
     override fun onFlush() {
         // seek / 换轨会触发 flush。这里必须同步到当前目标，不能回到 1f，
         // 否则静音中的次级会漏出约一个 buffer 的声音。
-        appliedGain = gain
+        appliedGain = effectiveGain
     }
 
     override fun onReset() {
-        appliedGain = gain
+        appliedGain = effectiveGain
         encoding = C.ENCODING_INVALID
         lastConfig = "未配置"
         statFrames.set(0)
@@ -102,7 +113,7 @@ class GainAudioProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining <= 0) return
 
-        val target = gain.coerceIn(0f, 1f)
+        val target = effectiveGain
         val out = replaceOutputBuffer(remaining)
         // 输入/输出 buffer 均为 nativeOrder（Android 上是 little-endian）
         inputBuffer.order(ByteOrder.nativeOrder())

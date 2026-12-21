@@ -54,11 +54,26 @@ object SystemLyrics {
 
     const val KEY_ORIG_ARTIST = "mucar.origArtist"
     const val KEY_ORIG_ALBUM = "mucar.origAlbum"
+    const val KEY_LYRIC_LINE = "mucar.lyricLine"
+    const val KEY_LYRIC_PROGRESS = "mucar.lyricProgress"
+    const val KEY_LYRIC_NEXT = "mucar.lyricNext"
 
     /** 当前歌词行；null 表示没有可显示的歌词 */
     @Volatile
     var line: String? = null
         private set
+
+    /** 当前行逐字/行内进度 0..1，通知栏进度条与超级岛文案用 */
+    @Volatile
+    var progress: Float = 0f
+        private set
+
+    @Volatile
+    var nextLine: String? = null
+        private set
+
+    private var lastApplyAt = 0L
+    private var lastAppliedLine: String? = null
 
     /**
      * 有一句新歌词还没写进元数据。
@@ -90,18 +105,35 @@ object SystemLyrics {
      * 歌词行变化时调用（ViewModel 的 100ms 循环里，行不变会自动跳过）。
      * [context] 用来顺手刷新通知，可为空。
      */
-    fun update(context: Context?, text: String?) {
+    fun update(context: Context?, text: String?) =
+        updateState(context, text, 0f, null)
+
+    /**
+     * 歌词状态更新（行 + 逐字进度）。
+     * 节流策略：换行立刻写元数据+刷通知；同行只更新进度，
+     * 元数据最多 1s 写一次、通知刷新走 PlaybackService 的 400ms 节流，防刷。
+     */
+    fun updateState(context: Context?, text: String?, progressValue: Float, next: String?) {
         val clean = text?.trim()?.takeIf { it.isNotEmpty() }
-        if (clean != line) {
-            line = clean
-            pendingApply = true
-        }
-        if (!pendingApply) return
-        // 正在做切歌衔接：先憋着，等它把手交完再写，不然容易和 seek 撞在一起
+        val lineChanged = clean != line
+        line = clean
+        progress = progressValue.coerceIn(0f, 1f)
+        nextLine = next?.trim()?.takeIf { it.isNotEmpty() }
+        if (lineChanged) pendingApply = true
         if (CrossfadeEngine.isFading || CrossfadeEngine.isMetadataQuietPeriod()) return
-        pendingApply = false
-        applyToMetadata()
-        PlaybackService.refreshNotification(context)
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (pendingApply) {
+            pendingApply = false
+            lastApplyAt = now
+            lastAppliedLine = clean
+            applyToMetadata()
+            PlaybackService.refreshNotification(context)
+        } else if (clean != null && now - lastApplyAt >= 1_000L) {
+            // 同行进度推进：低频同步 extras/通知进度，不每帧 replaceMediaItem
+            lastApplyAt = now
+            applyToMetadata()
+            PlaybackService.refreshNotification(context)
+        }
     }
 
     /** 设置开关变化后重新应用一次（不改变当前歌词行） */
@@ -113,6 +145,17 @@ object SystemLyrics {
     /** 切歌前清空，避免上一首的歌词残留在新歌的锁屏上 */
     fun clear(context: Context?) {
         update(context, null)
+    }
+
+    /** 清空歌词并强制还原当前项元数据（回播曾被歌词污染的队列项时用）。 */
+    fun clearAndRestore(context: Context?) {
+        line = null
+        progress = 0f
+        nextLine = null
+        pendingApply = false
+        lastAppliedLine = null
+        restore()
+        PlaybackService.refreshNotification(context)
     }
 
     /**
@@ -163,11 +206,9 @@ object SystemLyrics {
             return
         }
         val player = PlayerHolder.playerOrNull ?: return
-        // 暂停时不反复改写元数据。
-        // 「恢复上次播放」是 prepare 完停在原位置，如果暂停态每句都 replaceMediaItem，
-        // 万一某个 ROM 上把进度打回 0，用户看到的就是「歌还是那首，进度没了」。
-        // line == null 时仍然要写一次，用于切歌 / 关歌词后把歌手专辑还原。
-        if (!player.isPlaying && line != null) return
+        // 暂停时只在换行时写一次（seek 到另一句时锁屏也要跟上），
+        // 同行进度推进不写，避免暂停态反复 replaceMediaItem。
+        if (!player.isPlaying && line != null && line == lastAppliedLine) return
         val index = player.currentMediaItemIndex
         if (index < 0 || index >= player.mediaItemCount) return
         val item = player.currentMediaItem ?: return
@@ -198,11 +239,14 @@ object SystemLyrics {
         )
         // 副标题 / 描述：部分 ROM 与 Android Auto 会读这两个字段作为附加信息行
         builder.setSubtitle(if (Prefs.lyricInNotification) lyric else null)
-        builder.setDescription(lyric)
+        builder.setDescription(if (Prefs.lyricInNotification) lyric else null)
 
         val newExtras = android.os.Bundle(extras ?: android.os.Bundle()).apply {
             putString(KEY_ORIG_ARTIST, origArtist)
             putString(KEY_ORIG_ALBUM, origAlbum)
+            putString(KEY_LYRIC_LINE, lyric)
+            putFloat(KEY_LYRIC_PROGRESS, progress)
+            putString(KEY_LYRIC_NEXT, nextLine)
         }
         builder.setExtras(newExtras)
 
@@ -230,11 +274,20 @@ object SystemLyrics {
         val extras = base.extras ?: return
         val origArtist = extras.getString(KEY_ORIG_ARTIST) ?: return
         val origAlbum = extras.getString(KEY_ORIG_ALBUM).orEmpty()
+        val polluted = base.artist?.toString() != origArtist ||
+            base.albumTitle?.toString() != origAlbum ||
+            base.subtitle != null || base.description != null
+        if (!polluted) return
+        val cleanExtras = android.os.Bundle(extras).apply {
+            remove(KEY_ORIG_ARTIST); remove(KEY_ORIG_ALBUM)
+            remove(KEY_LYRIC_LINE); remove(KEY_LYRIC_PROGRESS); remove(KEY_LYRIC_NEXT)
+        }
         val meta = base.buildUpon()
             .setArtist(origArtist)
             .setAlbumTitle(origAlbum)
             .setSubtitle(null)
             .setDescription(null)
+            .setExtras(cleanExtras)
             .build()
         runCatching { player.replaceMediaItem(index, item.buildUpon().setMediaMetadata(meta).build()) }
     }
@@ -257,6 +310,7 @@ object SystemLyrics {
      */
     fun debugState(): String = buildString {
         appendLine("当前歌词行: ${line ?: "（无）"}")
+        appendLine("逐字进度: ${(progress * 100).toInt()}% 下一句: ${nextLine ?: "（无）"}")
         appendLine("通知栏显示歌词: ${Prefs.lyricInNotification}")
         appendLine("锁屏显示歌词(占用歌手行): ${Prefs.lyricReplaceArtist}")
         appendLine("蓝牙/车机显示歌词(占用专辑行): ${Prefs.lyricToBluetooth}")

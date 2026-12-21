@@ -22,8 +22,6 @@ data class OnlineMatchUi(
     val lyricLine: String = "",
     val coverLine: String = "",
     val detailLine: String = "",
-    /** 翻译歌词命中情况：播放页「匹配」面板第 4 行 */
-    val translationLine: String = "",
     val note: String = "",
     val storefront: String? = null,
     val hasAny: Boolean = false,

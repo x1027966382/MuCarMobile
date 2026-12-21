@@ -96,6 +96,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     internal val _onlineStatus = MutableStateFlow("")
     val onlineStatus: StateFlow<String> = _onlineStatus.asStateFlow()
 
+    /** 在线曲目目录（收藏/最近播放的负 id 还原源），与本地曲库混排展示。 */
+    internal val _onlineSongs = MutableStateFlow(
+        com.mucar.player.data.online.OnlineTrackStore.load()
+    )
+    val onlineSongs: StateFlow<List<Song>> = _onlineSongs.asStateFlow()
+
+    internal val onlineRetryCounts = java.util.concurrent.ConcurrentHashMap<Long, Int>()
+    internal var onlineConsecutiveFailures = 0
+
     internal val _position = MutableStateFlow(0L)
     val position: StateFlow<Long> = _position.asStateFlow()
 
@@ -145,6 +154,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- 音效 ----------
 
     val effectState: StateFlow<EffectState> = effects.state
+    val customEffectProfiles = effects.customProfiles
 
     // ---------- 主题 ----------
 
@@ -217,6 +227,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         },
     )
     val sceneWeather: StateFlow<Pair<Int, Int>?> = _sceneWeather.asStateFlow()
+
+    /**
+     * 本周听歌报告（1.4.6）：实际出声时长按天×歌手聚合（ListeningStore），
+     * ticker 累加、30 秒/暂停/换歌手时落盘并刷新这里，首页卡片只消费。
+     */
+    internal val _weeklyReport = MutableStateFlow(
+        com.mucar.player.data.ListeningStore.report(),
+    )
+    val weeklyReport: StateFlow<com.mucar.player.data.ListeningLog.Report> =
+        _weeklyReport.asStateFlow()
+
+    /** 待落盘的实际听歌时长（ms）与其歌手；只在主线程 ticker/回调里改。 */
+    internal var pendingListenMs = 0L
+    internal var pendingListenArtist = ""
+
+    /** 把累计的实际听歌时长写入日志并刷新周报；无累计时只刷新周报（跨周/切档案）。 */
+    internal fun flushListening() {
+        val ms = pendingListenMs
+        val artist = pendingListenArtist
+        pendingListenMs = 0L
+        _weeklyReport.value =
+            com.mucar.player.data.ListeningStore.record(artist, ms)
+    }
 
     /** 首页天气开关 / 睡眠定时默认 / 倍速默认（设置页） */
     internal val _weatherEnabled = MutableStateFlow(Prefs.weatherEnabled)
@@ -322,30 +355,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     internal val _onlineAutoCover = MutableStateFlow(Prefs.onlineAutoCover)
     val onlineAutoCover: StateFlow<Boolean> = _onlineAutoCover.asStateFlow()
-
-    // ---------- 翻译歌词 ----------
-
-    internal val _showTranslation = MutableStateFlow(Prefs.showTranslation)
-    val showTranslation: StateFlow<Boolean> = _showTranslation.asStateFlow()
-
-    internal val _onlineTranslation = MutableStateFlow(Prefs.onlineTranslation)
-    val onlineTranslation: StateFlow<Boolean> = _onlineTranslation.asStateFlow()
-
-    fun setShowTranslation(enabled: Boolean) {
-        Prefs.showTranslation = enabled
-        _showTranslation.value = enabled
-    }
-
-    fun setOnlineTranslation(enabled: Boolean) {
-        Prefs.onlineTranslation = enabled
-        _onlineTranslation.value = enabled
-        // 刚打开时给当前歌补一次；命中缓存就不发请求
-        if (enabled) {
-            val song = _queue.value.getOrNull(_index.value)
-            val l = _lyrics.value
-            if (song != null && l != null) attachTranslation(song, l)
-        }
-    }
 
     fun setOnlineEnabled(enabled: Boolean) {
         Prefs.onlineEnabled = enabled
@@ -606,9 +615,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // 播放/暂停瞬间立刻对齐进度，避免歌词慢 100~500ms
                 _position.value = player.currentPosition.coerceAtLeast(0L)
                 // 3.4.9：暂停是「马上退出 / 被系统回收」的高发点，立刻落盘保住当前这一首和进度。
-                if (!isPlaying && player.mediaItemCount > 0) {
-                    SessionState.save(player, force = true)
-                    refreshContinueSession()
+                if (!isPlaying) {
+                    // 暂停即落盘听歌时长：划掉 App 也不丢这一段，周报立刻更新
+                    flushListening()
+                    if (player.mediaItemCount > 0) {
+                        SessionState.save(player, force = true)
+                        refreshContinueSession()
+                    }
                 }
             }
 
@@ -629,7 +642,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // 播放计数/小部件、会话落盘（遍历整个队列拼 id 串写 SharedPreferences）
                 // 以前全挤在交接 seek 的同一帧主线程上。自动衔接时统一延后 900ms，
                 // 等音频换手完成再做；手动切歌不延后，界面即时响应。
-                val song = _queue.value.getOrNull(idx)?.takeIf { it.id.toString() == id }
+                val song = _queue.value.firstOrNull { it.id.toString() == id }
+                    ?: _queue.value.getOrNull(idx)
+                _isOnlinePlay.value = song?.let {
+                    com.mucar.player.data.online.OnlineTrack.isOnline(it)
+                } == true
+                // 响度均衡基础增益（后台分析，不阻塞交接帧）
+                song?.let { applyNormalizationFor(it) }
+                if (song != null && com.mucar.player.data.online.OnlineTrack.isOnline(song)) {
+                    ensureOnlineResolved(idx, autoPlayAfter = player.playWhenReady)
+                }
+                preResolveOnlineAround(idx)
                 val deferMs = if (com.mucar.player.player.CrossfadeEngine.isTransitioning()) 900L else 0L
                 com.mucar.player.data.AppLog.i(
                     "XFadeTiming",
@@ -666,6 +689,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (retryOnlineAfterError(error)) return
                 val song = _queue.value.getOrNull(_index.value)
                 val text = buildString {
                     appendLine("无法播放：${song?.title ?: "未知"}")
@@ -736,6 +760,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     _position.value = player.currentPosition
                     val d = player.duration
                     if (d > 0L) _duration.value = d
+                    // 本周听歌报告：实际出声时长累计（按倍速折算），
+                    // 换歌手先落盘上一段；每 30 秒落盘一次，不逐帧写盘。
+                    val artist = _queue.value.getOrNull(_index.value)?.artist.orEmpty()
+                    if (artist.isNotEmpty()) {
+                        if (pendingListenArtist.isNotEmpty() &&
+                            artist != pendingListenArtist && pendingListenMs > 0L
+                        ) {
+                            flushListening()
+                        }
+                        pendingListenArtist = artist
+                        pendingListenMs +=
+                            (100f * player.playbackParameters.speed).toLong()
+                        if (tick % 300 == 0 && pendingListenMs > 0L) flushListening()
+                    }
                 }
                 val heavy = tick % 5 == 0
 
@@ -779,10 +817,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     } else {
                         null
                     }
-                    // 通知栏 / 锁屏 / 蓝牙：同一份歌词喂给系统媒体元数据
-                    if (wantSystem) {
-                        com.mucar.player.player.SystemLyrics.update(getApplication(), line)
-                    }
+                    // 通知栏 / 锁屏 / 蓝牙歌词由 PlaybackService 单驱动（250ms+节流），
+                    // VM 这里不再重复喂，避免双写刷通知；wantSystem 仅保留开关判断。
                     if (wantFloating) {
                         val song = _queue.value.getOrNull(_index.value)
                         FloatingLyrics.update(song?.title, line)
@@ -817,10 +853,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val subsonicPageSize: StateFlow<Int> = _subsonicPageSize.asStateFlow()
     internal var restoredOnce = false
     internal var onlineJob: kotlinx.coroutines.Job? = null
-    internal val _translationStatus = MutableStateFlow("")
-    val translationStatus: StateFlow<String> = _translationStatus.asStateFlow()
-    internal var translationJob: Job? = null
-    internal var pendingLanguage: String? = null
     internal val _activeAccountId = MutableStateFlow(com.mucar.player.data.AccountStore.activeId)
     val activeAccountId: StateFlow<String> = _activeAccountId.asStateFlow()
 
@@ -828,6 +860,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 今日推荐 / 随便听听各自的刷新盐，互不影响（first=daily，second=surprise） */
     internal val _homeSalts = MutableStateFlow(0L to 0L)
+
+    /**
+     * 首页下拉刷新：重扫曲库（loading 驱动下拉指示器）+ 强制刷新天气场景
+     * + 周报重算。Daily Mix / 随便听听保持稳定（各自有「换一批」），
+     * 下拉不应该把用户正看的推荐洗掉。
+     */
+    fun refreshHome() {
+        flushListening()
+        loadSongs(force = true)
+        if (Prefs.weatherEnabled) {
+            viewModelScope.launch {
+                val app = getApplication<Application>()
+                if (com.mucar.player.data.WeatherStore.hasPermission(app)) {
+                    com.mucar.player.data.WeatherStore.load(app, force = true)?.let {
+                        _sceneWeather.value = it.code to it.tempC
+                    }
+                }
+            }
+        }
+    }
 
     fun refreshDailyMix() {
         _homeSalts.value = (_homeSalts.value.first + 1) to _homeSalts.value.second
@@ -845,8 +897,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     @OptIn(FlowPreview::class)
     val homeRecommendations: StateFlow<com.mucar.player.data.Recommendations.HomeRecommendations> =
         combine(
-            combine(_rawSongs, _favorites, _playCounts, _recentIds, _homeSalts) { songs, favs, counts, recent, salts ->
-                HomeInputs(songs, favs, counts, recent, salts.first, salts.second, null)
+            combine(
+                combine(_rawSongs, _onlineSongs) { local, online -> local to online },
+                _favorites, _playCounts, _recentIds, _homeSalts,
+            ) { pair, favs, counts, recent, salts ->
+                HomeInputs(pair.first, favs, counts, recent, salts.first, salts.second, null, pair.second)
             },
             _sceneWeather,
         ) { input, weather -> input.copy(weather = weather) }
@@ -854,6 +909,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .map { input ->
                 com.mucar.player.data.Recommendations.computeHome(
                     songs = input.songs,
+                    extraSongs = input.extraSongs,
                     playCounts = input.playCounts,
                     recentIds = input.recentIds,
                     favorites = input.favorites,
@@ -905,4 +961,5 @@ private data class HomeInputs(
     val dailySalt: Long,
     val surpriseSalt: Long,
     val weather: Pair<Int, Int>?,
+    val extraSongs: List<Song> = emptyList(),
 )

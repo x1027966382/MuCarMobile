@@ -63,15 +63,34 @@ object SessionState {
         val saved = Prefs.loadSession() ?: return@withContext null
         val songs = runCatching { MusicRepository(context.applicationContext).loadSongs() }
             .getOrDefault(emptyList())
-        if (songs.isEmpty()) return@withContext null
-        val byId = songs.associateBy { it.id }
+        val online = com.mucar.player.data.online.OnlineTrackStore.load()
+        val all = (songs + online).distinctBy { it.id }
+        if (all.isEmpty()) return@withContext null
+        val byId = all.associateBy { it.id }
         var picked = saved.ids.mapNotNull { byId[it] }
         // 3.4.12：旧版硬截断的 600 首快照，用全量曲库重建，避免系统恢复也只有 600 首。
-        if (saved.ids.size == 600 && songs.size > 600) picked = songs
+        // 混排队列（含在线负 id）不走这条，否则在线曲会被全量本地曲库冲掉。
+        if (saved.ids.size == 600 && songs.size > 600 && saved.ids.all { it > 0 }) picked = songs
         if (picked.isEmpty()) return@withContext null
         // 3.4.9：按歌曲 id 定位退出前那一首，队列里有歌被删时 index 会错位。
         val bySongId = picked.indexOfFirst { it.id == saved.currentId }
         val index = if (bySongId >= 0) bySongId else saved.index.coerceIn(0, picked.lastIndex)
-        picked.map { it.toMediaItem(com.mucar.player.data.online.OnlineStore.coverFile(context, it.id)) } to index
+        picked.map { song ->
+            val ref = com.mucar.player.data.online.OnlineTrack.refOf(song)
+            if (ref == null) {
+                song.toMediaItem(com.mucar.player.data.online.OnlineStore.coverFile(context, song.id))
+            } else {
+                androidx.media3.common.MediaItem.Builder()
+                    .setUri(song.uri)
+                    .setMediaId(song.id.toString())
+                    .setMediaMetadata(
+                        androidx.media3.common.MediaMetadata.Builder()
+                            .setTitle(song.title).setArtist(song.artist)
+                            .setAlbumTitle(song.album).setAlbumArtist(song.artist)
+                            .setArtworkUri(ref.coverUrl?.let { android.net.Uri.parse(it) })
+                            .setIsBrowsable(false).setIsPlayable(true).build()
+                    ).build()
+            }
+        } to index
     }
 }

@@ -108,6 +108,8 @@ fun NowPlayingScreen(
     song: Song?,
     /** 在线补全查到的「年份 · 流派」，没有就不显示 */
     detailLine: String? = null,
+    /** 音效全关（且响度均衡关）时无损标注直通 */
+    effectsOff: Boolean = false,
     isPlaying: Boolean,
     position: Long,
     durationMs: Long,
@@ -144,13 +146,6 @@ fun NowPlayingScreen(
     onMatchOnline: (String, String) -> Unit = { _, _ -> },
     onDismissMatch: () -> Unit = {},
     onOpenOnlineSettings: () -> Unit = {},
-    /** 翻译歌词显示开关（歌词区右上角「译」胶囊） */
-    showTranslation: Boolean = true,
-    onToggleTranslation: () -> Unit = {},
-    translationStatus: String = "",
-    onConfirmModel: () -> Unit = {},
-    onDeclineModel: () -> Unit = {},
-    onRetryTranslation: () -> Unit = {},
     /** 3.2.0：播放页第三页「评论」，QQ音乐单源、联网加载 */
     commentsUi: CommentsUi = CommentsUi(),
     onLoadComments: () -> Unit = {},
@@ -313,7 +308,7 @@ fun NowPlayingScreen(
             }
         }
 
-        // ---- 可复用片段：歌词面板（含右上角译文/对轴胶囊） ----
+        // ---- 可复用片段：歌词面板（含右上角对轴胶囊） ----
         @Composable
         fun LyricsPanel(modifier: Modifier = Modifier) {
             Box(
@@ -334,31 +329,9 @@ fun NowPlayingScreen(
                     isPlaying = isPlaying,
                     colorIndex = lyricsColor,
                     offsetMs = lyricOffset,
-                    showTranslation = showTranslation,
                     onSeek = onSeek,
                     modifier = Modifier.fillMaxSize(),
                 )
-                if (lyrics != null && (translationStatus.startsWith("等待确认") || translationStatus.contains("失败"))) {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
-                            .padding(12.dp),
-                    ) {
-                        Text(translationStatus, style = MaterialTheme.typography.bodySmall)
-                        if (translationStatus.startsWith("等待确认")) {
-                            Text("首次约 30MB/语言；确认后允许移动网络下载。", style = MaterialTheme.typography.labelSmall)
-                            Row {
-                                TextButton(onClick = onConfirmModel) { Text("同意下载") }
-                                TextButton(onClick = onDeclineModel) { Text("取消") }
-                            }
-                        } else {
-                            TextButton(onClick = onRetryTranslation) { Text("重试翻译") }
-                        }
-                    }
-                }
                 if (lyrics != null) {
                     Row(
                         modifier = Modifier
@@ -367,7 +340,6 @@ fun NowPlayingScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        TranslationBadge(enabled = showTranslation, onClick = onToggleTranslation)
                         OffsetBadge(
                             offsetMs = lyricOffset,
                             onClick = { showOffsetDialog = true },
@@ -576,7 +548,6 @@ fun NowPlayingScreen(
                     item(if (vinylMode) "切换为方形封面" else "切换为黑胶封面") {
                         vinylMode = !vinylMode
                     }
-                    item(if (showTranslation) "关闭歌词翻译" else "开启歌词翻译 / 双语") { onToggleTranslation() }
                     HorizontalDivider()
                     item("音效") { onOpenEffects() }
                     item(if (matchUi.running) "在线匹配中…" else "在线匹配") {
@@ -641,12 +612,21 @@ fun NowPlayingScreen(
                         textAlign = TextAlign.Start,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (detail?.isHiRes == true || detail?.isLossless == true || detailLine != null) {
+                    if (detail != null || detailLine != null) {
                         Spacer(Modifier.height(6.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            // 3.4.10：无损格式显示「FLAC 无损」类胶囊，借鉴 LMplayer 的音质标签
-                            if (detail?.isLossless == true) {
-                                QualityBadge(format = detail?.format.orEmpty())
+                            // 音质胶囊：格式 · 采样率 · 位深，无损且音效全关标注直通
+                            if (detail != null) {
+                                QualityBadge(
+                                    label = com.mucar.player.audio.AudioQualityLabel.label(
+                                        format = detail.format,
+                                        sampleRateHz = detail.sampleRateHz,
+                                        bitsPerSample = detail.bitsPerSample,
+                                        bitrateKbps = detail.bitrateKbps,
+                                        isLossless = detail.isLossless,
+                                        effectsOff = effectsOff,
+                                    ),
+                                )
                                 Spacer(Modifier.width(8.dp))
                             }
                             if (detail?.isHiRes == true) HiResBadge()
@@ -1157,9 +1137,8 @@ fun NowPlayingScreen(
  * 只在SongDetail 判定为无损（FLAC/WAV/ALAC/APE）时显示，格式名取文件扩展名。
  */
 @Composable
-private fun QualityBadge(format: String) {
+private fun QualityBadge(label: String) {
     val accent = LocalAccent.current.accent
-    val label = if (format.isBlank() || format == "?") "无损" else "${format.uppercase()} 无损"
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
@@ -1172,32 +1151,6 @@ private fun QualityBadge(format: String) {
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = accent,
-        )
-    }
-}
-
-/** 译文显示开关：歌词区右上角，和「对轴」并排，不进底部动作栏（那里已经七个入口） */
-@Composable
-private fun TranslationBadge(enabled: Boolean, onClick: () -> Unit) {
-    val accent = LocalAccent.current.accent
-    val fg = Color(0xFFF5F5F7)
-    val dim = Color(0xFFA8A8B0)
-    Row(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(
-                if (enabled) accent.copy(alpha = 0.16f)
-                else fg.copy(alpha = 0.09f)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = if (enabled) "译 开" else "译 关",
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium,
-            color = if (enabled) accent else dim,
         )
     }
 }
@@ -1329,7 +1282,7 @@ private fun OnlineMatchDialog(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "一次补齐：同步歌词 · 翻译 · 封面 · 年份与流派",
+                    text = "一次补齐：同步歌词 · 封面 · 年份与流派",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1365,11 +1318,6 @@ private fun OnlineMatchDialog(
                             ok = ui.coverLine == "已找到",
                         )
                         MatchResultRow("详情", ui.detailLine, ui.detailLine != "未找到")
-                        MatchResultRow(
-                            label = "译文",
-                            value = ui.translationLine,
-                            ok = ui.translationLine.startsWith("已找到"),
-                        )
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = ui.note,
@@ -1419,7 +1367,7 @@ private fun OnlineMatchDialog(
 
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "来源 QQ音乐 / 网易云(歌词、译文、封面、详情)，免费无账号。结果缓存在手机里，断网仍可用；本地 .lrc 与内嵌封面始终优先。",
+                    text = "来源 QQ音乐 / 网易云(歌词、封面、详情)，免费无账号。结果缓存在手机里，断网仍可用；内嵌歌词与同名 .lrc 始终优先于在线补全。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

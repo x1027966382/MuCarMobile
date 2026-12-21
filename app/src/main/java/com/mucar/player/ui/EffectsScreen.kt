@@ -1,7 +1,13 @@
 package com.mucar.player.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,62 +19,105 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import com.mucar.player.ui.theme.hyperOsTopSafe
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.mucar.player.audio.CarPreset
-import com.mucar.player.audio.CarPresets
+import com.mucar.player.audio.EffectPresets
+import com.mucar.player.audio.EffectProfile
 import com.mucar.player.audio.EffectState
+import com.mucar.player.ui.theme.hyperOsTopSafe
 import kotlin.math.roundToInt
 
 @Composable
 fun EffectsScreen(
     state: EffectState,
+    customProfiles: List<EffectProfile>,
     onSelectPreset: (String) -> Unit,
-    onCustom: (Int?, Int?, Int?, Int?, Int?) -> Unit,
+    onEqBand: (Int, Float) -> Unit,
+    onCustom: (Int?, Int?, Int?, Int?) -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
+    onToggleNormalization: (Boolean) -> Unit,
+    onSaveCustom: (String) -> Unit,
+    onDeleteCustom: (String) -> Unit,
+    onImportJson: (String) -> Int,
+    onExportJson: () -> String,
     onBack: () -> Unit,
 ) {
+    val context = LocalContext.current
+    var showSaveDialog by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val text = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+            }.getOrNull()
+            notice = if (text != null && onImportJson(text) > 0) "导入成功" else "导入失败：文件不是有效的音效 JSON"
+        }
+    }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
+                    it.write(onExportJson())
+                }
+                true
+            }.getOrDefault(false)
+            notice = if (ok) "已导出当前音效" else "导出失败"
+        }
+    }
+
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .hyperOsTopSafe()
-            .navigationBarsPadding(),
+        modifier = Modifier.fillMaxSize().hyperOsTopSafe().navigationBarsPadding(),
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 4.dp, end = 16.dp, top = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onBack) {
                 Icon(Icons.Rounded.ArrowBack, contentDescription = "返回")
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "音效",
-                    style = MaterialTheme.typography.titleLarge,
+                Text("音效", style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
+                    color = MaterialTheme.colorScheme.onBackground)
                 Text(
-                    text = "均衡 + 低音增强 + 虚拟环绕 + 响度补偿",
+                    text = buildString {
+                        append("10段均衡 · 低音 · 环绕声场 · 混响")
+                        if (state.deviceLabel.isNotBlank()) append(" · 当前设备：${state.deviceLabel}")
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -76,167 +125,290 @@ fun EffectsScreen(
         }
 
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 8.dp),
+            ToggleCard(
+                title = "启用音效",
+                subtitle = if (state.available) "已挂载到当前播放会话" else "等待播放开始后自动挂载",
+                checked = state.enabled,
+                onCheckedChange = onToggleEnabled,
+            )
+            ToggleCard(
+                title = "响度均衡",
+                subtitle = "逐曲分析响度自动对齐音量，后台计算不卡切歌",
+                checked = state.normalizationEnabled,
+                onCheckedChange = onToggleNormalization,
+            )
+
+            notice?.let {
+                Text(it, style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 8.dp))
+            }
+
+            SectionTitle("官方音效")
+            PresetGrid(listOf(EffectPresets.off) + EffectPresets.official, state.presetId, onSelectPreset)
+
+            SectionTitle("豪华座舱")
+            PresetGrid(EffectPresets.luxury, state.presetId, onSelectPreset)
+            Text(
+                "座舱听感模拟，非品牌授权或原厂调音；实际效果取决于耳机/车机与扬声器。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+
+            if (customProfiles.isNotEmpty()) {
+                SectionTitle("我的音效")
+                customProfiles.chunked(2).forEach { row ->
+                    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { preset ->
+                            Box(Modifier.weight(1f)) {
+                                PresetCard(preset, preset.id == state.presetId, Modifier.fillMaxWidth()) {
+                                    onSelectPreset(preset.id)
+                                }
+                                IconButton(
+                                    onClick = { onDeleteCustom(preset.id) },
+                                    modifier = Modifier.align(Alignment.TopEnd).size(32.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "删除",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+
+            SectionTitle("均衡器（拖动曲线）")
+            EqCurveEditor(state.profile.eqBandsDb, onEqBand)
+
+            SectionTitle("空间与低音")
+            EffectSlider("低音增强", state.profile.bassBoost) { onCustom(it, null, null, null) }
+            EffectSlider("环绕声场", state.profile.surround) { onCustom(null, it, null, null) }
+            EffectSlider(
+                if (state.reverbAvailable || !state.available) "混响空间" else "混响空间（设备不支持）",
+                state.profile.reverb,
+            ) { onCustom(null, null, it, null) }
+            EffectSlider("响度补偿", state.profile.loudnessCompensation) {
+                onCustom(null, null, null, it)
+            }
+
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "启用音效",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                        Text(
-                            text = if (state.available) "已挂载到当前播放会话" else "等待播放开始后自动挂载",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(checked = state.enabled, onCheckedChange = onToggleEnabled)
-                }
+                TextButton(onClick = { showSaveDialog = true }) { Text("保存为我的音效") }
+                TextButton(onClick = {
+                    importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                }) { Text("导入") }
+                TextButton(onClick = {
+                    exportLauncher.launch("mumusic-effect.json")
+                }) { Text("导出") }
             }
-
-            Text(
-                text = "预设",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 16.dp, bottom = 8.dp),
-            )
-
-            CarPresets.builtIn.chunked(2).forEach { row ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    row.forEach { preset ->
-                        PresetCard(
-                            preset = preset,
-                            selected = preset.id == state.presetId,
-                            modifier = Modifier.weight(1f),
-                            onClick = { onSelectPreset(preset.id) },
-                        )
-                    }
-                    if (row.size == 1) {
-                        Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
-
-            Text(
-                text = "自定义",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 16.dp, bottom = 4.dp),
-            )
-
-            EffectSlider("低音", state.bass) { onCustom(it, null, null, null, null) }
-            EffectSlider("中音", state.mid) { onCustom(null, it, null, null, null) }
-            EffectSlider("高音", state.treble) { onCustom(null, null, it, null, null) }
-            EffectSlider("环绕强度", state.surround) { onCustom(null, null, null, it, null) }
-            EffectSlider("响度补偿", state.loudness) { onCustom(null, null, null, null, it) }
 
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 16.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "几个实话",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                Column(Modifier.padding(16.dp)) {
+                    Text("几个实话", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "· 这里用的是安卓系统自带的音频效果器，不是酷狗那套闭源 DSP，只是同类的车厢调音曲线。\n" +
-                            "· 部分蓝牙设备自带 EQ 会叠加，如有异常可尝试关闭设备音效。\n" +
-                            "· 小米 HyperOS 的杜比/耳机音效可能抢占通道，开了没反应就把它关掉。\n" +
-                            "· 虚拟环绕依赖厂商实现，部分机型(含外放时)可能没有效果，属正常。",
+                        "· 系统自带效果器组出的调音曲线，不是酷狗闭源 DSP。\n" +
+                            "· 蓝牙设备/小米杜比自带 EQ 会叠加，异常时关掉其一。\n" +
+                            "· 环绕与混响依赖厂商实现，部分机型可能无效果。\n" +
+                            "· 每个输出设备（耳机/蓝牙/车机）单独记忆音效，连接自动切换。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-
             Spacer(Modifier.height(24.dp))
+        }
+    }
+
+    if (showSaveDialog) {
+        var name by remember { mutableStateOf(state.profile.name) }
+        AlertDialog(
+            onDismissRequest = { showSaveDialog = false },
+            title = { Text("保存音效") },
+            text = {
+                OutlinedTextField(value = name, onValueChange = { name = it },
+                    label = { Text("名称") }, singleLine = true)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (name.isNotBlank()) onSaveCustom(name)
+                    showSaveDialog = false
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveDialog = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ToggleCard(title: String, subtitle: String, checked: Boolean,
+                       onCheckedChange: (Boolean) -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = checked, onCheckedChange = onCheckedChange)
         }
     }
 }
 
 @Composable
-private fun PresetCard(
-    preset: CarPreset,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
+private fun SectionTitle(text: String) {
+    Text(text, style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 16.dp, bottom = 8.dp))
+}
+
+@Composable
+private fun PresetGrid(presets: List<EffectProfile>, selectedId: String,
+                       onSelect: (String) -> Unit) {
+    presets.chunked(2).forEach { row ->
+        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            row.forEach { preset ->
+                PresetCard(preset, preset.id == selectedId, Modifier.weight(1f)) {
+                    onSelect(preset.id)
+                }
+            }
+            if (row.size == 1) Spacer(Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun PresetCard(preset: EffectProfile, selected: Boolean,
+                       modifier: Modifier = Modifier, onClick: () -> Unit) {
     Surface(
         modifier = modifier.clickable(onClick = onClick),
         shape = RoundedCornerShape(16.dp),
         color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
         else MaterialTheme.colorScheme.surface,
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = preset.name,
-                style = MaterialTheme.typography.bodyLarge,
+        Column(Modifier.padding(14.dp)) {
+            Text(preset.name, style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.SemiBold,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
-            )
+                color = if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onBackground)
             Spacer(Modifier.height(4.dp))
-            Text(
-                text = preset.desc,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text(preset.desc, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** 10 段 EQ 拖动曲线：点按/拖动任一频点上下调增益。 */
+@Composable
+private fun EqCurveEditor(eqBandsDb: List<Float>, onEqBand: (Int, Float) -> Unit) {
+    val primary = MaterialTheme.colorScheme.primary
+    val grid = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Canvas(
+                modifier = Modifier.fillMaxWidth().height(150.dp)
+                    .pointerInput(eqBandsDb) {
+                        fun handle(offset: Offset) {
+                            val w = size.width.toFloat()
+                            val h = size.height.toFloat()
+                            val idx = ((offset.x / w) * EffectProfile.BAND_COUNT)
+                                .toInt().coerceIn(0, EffectProfile.BAND_COUNT - 1)
+                            val db = (0.5f - offset.y / h) * 2f * EffectProfile.MAX_DB
+                            onEqBand(idx, db.coerceIn(-EffectProfile.MAX_DB, EffectProfile.MAX_DB))
+                        }
+                        detectTapGestures(onTap = { handle(it) })
+                    }
+                    .pointerInput(eqBandsDb) {
+                        fun handle(offset: Offset) {
+                            val w = size.width.toFloat()
+                            val h = size.height.toFloat()
+                            val idx = ((offset.x / w) * EffectProfile.BAND_COUNT)
+                                .toInt().coerceIn(0, EffectProfile.BAND_COUNT - 1)
+                            val db = (0.5f - offset.y / h) * 2f * EffectProfile.MAX_DB
+                            onEqBand(idx, db.coerceIn(-EffectProfile.MAX_DB, EffectProfile.MAX_DB))
+                        }
+                        detectDragGestures(
+                            onDragStart = { handle(it) },
+                            onDrag = { change, _ -> handle(change.position); change.consume() },
+                        )
+                    },
+            ) {
+                val w = size.width; val h = size.height
+                // 零线 + 上下网格
+                listOf(0.25f, 0.5f, 0.75f).forEach { f ->
+                    drawLine(grid, Offset(0f, h * f), Offset(w, h * f), strokeWidth = 1f)
+                }
+                val stepX = w / EffectProfile.BAND_COUNT
+                fun point(i: Int): Offset {
+                    val db = eqBandsDb.getOrElse(i) { 0f }
+                    return Offset(stepX * (i + 0.5f),
+                        h * (0.5f - db / (2f * EffectProfile.MAX_DB)))
+                }
+                val path = Path()
+                for (i in 0 until EffectProfile.BAND_COUNT) {
+                    val pt = point(i)
+                    if (i == 0) path.moveTo(pt.x, pt.y) else path.lineTo(pt.x, pt.y)
+                }
+                drawPath(path, primary, style = Stroke(width = 3f))
+                for (i in 0 until EffectProfile.BAND_COUNT) {
+                    drawCircle(primary, radius = 7f, center = point(i))
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k").forEach {
+                    Text(it, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(30.dp))
+                }
+            }
         }
     }
 }
 
 @Composable
 private fun EffectSlider(label: String, value: Int, onChange: (Int) -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
+    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.width(72.dp),
-            )
-            Box(modifier = Modifier.weight(1f)) {
-                Slider(
-                    value = value.toFloat(),
+                modifier = Modifier.width(110.dp))
+            Box(Modifier.weight(1f)) {
+                Slider(value = value.toFloat(),
                     onValueChange = { onChange(it.roundToInt()) },
-                    valueRange = 0f..100f,
-                )
+                    valueRange = 0f..100f)
             }
-            Text(
-                text = value.toString(),
-                style = MaterialTheme.typography.labelSmall,
+            Text(value.toString(), style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.width(32.dp),
-            )
+                modifier = Modifier.width(32.dp))
         }
     }
 }

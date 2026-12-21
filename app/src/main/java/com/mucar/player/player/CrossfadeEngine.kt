@@ -12,7 +12,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.mucar.player.audio.AudioEffectEngine
-import com.mucar.player.audio.CarPresets
+import com.mucar.player.audio.EffectPresets
 import com.mucar.player.audio.AutoMixPlan
 import com.mucar.player.audio.BeatAnalysis
 import com.mucar.player.audio.DownsampleAudioProcessor
@@ -452,7 +452,11 @@ object CrossfadeEngine {
         // 智能混音：提前 20 秒在后台分析两首歌的节拍并规划对拍点。
         // 分析没赶上/不稳时 autoMixPlan 为 null，下面完全走普通交叉路径。
         var plan: AutoMixPlan? = null
-        if (mode == Prefs.TRANSITION_MIX && Prefs.autoMix) {
+        // 在线流不做节拍分析（直链无法本地解码分析且会过期）：智能混音回退普通交叉。
+        val streamPair = isStreamItem(main.currentMediaItem) ||
+            (main.nextMediaItemIndex >= 0 &&
+                isStreamItem(runCatching { main.getMediaItemAt(main.nextMediaItemIndex) }.getOrNull()))
+        if (mode == Prefs.TRANSITION_MIX && Prefs.autoMix && !streamPair) {
             val ni = main.nextMediaItemIndex
             val nextItem = if (ni >= 0) runCatching { main.getMediaItemAt(ni) }.getOrNull() else null
             if (nextItem != null) {
@@ -495,6 +499,17 @@ object CrossfadeEngine {
         if (nextIndex < 0) return
         val nextItem = runCatching { main.getMediaItemAt(nextIndex) }.getOrNull() ?: return
         startMix(main, nextIndex, nextItem, leadMs, plan)
+    }
+
+    private fun isPendingOnline(item: MediaItem?): Boolean {
+        val uri = item?.localConfiguration?.uri ?: return false
+        if (uri.scheme != "mumusic-online") return false
+        return !com.mucar.player.data.online.OnlineUrlCache.isResolved(uri.toString())
+    }
+
+    private fun isStreamItem(item: MediaItem?): Boolean {
+        val scheme = item?.localConfiguration?.uri?.scheme?.lowercase()
+        return scheme == "http" || scheme == "https" || scheme == "mumusic-online"
     }
 
     private fun pairKey(main: ExoPlayer, nextItem: MediaItem): String =
@@ -574,6 +589,12 @@ object CrossfadeEngine {
         // 太短的歌（铃音、提示音）直接硬切，别为它开两个解码器
         if (duration < fadeMs + 1500L) return "当前曲目过短"
 
+        // 在线占位曲目（直链还没解析）绝不进衔接：等 VM 解析替换后再说，避免次级播放器报错/卡顿。
+        if (isPendingOnline(main.currentMediaItem)) return "当前在线曲目未解析"
+        val pendingNext = main.nextMediaItemIndex
+        if (pendingNext >= 0 &&
+            isPendingOnline(runCatching { main.getMediaItemAt(pendingNext) }.getOrNull())
+        ) return "下一首在线曲目未解析"
         if (mode != Prefs.TRANSITION_MIX) return null
 
         // 以下与 startMix 完全一致，必须在预加载之前就过一遍
@@ -1266,6 +1287,26 @@ object CrossfadeEngine {
 
     // ---------------- 预加载 ----------------
 
+    /** 下一首响度基础增益：预加载期后台分析，交接时已就绪；没赶上先 1f。 */
+    private fun requestSecondaryNormalization(nextItem: MediaItem, sg: GainAudioProcessor) {
+        val ctx = appContext ?: return
+        if (!PlayerHolder.effects.state.value.normalizationEnabled) {
+            sg.baseGain = 1f
+            return
+        }
+        val uri = nextItem.localConfiguration?.uri?.toString() ?: run {
+            sg.baseGain = 1f
+            return
+        }
+        val mediaId = nextItem.mediaId
+        com.mucar.player.audio.LoudnessNormalizer.requestGain(ctx, uri) { gain ->
+            // 次级已换成别的歌时作废
+            if (preloadedId == mediaId || secondary?.currentMediaItem?.mediaId == mediaId) {
+                sg.baseGain = gain
+            }
+        }
+    }
+
     /** 歌尾前几秒就把下一首在次级上准备好（静音、停在 0 秒、绝不 play） */
     private fun ensurePreloaded(main: ExoPlayer, nextItem: MediaItem) {
         if (preloadJob?.isActive == true) return
@@ -1282,6 +1323,7 @@ object CrossfadeEngine {
                 sec.stop()
                 sec.clearMediaItems()
                 sg.snapTo(0f)
+                requestSecondaryNormalization(nextItem, sg)
                 sec.setMediaItem(nextItem)
                 sec.playbackParameters = main.playbackParameters
                 sec.prepare()
@@ -1385,7 +1427,9 @@ object CrossfadeEngine {
             }
         }.setEnableDecoderFallback(true)
 
-        return ExoPlayer.Builder(context, renderersFactory).build().apply {
+        return ExoPlayer.Builder(context, renderersFactory)
+            .setMediaSourceFactory(PlayerHolder.mediaSourceFactory(context))
+            .build().apply {
             // 不抢音频焦点：焦点归主播放器，次级只是「帮它垫一条音轨」
             setAudioAttributes(attrs, /* handleAudioFocus = */ false)
             setHandleAudioBecomingNoisy(false)
@@ -1406,27 +1450,22 @@ object CrossfadeEngine {
     private fun syncEffects(sessionId: Int) {
         val src = PlayerHolder.effects.state.value
         // onEvents 很勤（每次状态变化都来），同一套参数只挂一次，
-        // 反复 setCustom 会让系统效果器抖动
-        val sig = "${src.enabled}/${src.presetId}/${src.bass}/${src.mid}/${src.treble}/${src.surround}/${src.loudness}"
+        // 反复下发会让系统效果器抖动。签名含完整 Profile，交接前后音色一致。
+        val sig = "${src.enabled}/${src.profile.signature()}"
         if (sessionId == effectsSessionId && sig == effectsSignature) return
 
-        val engine = secondaryEffects ?: runCatching { AudioEffectEngine() }.getOrNull() ?: return
+        // 次级引擎不落盘、不抢设备档案，只跟随主引擎
+        val engine = secondaryEffects
+            ?: runCatching { AudioEffectEngine(persist = false) }.getOrNull() ?: return
         secondaryEffects = engine
         effectsSessionId = sessionId
         effectsSignature = sig
         runCatching {
             engine.attach(sessionId)
-            if (!src.enabled || src.presetId == CarPresets.OFF) {
-                engine.setEnabled(false)
-            } else {
-                engine.setCustom(
-                    bass = src.bass,
-                    mid = src.mid,
-                    treble = src.treble,
-                    surround = src.surround,
-                    loudness = src.loudness,
-                )
-            }
+            engine.applyProfile(
+                src.profile,
+                enabled = src.enabled && src.presetId != EffectPresets.OFF,
+            )
         }.onFailure {
             AppLog.e(LOG_TAG, "次级音效同步失败", it)
         }

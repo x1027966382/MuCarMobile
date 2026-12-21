@@ -87,7 +87,7 @@ import com.mucar.player.ui.theme.MToken
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-/** 设置 · 歌词与通知：歌词状态/浮动歌词/翻译，及锁屏通知歌词、通知与超级岛子页。 */
+/** 设置 · 歌词与通知：歌词状态/浮动歌词，及锁屏通知歌词、通知与超级岛子页。 */
 
 @Composable
 internal fun SettingsLyricsSection(state: SettingsState, events: SettingsEvents, onOpenLockscreen: () -> Unit, onOpenNotification: () -> Unit) {
@@ -146,37 +146,16 @@ internal fun SettingsLyricsSection(state: SettingsState, events: SettingsEvents,
     SectionHeader("锁屏与通知")
     SettingsCard(cardColor = card) {
         NavRow(Icons.Rounded.Lock, "锁屏 / 通知歌词",
-            "通知栏、锁屏、蓝牙设备的歌词显示位置", anchor = "lyrics.lockscreenNav") {
+            "通知栏、锁屏、蓝牙设备的歌词显示位置",
+            value = SettingsValues.valueFor("lyrics.lockscreenNav", state, true, false, ""),
+            anchor = "lyrics.lockscreenNav") {
             onOpenLockscreen()
         }
         Divider()
         NavRow(Icons.Rounded.Notifications, "通知与超级岛",
-            "通知自检 · 测试通知 · 小米焦点通知", anchor = "lyrics.notificationNav") { onOpenNotification() }
-    }
-
-    SectionHeader("翻译")
-    SettingsCard(cardColor = card) {
-        Divider()
-        ToggleRow("显示翻译歌词", "歌词原文下方多一行译文小字；播放页歌词区右上角'译'也能随时开关",
-            state.showTranslation, anchor = "lyrics.translationShow", onChange = events.onShowTranslation)
-        Divider()
-        ToggleRow("联网找译文",
-            "优先网易云/QQ译文，均无译文时用 ML Kit 端侧翻译；歌词不上传，模型可用移动网络下载",
-            state.onlineTranslation, anchor = "lyrics.translationOnline", onChange = events.onOnlineTranslation)
-        if (state.translationStatus.isNotBlank()) {
-            Text(state.translationStatus,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-            if (state.translationStatus.startsWith("等待确认")) {
-                Text("首次需要下载约 30MB/语言的模型；确认后允许使用移动网络。国内网络可能下载失败。",
-                    modifier = Modifier.padding(horizontal = 16.dp))
-                Row {
-                    TextButton(onClick = events.onConfirmModel) { Text("同意下载") }
-                    TextButton(onClick = events.onDeclineModel) { Text("取消") }
-                }
-            } else if (state.translationStatus.contains("失败")) {
-                TextButton(onClick = events.onRetryTranslation) { Text("重试端侧翻译") }
-            }
-        }
+            "通知自检 · 测试通知 · 小米焦点通知",
+            value = SettingsValues.valueFor("lyrics.notificationNav", state, true, false, ""),
+            anchor = "lyrics.notificationNav") { onOpenNotification() }
     }
 
     SettingsCard(cardColor = card) {
@@ -185,7 +164,8 @@ internal fun SettingsLyricsSection(state: SettingsState, events: SettingsEvents,
                 color = MaterialTheme.colorScheme.onBackground)
             Spacer(Modifier.height(6.dp))
             Text(
-                "把与歌曲同名的 .lrc 文件放进同一目录。\n" +
+                "歌词优先级：文件内嵌歌词 > 同名 .lrc > 在线搜索补全。\n" +
+                    "内嵌支持 ID3 USLT/SYLT、FLAC/Vorbis LYRICS、M4A ©lyr 等。\n" +
                     "普通 LRC 逐行高亮；带逐字时间轴的增强版 LRC\n" +
                     "(如 <00:12.00>你<00:12.50>好)支持逐字填色。\n" +
                     "点击歌词任意一行可跳转到那句。",
@@ -194,6 +174,8 @@ internal fun SettingsLyricsSection(state: SettingsState, events: SettingsEvents,
             )
         }
     }
+
+    SettingsResetCard(SettingsResetSection.Lyrics, state, events)
 
     lyricsStatus?.let { text ->
         InfoDialog(title = "歌词状态", text = text, onClose = { lyricsStatus = null }, ctx = ctx, label = "MuMusic lyrics")
@@ -212,10 +194,10 @@ internal fun SettingsLockscreenSection(state: SettingsState, events: SettingsEve
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Divider()
-        ToggleRow("通知栏显示歌词", "卡片第二行换成当前歌词，关闭则显示歌手名",
+        ToggleRow("通知栏显示歌词", "卡片第二行换成当前歌词，带逐字进度条，展开可看下一句；关闭则显示歌手名",
             state.lyricInNotification, anchor = "lockscreen.inNotification", onChange = events.onLyricInNotification)
         Divider()
-        ToggleRow("锁屏显示歌词", "占用'歌手'那一行。Android 13+ 锁屏只画标题和歌手两行",
+        ToggleRow("锁屏显示歌词", "占用'歌手'那一行。Android 13+ 锁屏只画标题和歌手两行，没有独立歌词位；逐字进度锁屏不显示",
             state.lyricReplaceArtist, anchor = "lockscreen.replaceArtist", onChange = events.onLyricReplaceArtist)
         Divider()
         ToggleRow("蓝牙设备尝试显示歌词", "写入媒体元数据的专辑字段；能否显示取决于手环/耳机及系统支持",

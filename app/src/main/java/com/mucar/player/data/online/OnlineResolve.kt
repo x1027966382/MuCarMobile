@@ -1,0 +1,166 @@
+package com.mucar.player.data.online
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * 在线直链解析的竞速编排（1.4.6）。
+ *
+ * 以前是「候选 × 脚本」双层串行：第一个脚本卡满 12s 超时才轮到下一个，
+ * 点一首歌等半分钟是常事。现在按优先级排好尝试计划，每批最多 3 路并发竞速，
+ * 谁先出可用直链谁赢，其余取消；整批失败再进下一批。
+ * 播放中途直链失效时，调用方把已失败的 attempt key 传进来排除，自动换源重试。
+ */
+data class ResolveAttempt(
+    val scriptId: String,
+    val scriptName: String,
+    val scriptContent: String,
+    val lxSource: String,
+    val songmid: String,
+    val platformLabel: String,
+    /** true = 无平台 id、让脚本自行搜索的兜底尝试，排在精确尝试之后。 */
+    val fallbackSearch: Boolean = false,
+) {
+    val key: String get() = "$scriptId|$lxSource|$songmid|${if (fallbackSearch) 1 else 0}"
+}
+
+data class ResolvedOnline(
+    val url: String,
+    val platformLabel: String,
+    val scriptName: String,
+    val attemptKey: String,
+    val headers: Map<String, String> = emptyMap(),
+)
+
+object OnlineResolve {
+    const val RACE_WINDOW = 3
+    const val ATTEMPT_TIMEOUT_MS = 9_000L
+
+    fun lxSourceOf(sourceId: String): String? = when (sourceId) {
+        SourceIds.QQ -> "tx"
+        SourceIds.NETEASE -> "wy"
+        SourceIds.KUGOU -> "kg"
+        SourceIds.KUWO -> "kw"
+        else -> null
+    }
+
+    fun sourceIdOfLx(lx: String): String? = when (lx) {
+        "tx" -> SourceIds.QQ
+        "wy" -> SourceIds.NETEASE
+        "kg" -> SourceIds.KUGOU
+        "kw" -> SourceIds.KUWO
+        else -> null
+    }
+
+    /**
+     * 生成尝试计划：主候选在前，其余平台候选按时长接近度排序；
+     * 同一候选内脚本按用户优先级。精确尝试全部排完后，才是脚本自搜兜底。
+     */
+    fun plan(
+        result: OnlineSearch.Result,
+        scripts: List<JsSourceHost.Meta>,
+        excludedKeys: Set<String> = emptySet(),
+    ): List<ResolveAttempt> {
+        val enabled = scripts
+            .filter { it.enabled && it.content.isNotBlank() }
+            .sortedBy { it.priority }
+        if (enabled.isEmpty()) return emptyList()
+
+        val mainDur = result.durationMs
+        val orderedAlt = result.alternates.sortedBy { cand ->
+            if (cand.durationMs <= 0L || mainDur <= 0L) Long.MAX_VALUE / 2
+            else kotlin.math.abs(cand.durationMs - mainDur)
+        }
+        val candidates = listOf(
+            OnlineSearch.Candidate(result.source, result.songId, result.songmid, mainDur),
+        ) + orderedAlt
+
+        val exact = mutableListOf<ResolveAttempt>()
+        for (cand in candidates) {
+            val lx = lxSourceOf(cand.source) ?: continue
+            for (meta in enabled) {
+                if (lx !in meta.sources) continue
+                exact += ResolveAttempt(
+                    scriptId = meta.id,
+                    scriptName = meta.name,
+                    scriptContent = meta.content,
+                    lxSource = lx,
+                    songmid = cand.songmid.ifBlank { cand.songId },
+                    platformLabel = labelOfLx(lx),
+                )
+            }
+        }
+
+        val fallback = mutableListOf<ResolveAttempt>()
+        for (meta in enabled) {
+            for (lx in meta.sources) {
+                fallback += ResolveAttempt(
+                    scriptId = meta.id,
+                    scriptName = meta.name,
+                    scriptContent = meta.content,
+                    lxSource = lx,
+                    songmid = "",
+                    platformLabel = labelOfLx(lx),
+                    fallbackSearch = true,
+                )
+            }
+        }
+
+        return (exact + fallback)
+            .distinctBy { it.key }
+            .filterNot { it.key in excludedKeys }
+    }
+
+    private fun labelOfLx(lx: String): String =
+        sourceIdOfLx(lx)?.let { SourceRegistry.labelOf(it) }?.ifBlank { lx } ?: lx
+
+    /**
+     * 分批竞速：每批 [window] 路并发，首个成功即返回并取消同批其余；
+     * 单路 [timeoutMs] 超时视为失败。全部失败返回 null。
+     * [attempt] 抛异常/返回 null 都算失败，不中断整批。
+     */
+    suspend fun <T> race(
+        attempts: List<ResolveAttempt>,
+        window: Int = RACE_WINDOW,
+        timeoutMs: Long = ATTEMPT_TIMEOUT_MS,
+        attempt: suspend (ResolveAttempt) -> T?,
+    ): Pair<ResolveAttempt, T>? {
+        if (attempts.isEmpty()) return null
+        val batchSize = window.coerceAtLeast(1)
+        for (batch in attempts.chunked(batchSize)) {
+            val winner = coroutineScope {
+                val deferreds = batch.map { a ->
+                    async {
+                        val value = try {
+                            withTimeoutOrNull(timeoutMs) { attempt(a) }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        if (value != null) a to value else null
+                    }
+                }
+                try {
+                    var remaining = deferreds.toMutableList()
+                    var found: Pair<ResolveAttempt, T>? = null
+                    while (remaining.isNotEmpty() && found == null) {
+                        val done = select {
+                            remaining.forEach { d -> d.onAwait { d to it } }
+                        }
+                        remaining.remove(done.first)
+                        found = done.second
+                    }
+                    found
+                } finally {
+                    deferreds.forEach { it.cancel() }
+                }
+            }
+            if (winner != null) return winner
+        }
+        return null
+    }
+}

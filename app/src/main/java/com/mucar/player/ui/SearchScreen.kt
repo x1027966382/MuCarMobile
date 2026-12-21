@@ -17,6 +17,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -244,8 +246,8 @@ private fun NetSearchRow(
         }
         IconButton(onClick = onToggleFavorite) {
             Icon(
-                if (isFavorite) androidx.compose.material.icons.Icons.Rounded.Favorite
-                else androidx.compose.material.icons.Icons.Rounded.FavoriteBorder,
+                if (isFavorite) Icons.Rounded.Favorite
+                else Icons.Rounded.FavoriteBorder,
                 contentDescription = "收藏",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(22.dp),

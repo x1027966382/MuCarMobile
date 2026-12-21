@@ -616,14 +616,15 @@ fun NowPlayingScreen(
                         Spacer(Modifier.height(6.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             // 音质胶囊：格式 · 采样率 · 位深，无损且音效全关标注直通
-                            if (detail != null) {
+                            val currentDetail = detail
+                            if (currentDetail != null) {
                                 QualityBadge(
                                     label = com.mucar.player.audio.AudioQualityLabel.label(
-                                        format = detail.format,
-                                        sampleRateHz = detail.sampleRateHz,
-                                        bitsPerSample = detail.bitsPerSample,
-                                        bitrateKbps = detail.bitrateKbps,
-                                        isLossless = detail.isLossless,
+                                        format = currentDetail.format,
+                                        sampleRateHz = currentDetail.sampleRateHz,
+                                        bitsPerSample = currentDetail.bitsPerSample,
+                                        bitrateKbps = currentDetail.bitrateKbps,
+                                        isLossless = currentDetail.isLossless,
                                         effectsOff = effectsOff,
                                     ),
                                 )

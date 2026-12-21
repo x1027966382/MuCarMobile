@@ -299,8 +299,8 @@ object WeatherStore {
             }
             fun nullableInts(name: String): List<Int?> {
                 val arr = hourly.optJSONArray(name) ?: return emptyList()
-                return (0 until arr.length()).map<Int?> {
-                    if (arr.isNull(it)) null else arr.optInt(it, -1).takeIf { v -> v >= 0 }
+                return (0 until arr.length()).map { i ->
+                    if (arr.isNull(i)) null else arr.optInt(i, -1).takeIf { v -> v >= 0 }
                 }
             }
             HourlyForecast.select(

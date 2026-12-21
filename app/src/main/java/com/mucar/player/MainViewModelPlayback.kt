@@ -1,0 +1,466 @@
+package com.mucar.player
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ShuffleOrder
+import com.mucar.player.audio.EffectState
+import com.mucar.player.data.CurrentArtwork
+import com.mucar.player.data.Lyrics
+import com.mucar.player.data.LyricsProvider
+import com.mucar.player.data.Playlist
+import com.mucar.player.data.PlaylistStore
+import com.mucar.player.data.parseLocalPlaylist
+import com.mucar.player.data.MusicRepository
+import com.mucar.player.data.Prefs
+import com.mucar.player.data.Song
+import com.mucar.player.data.online.CommentStore
+import com.mucar.player.data.online.QqStore
+import com.mucar.player.data.toMediaItem
+import com.mucar.player.player.PlaybackService
+import com.mucar.player.player.PlayerHolder
+import com.mucar.player.player.SessionState
+import com.mucar.player.widget.FloatingLyrics
+import com.mucar.player.widget.MuCarWidgetProvider
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+// MainViewModel 拆分：MainViewModelPlayback.kt（扩展函数，逻辑与原 MainViewModel.kt 逐行一致）
+
+
+/** 只在启动时恢复一次，避免用户手动清空队列后又被自动填回来 */
+
+/**
+ * 重新打开 App 时，把退出前那首歌放回播放器：队列、第几首、进度全部还原，
+ * 但**不自动出声**（暂停态）。用户按一下播放就从原位置继续。
+ */
+internal fun MainViewModel.restoreLastSessionIfPossible() {
+    if (restoredOnce) return
+    if (player.mediaItemCount > 0) {
+        restoredOnce = true
+        return
+    }
+    if (!Prefs.restoreLastSession) {
+        restoredOnce = true
+        return
+    }
+    val saved = Prefs.loadSession() ?: run {
+        restoredOnce = true
+        return
+    }
+    val library = _rawSongs.value
+    if (library.isEmpty()) return // 曲库还没读到，等下一次
+    restoredOnce = true
+
+    val byId = library.associateBy { it.id }
+    var songs = saved.ids.mapNotNull { byId[it] }
+    // 3.4.12：3.4.8 及更早版本把队列硬截断到 600 首。用户升级到 3.4.9 后，
+    // 旧快照仍是 600 首，恢复时只还原 600 首；随后全量曲库（几千首）加载完，
+    // 界面显示 2790 首，但播放器队列仍是旧的 600 首，看起来像「重开播错歌 /
+    // 队列只有 600 首」。这里检测旧截断快照：曲库远大于快照且快照正好 600，
+    // 就用全量曲库重建队列，再按 currentId 定位到退出前那一首。
+    if (saved.ids.size == 600 && library.size > 600) {
+        songs = library
+        record("检测到旧版 600 首截断快照，已用全量曲库 ${library.size} 首重建队列")
+    }
+    if (songs.isEmpty()) {
+        record("上次播放的歌已经不在曲库里，跳过恢复")
+        return
+    }
+    // 3.4.9：按歌曲 id 定位退出前那一首，不用保存时的 index。
+    // mapNotNull 会在队列里某首歌被删/换卡后缩短列表，旧 index 会指到别的歌；
+    // 快照里记了 currentId，就能稳定找回同一首。找不到再退回 index。
+    val bySongId = songs.indexOfFirst { it.id == saved.currentId }
+    val index = if (bySongId >= 0) bySongId else saved.index.coerceIn(0, songs.lastIndex)
+    val pos = saved.position.coerceAtMost(songs[index].durationMs).coerceAtLeast(0L)
+
+    _queue.value = songs
+    _index.value = index
+    _position.value = pos
+    // 先占住 mediaId，避免这次 setMediaItems 被当成「切歌」去加播放次数
+    lastTransitionMediaId = songs[index].id.toString()
+    artworkKey = null
+    player.setMediaItems(
+        songs.map { it.toMediaItem(com.mucar.player.data.online.OnlineStore.coverFile(getApplication(), it.id)) },
+        index,
+        pos,
+    )
+    player.prepare()
+    loadCurrentArtwork(songs[index])
+    player.playWhenReady = false
+    // 3.4.13：恢复退出前的随机 / 循环模式。setMediaItems 已按 index+pos 定位好
+    // 当前歌曲，这里再补上模式，避免 shuffle 影响「退出前那首」的定位。
+    player.repeatMode = saved.repeat.coerceIn(
+        Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ONE
+    )
+    player.shuffleModeEnabled = saved.shuffle
+    _shuffle.value = saved.shuffle
+    _repeat.value = player.repeatMode
+    record("恢复上次播放: ${songs[index].title}(第 ${index + 1}/${songs.size} 首，${pos}ms，随机=${saved.shuffle}，循环=${player.repeatMode})")
+
+    // 服务起来，通知栏 / 锁屏 / 蓝牙上立刻有这首（暂停态）
+    runCatching {
+        androidx.core.content.ContextCompat.startForegroundService(
+            getApplication(),
+            Intent(getApplication(), PlaybackService::class.java),
+        )
+    }
+}
+
+fun MainViewModel.setRestoreLastSession(enabled: Boolean) {
+    Prefs.restoreLastSession = enabled
+    _restoreLastSession.value = enabled
+}
+
+/**
+ * 回到前台时调用。
+ *
+ * 服务被澎湃 OS 回收时，播放器（进程内单例）还在、歌还在放，但 MediaSession 已经没了，
+ * 于是通知栏、锁屏两处一起变空。这里把服务重新拉起来，会话和通知随即恢复。
+ */
+fun MainViewModel.onAppForeground() {
+    if (player.mediaItemCount == 0) return
+    SessionState.save(player, force = true)
+    PlaybackService.ensureRunning(getApplication())
+}
+
+
+fun MainViewModel.play(list: List<Song>, index: Int) {
+    val cleanList = list.distinctBy { it.id }
+    if (cleanList.isEmpty()) return
+    val start = index.coerceIn(0, cleanList.lastIndex)
+    playSession++ // 作废仍在进行的后台补全
+    subsonicFillJob?.cancel()
+
+    record("开始播放: ${cleanList[start].title}(共 ${cleanList.size} 首，第 ${start + 1} 首)")
+
+    _queue.value = cleanList
+    _index.value = start
+
+    // 换队列前把正在进行的衔接撤掉，否则次级播放器还在放上一队的歌
+    com.mucar.player.player.CrossfadeEngine.cancel()
+    artworkKey = null
+    val app = getApplication<Application>()
+    // DSD(.dsf/.dff/.dsd) 原生 MediaCodec 不解，先软件转码为 PCM WAV 再排队
+    val playable = cleanList.map { song ->
+        if (com.mucar.player.audio.DsdDecoder.isDsd(song.uri)) {
+            val wav = com.mucar.player.audio.DsdDecoder.toCacheWav(app, song)
+            song.copy(uri = wav?.toString() ?: song.uri)
+        } else song
+    }
+    player.setMediaItems(
+        playable.map { it.toMediaItem(com.mucar.player.data.online.OnlineStore.coverFile(app, it.id)) },
+        start,
+        0L,
+    )
+    player.prepare()
+    loadCurrentArtwork(cleanList[start])
+    player.playWhenReady = true
+
+    // 立刻落盘：万一进程马上被回收，下次打开也能恢复这首歌
+    SessionState.save(player, force = true)
+
+    runCatching {
+        val ctx = getApplication<Application>()
+        // 必须走 startForegroundService：普通 startService 在 Android 12+ 后台会直接抛异常，
+        // 服务起不来 → MediaSession 不存在 → 通知栏和锁屏永远没有播放条。
+        androidx.core.content.ContextCompat.startForegroundService(
+            ctx,
+            Intent(ctx, PlaybackService::class.java),
+        )
+    }.onFailure {
+        record("启动播放服务失败: ${it.javaClass.simpleName}: ${it.message}")
+    }
+}
+
+/**
+ * 3.4.17：在线播放当前歌曲。
+ *
+ * 用 JS 音源脚本把本地歌曲解析成在线播放直链（LX musicUrl），
+ * 替换当前 MediaItem 的 uri 播放。直链会过期，只做临时播放：
+ * 不写队列快照、不参与「恢复上次播放」。失败/无脚本时保留本地播放。
+ */
+
+fun MainViewModel.playOnline(song: Song) {
+    if (!com.mucar.player.data.Prefs.jsSourceEnabled) {
+        _onlineStatus.value = "未启用 JS 音源，无法在线播放"
+        record("在线播放: 未启用 JS 音源")
+        return
+    }
+    _onlineStatus.value = "正在解析在线地址..."
+    record("在线播放: ${song.title} 解析中")
+    onlineJob?.cancel()
+    onlineJob = viewModelScope.launch {
+        val app = getApplication<Application>()
+        val url = com.mucar.player.data.online.OnlinePlayback.resolveUrl(app, song)
+        if (url == null) {
+            _onlineStatus.value = "JS 音源未解析到可用地址(请确认已导入并启用音源脚本)"
+            _isOnlinePlay.value = false
+            record("在线播放: ${song.title} 解析失败")
+            return@launch
+        }
+        // 构造在线 MediaItem：uri=http 直链，元数据用本地歌曲信息
+        val item = androidx.media3.common.MediaItem.Builder()
+            .setUri(url)
+            .setMediaId("online-" + song.id)
+            .setMediaMetadata(
+                androidx.media3.common.MediaMetadata.Builder()
+                    .setTitle(song.title)
+                    .setArtist(song.artist)
+                    .setAlbumTitle(song.album)
+                    .build(),
+            )
+            .build()
+        com.mucar.player.player.CrossfadeEngine.cancel()
+        player.setMediaItem(item)
+        player.prepare()
+        player.playWhenReady = true
+        _isOnlinePlay.value = true
+        _onlineStatus.value = "在线播放 · JS 音源"
+        record("在线播放: ${song.title} 已连接(JS 音源)")
+        // 正常播放落盘不受在线影响：仅本地队列走快照
+    }
+}
+
+/** 3.4.17：退出在线播放，回到本地文件那首 */
+fun MainViewModel.stopOnline() {
+    if (!_isOnlinePlay.value) return
+    _isOnlinePlay.value = false
+    _onlineStatus.value = ""
+    val song = _queue.value.getOrNull(_index.value) ?: return
+    player.setMediaItem(
+        song.toMediaItem(
+            com.mucar.player.data.online.OnlineStore.coverFile(getApplication(), song.id),
+        ),
+    )
+    player.prepare()
+    player.playWhenReady = true
+    record("在线播放: 已切回本地 ${song.title}")
+}
+
+/** 3.4.17：在线/本地播放切换按钮 */
+fun MainViewModel.toggleOnline() {
+    val song = _queue.value.getOrNull(_index.value) ?: return
+    if (_isOnlinePlay.value) stopOnline()
+    else playOnline(song)
+}
+
+/** 3.4.19：播放网络搜索结果的在线直链 */
+fun MainViewModel.playOnlineUrl(url: String, title: String, artist: String, album: String, platform: String = "") {
+    _onlineStatus.value = "正在播放网络歌曲..."
+    record("网络搜索: $title 播放中")
+    onlineJob?.cancel()
+    onlineJob = viewModelScope.launch {
+        val item = androidx.media3.common.MediaItem.Builder()
+            .setUri(url)
+            .setMediaId("netsearch-" + System.currentTimeMillis())
+            .setMediaMetadata(
+                androidx.media3.common.MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(artist)
+                    .setAlbumTitle(album)
+                    .build(),
+            )
+            .build()
+        com.mucar.player.player.CrossfadeEngine.cancel()
+        player.setMediaItem(item)
+        player.prepare()
+        player.playWhenReady = true
+        _isOnlinePlay.value = true
+        _onlineStatus.value = if (platform.isNotBlank()) "在线播放 · $platform" else "在线播放 · 网络搜索"
+    }
+}
+
+/** 下一首播放：插到当前歌曲后面，不打断正在播放的这首（参考 MusicFree） */
+fun MainViewModel.playNext(song: Song) {
+    val at = if (player.mediaItemCount == 0) 0 else player.currentMediaItemIndex + 1
+    player.addMediaItems(
+        at,
+        listOf(song.toMediaItem(com.mucar.player.data.online.OnlineStore.coverFile(getApplication(), song.id))),
+    )
+
+    val q = _queue.value.toMutableList()
+    val insertAt = if (q.isEmpty()) 0 else (_index.value + 1).coerceAtMost(q.size)
+    q.add(insertAt, song)
+    _queue.value = q
+    if (_index.value < 0) _index.value = 0
+}
+
+fun MainViewModel.jumpTo(index: Int) {
+    if (index in 0 until player.mediaItemCount) {
+        com.mucar.player.player.CrossfadeEngine.cancel()
+        player.seekTo(index, 0L)
+        player.play()
+    }
+}
+
+fun MainViewModel.togglePlay() {
+    // 暂停/继续都要先撤掉正在进行的衔接：不然次级播放器会自己把下一首放下去
+    com.mucar.player.player.CrossfadeEngine.cancel()
+    // 耳机单击是延迟执行的，界面上刚点过就别让那一击再补一次
+    com.mucar.player.player.MediaButtons.cancelPending()
+    if (player.isPlaying) {
+        player.pause()
+        // 手动暂停就把进度存下来：很多人是「暂停 → 划掉 App」
+        SessionState.save(player, force = true)
+    } else {
+        player.play()
+    }
+}
+
+fun MainViewModel.next() {
+    com.mucar.player.player.CrossfadeEngine.cancel()
+    if (player.hasNextMediaItem()) {
+        player.seekToNextMediaItem()
+        return
+    }
+    if (player.repeatMode == Player.REPEAT_MODE_OFF || player.mediaItemCount == 0) return
+    // 循环模式下从头开始时重新洗牌，避免新一轮仍按旧顺序回第一批歌
+    player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(player.mediaItemCount, Random.nextLong()))
+    player.seekTo(0, 0L)
+}
+
+fun MainViewModel.previous() {
+    com.mucar.player.player.CrossfadeEngine.cancel()
+    if (player.currentPosition > 3000L) {
+        player.seekTo(0L)
+    } else if (player.hasPreviousMediaItem()) {
+        player.seekToPreviousMediaItem()
+    } else {
+        player.seekTo(0L)
+    }
+}
+
+fun MainViewModel.seekTo(positionMs: Long) {
+    com.mucar.player.player.CrossfadeEngine.cancel()
+    player.seekTo(positionMs.coerceAtLeast(0L))
+    _position.value = positionMs.coerceAtLeast(0L)
+}
+
+fun MainViewModel.toggleShuffle() {
+    val enabling = !player.shuffleModeEnabled
+    if (enabling && player.mediaItemCount > 0) {
+        player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(player.mediaItemCount, Random.nextLong()))
+    }
+    player.shuffleModeEnabled = enabling
+}
+
+fun MainViewModel.cycleRepeat() {
+    player.repeatMode = when (player.repeatMode) {
+        Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+        Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+        else -> Player.REPEAT_MODE_OFF
+    }
+}
+
+// ---------- 歌词 ----------
+
+// ---------- 睡眠定时 ----------
+
+fun MainViewModel.startSleepTimer(minutes: Int) {
+    sleepJob?.cancel()
+    val total = minutes * 60
+    _sleepRemainSec.value = total
+    sleepJob = viewModelScope.launch {
+        var remain = total
+        while (remain > 0 && isActive) {
+            delay(1000)
+            remain--
+            _sleepRemainSec.value = remain
+        }
+        if (isActive) {
+            player.pause()
+            _sleepRemainSec.value = null
+        }
+    }
+}
+
+fun MainViewModel.cancelSleepTimer() {
+    sleepJob?.cancel()
+    sleepJob = null
+    _sleepRemainSec.value = null
+}
+
+// ---------- 音效 ----------
+
+fun MainViewModel.selectPreset(presetId: String) = effects.selectPreset(presetId)
+
+fun MainViewModel.setCustom(
+    bass: Int? = null,
+    mid: Int? = null,
+    treble: Int? = null,
+    surround: Int? = null,
+    loudness: Int? = null,
+) = effects.setCustom(bass, mid, treble, surround, loudness)
+
+fun MainViewModel.setEffectsEnabled(enabled: Boolean) = effects.setEnabled(enabled)
+
+// ---------- 主题 ----------
+
+fun MainViewModel.setThemeMode(mode: Int) {
+    Prefs.themeMode = mode
+    _themeMode.value = mode
+}
+
+fun MainViewModel.setDynamicColor(enabled: Boolean) {
+    Prefs.dynamicColor = enabled
+    _dynamicColor.value = enabled
+}
+
+fun MainViewModel.setLyricsColor(index: Int) {
+    Prefs.lyricsColor = index
+    _lyricsColor.value = index
+}
+
+// ---------- 桌面浮动歌词 ----------
+
+fun MainViewModel.setFloatingLyrics(enabled: Boolean) {
+    Prefs.floatingLyrics = enabled
+    _floatingLyrics.value = enabled
+    if (enabled) {
+        FloatingLyrics.show(getApplication())
+        val song = _queue.value.getOrNull(_index.value)
+        FloatingLyrics.update(song?.title, null)
+    } else {
+        FloatingLyrics.hide(getApplication())
+    }
+}
+
+// ---------- 音频输出 ----------
+
+fun MainViewModel.setHiResFloatOutput(enabled: Boolean) {
+    Prefs.hiResFloatOutput = enabled
+    _hiResFloatOutput.value = enabled
+}
+
+internal fun MainViewModel.errorCodeName(code: Int): String = when (code) {
+    PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "文件不存在"
+    PlaybackException.ERROR_CODE_IO_NO_PERMISSION -> "无读取权限"
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED -> "容器格式损坏/不支持"
+    PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> "容器格式不支持"
+    PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> "清单不支持"
+    PlaybackException.ERROR_CODE_DECODER_INIT_FAILED -> "解码器初始化失败"
+    PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED -> "找不到解码器"
+    PlaybackException.ERROR_CODE_DECODING_FAILED -> "解码失败"
+    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "音频格式不支持"
+    PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED -> "音频输出初始化失败(采样率/位深不支持)"
+    PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED -> "音频输出写入失败"
+    else -> "未知错误"
+}

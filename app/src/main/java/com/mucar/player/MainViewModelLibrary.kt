@@ -1,0 +1,253 @@
+package com.mucar.player
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ShuffleOrder
+import com.mucar.player.audio.EffectState
+import com.mucar.player.data.CurrentArtwork
+import com.mucar.player.data.Lyrics
+import com.mucar.player.data.LyricsProvider
+import com.mucar.player.data.Playlist
+import com.mucar.player.data.PlaylistStore
+import com.mucar.player.data.parseLocalPlaylist
+import com.mucar.player.data.MusicRepository
+import com.mucar.player.data.Prefs
+import com.mucar.player.data.Song
+import com.mucar.player.data.online.CommentStore
+import com.mucar.player.data.online.QqStore
+import com.mucar.player.data.toMediaItem
+import com.mucar.player.player.PlaybackService
+import com.mucar.player.player.PlayerHolder
+import com.mucar.player.player.SessionState
+import com.mucar.player.widget.FloatingLyrics
+import com.mucar.player.widget.MuCarWidgetProvider
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+// MainViewModel 拆分：MainViewModelLibrary.kt（扩展函数，逻辑与原 MainViewModel.kt 逐行一致）
+
+fun MainViewModel.refreshSongMetadata() {
+    loadSongs(force = true)
+    _queue.value.getOrNull(_index.value)?.let { song ->
+        artworkKey = null
+        loadCurrentArtwork(song, refresh = true)
+    }
+}
+
+fun MainViewModel.loadSongs(force: Boolean = false) {
+    if (_loading.value && !force) return
+    viewModelScope.launch {
+        _loading.value = true
+        val app = getApplication<Application>()
+        _rawSongs.value = runCatching {
+            repository.loadSongs().map { com.mucar.player.data.SongTagOverrides.apply(app, it) }
+        }.getOrDefault(emptyList())
+        _loading.value = false
+        // 曲库到位了才能把「上次播到哪儿」换成真正的歌曲
+        restoreLastSessionIfPossible()
+        // Navidrome 网络曲库不再在启动/连接时全量并入，避免首屏被公网分页拖慢；
+        // 只有从浏览器点击播放时才拉取全库队列。
+    }
+}
+
+
+fun MainViewModel.refreshLibrary() = loadSongs(force = true)
+
+fun MainViewModel.setSortMode(mode: Int) {
+    Prefs.sortMode = mode
+    _sortMode.value = mode
+}
+
+internal fun MainViewModel.sortList(list: List<Song>, mode: Int): List<Song> = when (mode) {
+    Prefs.SORT_ARTIST -> list.sortedWith(
+        compareBy({ it.artist.lowercase() }, { it.title.lowercase() })
+    )
+    Prefs.SORT_DURATION -> list.sortedBy { it.durationMs }
+    Prefs.SORT_RECENT -> list.sortedByDescending { it.dateAdded }
+    else -> list.sortedBy { it.title.lowercase() }
+}
+
+// ---------- 收藏 ----------
+
+fun MainViewModel.toggleFavorite(song: Song) {
+    _favorites.value = Prefs.toggleFavorite(song.id)
+}
+
+fun MainViewModel.setFavOnly(enabled: Boolean) {
+    _favOnly.value = enabled
+}
+
+// ---------- 播放 ----------
+
+
+fun MainViewModel.accounts(): List<com.mucar.player.data.AccountStore.Account> =
+    com.mucar.player.data.AccountStore.accounts()
+
+fun MainViewModel.switchAccount(id: String, pin: String?): Boolean {
+    if (!com.mucar.player.data.AccountStore.switchTo(id, pin)) return false
+    _activeAccountId.value = com.mucar.player.data.AccountStore.activeId
+    // 切换后重载收藏 / 歌单 / 历史，实现数据隔离
+    _favorites.value = com.mucar.player.data.Prefs.favoriteIds()
+    _playCounts.value = com.mucar.player.data.PlaylistStore.loadCounts()
+    _recentIds.value = com.mucar.player.data.PlaylistStore.loadRecent()
+    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        _playlists.value = com.mucar.player.data.PlaylistStore.loadPlaylists()
+    }
+    loadSongs(force = true)
+    return true
+}
+
+fun MainViewModel.createAccount(name: String, pin: String?) =
+    com.mucar.player.data.AccountStore.create(name, pin)
+
+fun MainViewModel.deleteAccount(id: String): Boolean =
+    com.mucar.player.data.AccountStore.delete(id)
+
+// ---------- 听歌识曲 ----------
+
+/** 构建库指纹（后台，逐首进度写回状态） */
+fun MainViewModel.buildRecogLibrary() {
+    val app = getApplication<Application>()
+    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        _recogStatus.value = "开始为本地库构建指纹..."
+        com.mucar.player.data.recog.RecognizerController.buildLibrary(app, _rawSongs.value, onProgress = { i, n ->
+            _recogStatus.value = "指纹构建中 $i/$n"
+        })
+        _recogStatus.value = "指纹构建完成"
+    }
+}
+
+/** 麦克风听歌识曲，返回匹配歌名 */
+fun MainViewModel.identifySong(): String {
+    val app = getApplication<Application>()
+    if (!com.mucar.player.data.recog.RecognizerController.hasMicPermission(app)) {
+        _recogStatus.value = "需要录音权限才能识别，请先授权"
+        return ""
+    }
+    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        _recogStatus.value = "正在监听 5 秒..."
+        val db = com.mucar.player.data.recog.RecognizerController.fingerprintsCached(app, _rawSongs.value)
+        val r = com.mucar.player.data.recog.RecognizerController.identify(app, db)
+        _recogStatus.value = r?.let { "识别到: ${songTitle(it.first)}" } ?: "未识别到匹配歌曲（指纹库可能未构建或歌曲过短）"
+    }
+    return ""
+}
+
+internal fun MainViewModel.songTitle(songId: Long): String =
+    _rawSongs.value.firstOrNull { it.id == songId }?.title ?: "ID $songId"
+
+
+// ---------- 歌单 ----------
+
+
+fun MainViewModel.importPlaylist(uri: Uri, displayName: String) {
+    if (_playlistImportStatus.value == "正在导入歌单...") return
+    _playlistImportStatus.value = "正在导入歌单..."
+    viewModelScope.launch {
+        try {
+            val result = withContext(Dispatchers.IO) {
+                getApplication<Application>().contentResolver.openInputStream(uri)?.use {
+                    parseLocalPlaylist(it, _rawSongs.value)
+                } ?: error("无法读取所选文件")
+            }
+            if (result.songIds.isEmpty()) {
+                _playlistImportStatus.value = "未导入：命中 0 首，缺失 ${result.missing} 首(库内无匹配歌曲)"
+                return@launch
+            }
+            val base = displayName.substringBeforeLast('.').trim().ifBlank { "导入歌单" }
+            val current = _playlists.value.toMutableList()
+            var name = base
+            var number = 2
+            while (current.any { it.name == name } || name == "最近播放" || name == "最常播放") {
+                name = "$base ($number)"
+                number++
+            }
+            current += Playlist(name, result.songIds)
+            PlaylistStore.savePlaylists(current)
+            _playlists.value = current
+            _playlistImportStatus.value = "已导入'$name'：命中 ${result.matched} 首，缺失 ${result.missing} 首，去重后 ${result.songIds.size} 首"
+        } catch (e: Exception) {
+            _playlistImportStatus.value = "导入失败：${e.message ?: "无法读取文件"}"
+        }
+    }
+}
+
+fun MainViewModel.createPlaylist(name: String) {
+    if (name.isBlank()) return
+    viewModelScope.launch {
+        val cur = _playlists.value.toMutableList()
+        if (cur.any { it.name == name.trim() }) return@launch
+        cur += Playlist(name.trim(), emptyList())
+        PlaylistStore.savePlaylists(cur)
+        _playlists.value = cur
+    }
+}
+
+fun MainViewModel.deletePlaylist(name: String) {
+    viewModelScope.launch {
+        val cur = _playlists.value.filterNot { it.name == name }
+        PlaylistStore.savePlaylists(cur)
+        _playlists.value = cur
+    }
+}
+
+fun MainViewModel.addToPlaylist(playlistName: String, song: Song) {
+    viewModelScope.launch {
+        val cur = _playlists.value.toMutableList()
+        val idx = cur.indexOfFirst { it.name == playlistName }
+        if (idx < 0) {
+            cur += Playlist(playlistName, listOf(song.id))
+        } else {
+            val p = cur[idx]
+            if (song.id in p.songIds) return@launch
+            cur[idx] = p.copy(songIds = p.songIds + song.id)
+        }
+        PlaylistStore.savePlaylists(cur)
+        _playlists.value = cur
+    }
+}
+
+fun MainViewModel.removeFromPlaylist(playlistName: String, songId: Long) {
+    viewModelScope.launch {
+        val cur = _playlists.value.toMutableList()
+        val idx = cur.indexOfFirst { it.name == playlistName }
+        if (idx >= 0) {
+            cur[idx] = cur[idx].copy(songIds = cur[idx].songIds - songId)
+            PlaylistStore.savePlaylists(cur)
+            _playlists.value = cur
+        }
+    }
+}
+
+/** 全部随机播放 */
+fun MainViewModel.playAllShuffled(songs: List<Song>) {
+    val clean = songs.distinctBy { it.id }
+    if (clean.isEmpty()) return
+    player.shuffleModeEnabled = false
+    play(clean, 0)
+    player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(clean.size, Random.nextLong()))
+    player.shuffleModeEnabled = true
+}
+
+/**
+ * 通知栏 / 锁屏封面：MediaStore 的专辑封面 URI。
+ * 拿不到时只影响图片，不影响文字与按钮。
+ */

@@ -15,12 +15,38 @@ android {
         applicationId = "com.mucar.player.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = 27
-        versionName = "1.4.2"
+        versionCode = 28
+        versionName = "1.4.3"
+    }
+
+    // 固定签名：密钥文件由 CI 从 ci-keystore.p12.b64（加密的 PKCS12，可公开）
+    // 解码到仓库根目录，密码只从 Secrets 环境变量读取，不写死在仓库。
+    // 没有密钥文件时 release 回退 debug 签名，保证本地能构建（不可覆盖正式版）。
+    val ciKeystorePath = System.getenv("CI_KEYSTORE_PATH")
+    val ciKeystoreFile = when {
+        ciKeystorePath != null && rootProject.file(ciKeystorePath).exists() -> rootProject.file(ciKeystorePath)
+        ciKeystorePath != null && file(ciKeystorePath).exists() -> file(ciKeystorePath)
+        ciKeystorePath != null -> throw GradleException("CI_KEYSTORE_PATH=$ciKeystorePath not found (checked repo root and app/)")
+        rootProject.file("ci-release.keystore").exists() -> rootProject.file("ci-release.keystore")
+        else -> file("ci-release.keystore")
+    }
+    signingConfigs {
+        create("ciRelease") {
+            storeFile = ciKeystoreFile
+            storeType = "PKCS12"
+            storePassword = System.getenv("CI_KEYSTORE_PASSWORD") ?: ""
+            keyAlias = System.getenv("CI_KEY_ALIAS") ?: "mucar"
+            keyPassword = System.getenv("CI_KEY_PASSWORD") ?: ""
+        }
     }
 
     buildTypes {
         release {
+            signingConfig = if (ciKeystoreFile.exists()) {
+                signingConfigs.getByName("ciRelease")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

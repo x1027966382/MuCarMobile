@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MuCarMobile"
+rootProject.name = "MuMusic"
 include(":app")

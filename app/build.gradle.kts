@@ -15,8 +15,8 @@ android {
         applicationId = "com.mucar.player.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = 28
-        versionName = "1.4.3"
+        versionCode = 29
+        versionName = "1.4.4"
     }
 
     // 固定签名：密钥文件由 CI 从 ci-keystore.p12.b64（加密的 PKCS12，可公开）
@@ -105,4 +105,6 @@ dependencies {
     // 3.4.15：LX 自定义音源脚本宿主（QuickJS 引擎，ES2020 + Promise）
     // 仅用于本地歌曲的歌词/封面补全，不取播放地址、不登录。
     implementation("io.github.taoweiji.quickjs:quickjs-android:1.4.6")
+
+    testImplementation("junit:junit:4.13.2")
 }

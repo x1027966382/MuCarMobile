@@ -18,6 +18,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -91,6 +97,11 @@ fun QueueList(
     maxHeight: Dp? = null,
     /** 播放页「列表」页顶部显示"共 N 首 · 第 M 首"；底部 Sheet 自带标题，这里不再显示 */
     showCount: Boolean = false,
+    /** Apple Music 风 v3：随机/循环从播放主行移入队列页顶部；null 时不显示 */
+    shuffle: Boolean? = null,
+    repeatMode: Int = 0,
+    onToggleShuffle: () -> Unit = {},
+    onCycleRepeat: () -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     LaunchedEffect(currentIndex) {
@@ -159,13 +170,40 @@ fun QueueList(
                 "播放列表 · 共 ${queue.size} 首 · 当前第 ${currentIndex + 1} 首"
             else
                 "播放列表 · 共 ${queue.size} 首"
-            Text(
-                text = countText,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 6.dp),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = countText,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (shuffle != null) {
+                    IconButton(onClick = onToggleShuffle) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shuffle,
+                            contentDescription = "随机播放",
+                            tint = if (shuffle) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    IconButton(onClick = onCycleRepeat) {
+                        Icon(
+                            imageVector = if (repeatMode == 1) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                            contentDescription = "循环模式",
+                            tint = if (repeatMode == 0) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
             listContent(Modifier.fillMaxSize().weight(1f))
         }
     } else {

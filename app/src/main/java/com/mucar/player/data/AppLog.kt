@@ -111,7 +111,7 @@ object AppLog {
 
     fun exportText(ctx: Context): String {
         val sb = StringBuilder()
-        sb.appendLine("=== MuCar diagnostic log ===")
+        sb.appendLine("=== MuMusic diagnostic log ===")
         sb.appendLine("time: " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
         sb.appendLine("device: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
             + " (" + android.os.Build.DEVICE + ")")
@@ -154,14 +154,14 @@ object AppLog {
 
     fun copyToClipboard(ctx: Context): Boolean = runCatching {
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("MuCar log", exportText(ctx).take(200_000)))
+        cm.setPrimaryClip(ClipData.newPlainText("MuMusic log", exportText(ctx).take(200_000)))
         true
     }.getOrDefault(false)
 
     fun shareIntent(ctx: Context): Intent =
         Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "MuCar diagnostic log")
+            putExtra(Intent.EXTRA_SUBJECT, "MuMusic diagnostic log")
             putExtra(Intent.EXTRA_TEXT, exportText(ctx).take(200_000))
         }
 

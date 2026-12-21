@@ -26,6 +26,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -80,7 +81,7 @@ fun LyricsView(
     val sung = LyricAccentColors[colorIndex.coerceIn(0, LyricAccentColors.lastIndex)]
     // 3.0 流光沉浸深色背景：歌词用浅色文字，未唱行更淡，形成景深
     val onBg = Color(0xFFF2F2F5)
-    val dim = Color(0xFF8E8E96).copy(alpha = 0.62f)
+    val dim = Color.White.copy(alpha = 0.55f)
 
     if (lyrics == null || lyrics.lines.isEmpty()) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {
@@ -114,22 +115,23 @@ fun LyricsView(
 
     if (!lyrics.synced) {
         LazyColumn(
-            modifier = modifier.padding(horizontal = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = modifier.padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.Start,
         ) {
             itemsIndexed(lyrics.lines) { _, line ->
                 val trans = if (showTranslation) line.translation?.takeIf { it.isNotBlank() } else null
                 Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    horizontalAlignment = Alignment.Start,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp),
+                        .padding(vertical = 6.dp),
                 ) {
                     Text(
                         text = line.text,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
                         color = onBg,
-                        textAlign = TextAlign.Center,
+                        textAlign = TextAlign.Start,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (trans != null) {
@@ -137,7 +139,7 @@ fun LyricsView(
                             text = trans,
                             style = MaterialTheme.typography.bodySmall,
                             color = dim,
-                            textAlign = TextAlign.Center,
+                            textAlign = TextAlign.Start,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -162,27 +164,56 @@ fun LyricsView(
             h = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == current }?.size ?: 0
         }
         if (h <= 0) return@LaunchedEffect
-        // 让当前行停在视口中间
-        listState.animateScrollToItem(current, h / 2 - viewport / 2)
+        // Apple Music 风 v3：当前行停在视口上三分之一，歌词从上方开始读
+        listState.animateScrollToItem(current, h / 2 - viewport / 3)
     }
 
     LazyColumn(
         state = listState,
-        modifier = modifier.padding(horizontal = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier.padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.Start,
     ) {
         itemsIndexed(lyrics.lines, key = { i, _ -> i }) { i, line ->
             val isCurrent = i == current
             val nextStart = lyrics.lines.getOrNull(i + 1)?.timeMs
+            // Apple Music 风纵深：当前行最亮最大，上下行按距离逐级变淡、缩小、轻微模糊
+            val distance = if (current < 0) 3 else abs(i - current).coerceAtMost(4)
+            val targetAlpha = when (distance) {
+                0 -> 1f
+                1 -> 0.62f
+                2 -> 0.40f
+                3 -> 0.26f
+                else -> 0.16f
+            }
+            val targetScale = when (distance) {
+                0 -> 1f
+                1 -> 0.96f
+                2 -> 0.93f
+                else -> 0.90f
+            }
+            // Modifier.blur 需 API 31+；低版本只靠透明度/缩放营造纵深
+            val targetBlur = if (android.os.Build.VERSION.SDK_INT >= 31) {
+                when (distance) {
+                    0, 1 -> 0f
+                    2 -> 1.2f
+                    3 -> 2.2f
+                    else -> 3f
+                }
+            } else 0f
             val scale by animateFloatAsState(
-                targetValue = if (isCurrent) 1f else 0.92f,
-                animationSpec = tween(220),
+                targetValue = targetScale,
+                animationSpec = tween(320),
                 label = "lyrScale",
             )
             val alpha by animateFloatAsState(
-                targetValue = if (isCurrent) 1f else 0.42f,
-                animationSpec = tween(220),
+                targetValue = targetAlpha,
+                animationSpec = tween(320),
                 label = "lyrAlpha",
+            )
+            val blurDp by animateFloatAsState(
+                targetValue = targetBlur,
+                animationSpec = tween(320),
+                label = "lyrBlur",
             )
             KaraokeLine(
                 line = line,
@@ -192,13 +223,14 @@ fun LyricsView(
                 active = isCurrent,
                 sung = sung,
                 unsung = dim,
-                fontSizeSp = if (isCurrent) 21f else 17f,
+                fontSizeSp = if (isCurrent) 28f else 24f,
                 showTranslation = showTranslation,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 10.dp)
+                    .padding(vertical = 12.dp)
                     .alpha(alpha)
                     .scale(scale)
+                    .blur(blurDp.dp)
                     .clickable { onSeek((line.timeMs - offsetMs).coerceAtLeast(0L)) },
             )
         }
@@ -253,7 +285,7 @@ private fun KaraokeLine(
     }
 
     Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
+        horizontalAlignment = Alignment.Start,
         modifier = modifier,
     ) {
         Text(
@@ -264,8 +296,8 @@ private fun KaraokeLine(
                     androidx.compose.ui.unit.TextUnitType.Sp,
                 )
             ),
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-            textAlign = TextAlign.Center,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Start,
             lineHeight = androidx.compose.ui.unit.TextUnit(
                 fontSizeSp * 1.45f,
                 androidx.compose.ui.unit.TextUnitType.Sp,
@@ -285,12 +317,12 @@ private fun KaraokeLine(
                     )
                 ),
                 color = if (active) unsung.copy(alpha = 0.98f) else unsung,
-                textAlign = TextAlign.Center,
+                textAlign = TextAlign.Start,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 0.dp),
             )
         }
     }

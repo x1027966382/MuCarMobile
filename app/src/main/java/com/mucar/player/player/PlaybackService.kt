@@ -526,7 +526,7 @@ class PlaybackService : MediaLibraryService() {
                 .setMediaId("")
                 .setMediaMetadata(
                     androidx.media3.common.MediaMetadata.Builder()
-                        .setTitle("MuCar 曲库")
+                        .setTitle("MuMusic 曲库")
                         .setIsBrowsable(true)
                         .setIsPlayable(false)
                         .setMediaType(androidx.media3.common.MediaMetadata.MEDIA_TYPE_FOLDER_MIXED)

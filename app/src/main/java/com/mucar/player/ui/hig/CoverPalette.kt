@@ -23,8 +23,8 @@ object CoverPalette {
 
     /** 默认色：无封面或取色失败时的兜底（温暖珊瑚，车载强光下辨识度高） */
     val Default = Swatch(
-        accent = Color(0xFFFF6B6E),
-        glow = Color(0xFF5A2A3A),
+        accent = Color(0xFFFA2D48),
+        glow = Color(0xFF4A1420),
         isDark = true,
     )
 

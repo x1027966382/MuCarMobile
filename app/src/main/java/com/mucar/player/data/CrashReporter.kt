@@ -39,7 +39,7 @@ object CrashReporter {
         val sw = StringWriter()
         throwable.printStackTrace(PrintWriter(sw))
         return buildString {
-            appendLine("=== MuCar 崩溃日志 ===")
+            appendLine("=== MuMusic 崩溃日志 ===")
             appendLine("时间: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())}")
             appendLine("机型: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("系统: Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")

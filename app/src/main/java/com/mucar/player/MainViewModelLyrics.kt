@@ -186,6 +186,22 @@ fun MainViewModel.loadLyrics(song: Song?) {
             }
             else -> "本次没有查到新内容"
         }
+        // 1.4.4 下一首预热：当前补全结束后，后台把队列下一首的歌词/封面/详情
+        // 提前补进缓存，切过去零等待。只查缓存未命中时才联网（lookup 内部判断），
+        // 失败静默；随机模式下下一首不确定，预热队列顺序的下一首仍大概率命中。
+        if (wantsOnline) {
+            val next = _queue.value.getOrNull(_index.value + 1)
+            if (next != null && next.id != song.id) {
+                viewModelScope.launch {
+                    runCatching {
+                        com.mucar.player.data.online.OnlineStore.lookup(
+                            context = app, song = next,
+                            wantLyrics = autoLyrics, wantCover = autoCover, wantMeta = true,
+                        )
+                    }
+                }
+            }
+        }
         val cost = android.os.SystemClock.elapsedRealtime() - started
         record(
             if (result == null) "歌词: 未找到(补全流程总耗时 ${cost}ms)"

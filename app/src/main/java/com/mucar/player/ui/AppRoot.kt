@@ -83,10 +83,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -261,6 +261,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val crossfadeSeconds by vm.crossfadeSeconds.collectAsState()
     val transitionMode by vm.transitionMode.collectAsState()
     val albumGapless by vm.albumGapless.collectAsState()
+    val autoMix by vm.autoMix.collectAsState()
     val headsetButtons by vm.headsetButtons.collectAsState()
     val onlineEnabled by vm.onlineEnabled.collectAsState()
     val onlineAutoLyrics by vm.onlineAutoLyrics.collectAsState()
@@ -491,6 +492,8 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                             onTransitionMode = { vm.setTransitionMode(it) },
                             albumGapless = albumGapless,
                             onAlbumGapless = { vm.setAlbumGapless(it) },
+                            autoMix = autoMix,
+                            onAutoMix = { vm.setAutoMix(it) },
                             onlineEnabled = onlineEnabled,
                             onOnlineEnabled = { vm.setOnlineEnabled(it) },
                             onlineAutoLyrics = onlineAutoLyrics,
@@ -797,7 +800,7 @@ private fun AppBottomBar(
     onLibrary: () -> Unit,
     onSettings: () -> Unit,
 ) {
-    val accent = LocalAccent.current.accent
+    val accent = MaterialTheme.colorScheme.primary
     val isDarkDock = LocalIsDarkTheme.current
     val selectedIndex = when (current) {
         Route.Search -> 1
@@ -827,10 +830,10 @@ private fun AppBottomBar(
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp)
-            .shadow(14.dp, pill)
+            .shadow(8.dp, pill)
             .glassBar(shape = pill, fallback = MaterialTheme.colorScheme.surface)
             .clip(pill)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.80f))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.68f))
             .border(1.dp, if (isDarkDock) Color.White.copy(alpha = 0.16f) else Color(0xFF4A5FC1).copy(alpha = 0.14f), pill)
             .padding(5.dp)
             .onSizeChanged { trackWidth = it.width }
@@ -874,10 +877,10 @@ private fun AppBottomBar(
             )
         }
         Row(modifier = Modifier.fillMaxWidth()) {
-            BottomTab(Icons.Rounded.Home, "首页", selectedIndex == 0, accent, Modifier.weight(1f), onHome)
-            BottomTab(Icons.Rounded.Search, "搜索", selectedIndex == 1, accent, Modifier.weight(1f), onSearch)
-            BottomTab(Icons.Rounded.LibraryMusic, "曲库", selectedIndex == 2, accent, Modifier.weight(1f), onLibrary)
-            BottomTab(Icons.Rounded.Settings, "设置", selectedIndex == 3, accent, Modifier.weight(1f), onSettings)
+            BottomTab(Icons.Outlined.Home, "首页", selectedIndex == 0, accent, Modifier.weight(1f), onHome)
+            BottomTab(Icons.Outlined.Search, "搜索", selectedIndex == 1, accent, Modifier.weight(1f), onSearch)
+            BottomTab(Icons.Outlined.LibraryMusic, "曲库", selectedIndex == 2, accent, Modifier.weight(1f), onLibrary)
+            BottomTab(Icons.Outlined.Settings, "设置", selectedIndex == 3, accent, Modifier.weight(1f), onSettings)
         }
     }
 }
@@ -900,7 +903,7 @@ private fun BottomTab(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(21.dp))
         Spacer(Modifier.height(3.dp))
         Text(
             text = label,

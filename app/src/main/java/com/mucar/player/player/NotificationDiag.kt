@@ -275,7 +275,7 @@ object NotificationDiag {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setColor(0xFF9C8CFF.toInt())
         if (Prefs.focusNotification && XiaomiFocus.isXiaomi()) {
-            val json = XiaomiFocus.mediaParamJson("MuCar 测试通知", "MuCar · 超级岛测试")
+            val json = XiaomiFocus.mediaParamJson("MuMusic 测试通知", "MuMusic · 超级岛测试")
             if (json.isNotBlank()) {
                 builder.addExtras(Bundle().apply { putString("miui.focus.param", json) })
             }

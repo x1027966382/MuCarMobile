@@ -17,6 +17,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import com.mucar.player.audio.AudioEffectEngine
 import com.mucar.player.audio.DownsampleAudioProcessor
+import com.mucar.player.audio.EqHandoverProcessor
 import com.mucar.player.audio.GainAudioProcessor
 
 /**
@@ -42,6 +43,9 @@ object PlayerHolder {
      * 不再用 ExoPlayer.setVolume —— 后者在 offload / HAL 上可能不生效。
      */
     val gainProcessor = GainAudioProcessor()
+
+    /** 智能混音 EQ 交接（低频先换/高频后换）；非混音时增益恒 1，严格直通 */
+    val eqProcessor = EqHandoverProcessor()
 
     /** FFT 频域卷积处理器（可加载 FIR IR 做卷积 EQ / 混响），默认旁路。UI 通过 setConvolutionIr 控制。 */
     val convolutionProcessor = com.mucar.player.audio.ConvolutionAudioProcessor()
@@ -106,7 +110,7 @@ object PlayerHolder {
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(floatOutput)
                     .setAudioOffloadSupportProvider(offloadDisabled)
-                    .setAudioProcessors(arrayOf(downsampleProcessor, convolutionProcessor, gainProcessor))
+                    .setAudioProcessors(arrayOf(downsampleProcessor, convolutionProcessor, eqProcessor, gainProcessor))
                     .build()
             }
         }.setEnableDecoderFallback(true)

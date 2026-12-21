@@ -29,6 +29,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Folder
@@ -48,9 +51,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -207,7 +212,7 @@ fun LibraryScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 4.dp, top = 8.dp),
+                .padding(start = 20.dp, end = 4.dp, top = 16.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -299,25 +304,19 @@ fun LibraryScreen(
             onValueChange = onQueryChange,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 20.dp, vertical = 8.dp),
             placeholder = { Text("搜索歌曲、歌手、专辑") },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
             singleLine = true,
-            shape = RoundedCornerShape(Dimens.RadiusPill),
+            shape = RoundedCornerShape(10.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                focusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+                unfocusedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+            ),
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onImportPlaylist) { Text("导入 M3U/M3U8 歌单") }
-            Spacer(Modifier.weight(1f))
-            Text(
-                "本地 + 网络歌曲",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
         playlistImportStatus?.let { status ->
             Text(
                 text = status,
@@ -326,31 +325,32 @@ fun LibraryScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (playlists.isNotEmpty()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // Apple Music 风 v3：无胶囊 chips，分类入口在列表顶部红字行（见内容区）
+        if (tab != 0 && openPlaylist == null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                itemsIndexed(playlists) { _, playlist ->
-                    PillChip(text = "${playlist.name} · ${playlist.songIds.size} 首", selected = openPlaylist == playlist.name) {
-                        openPlaylist = playlist.name
-                        albumFilter = null
-                        artistFilter = null
-                        folderFilter = null
-                    }
+                TextButton(onClick = { tab = 0 }) {
+                    Text(
+                        text = "< 资料库",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
                 }
-            }
-        }
-
-        // ---------- 分页 ----------
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            listOf("歌曲", "专辑", "歌手", "文件夹").forEachIndexed { i, label ->
-                PillChip(text = label, selected = tab == i) { tab = i }
+                Text(
+                    text = when (tab) {
+                        1 -> "专辑"
+                        2 -> "艺人"
+                        3 -> "文件夹"
+                        else -> "歌单"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
             }
         }
 
@@ -423,10 +423,84 @@ fun LibraryScreen(
                         )
                     }
                 }
+                tab == 4 -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 12.dp),
+                ) {
+                    item {
+                        CategoryRow(Icons.Rounded.History, "最近播放", recentIds.size) {
+                            openPlaylist = PL_RECENT
+                        }
+                        CategoryRow(Icons.Rounded.LocalFireDepartment, "最常播放", playCounts.count { it.value > 0 }) {
+                            openPlaylist = PL_TOP
+                        }
+                        playlists.forEach { playlist ->
+                            CategoryRow(Icons.Rounded.QueueMusic, playlist.name, playlist.songIds.size) {
+                                openPlaylist = playlist.name
+                                albumFilter = null
+                                artistFilter = null
+                                folderFilter = null
+                            }
+                        }
+                        CategoryRow(Icons.Rounded.Add, "新建歌单", -1) { showNewPlaylistDialog = true }
+                        CategoryRow(Icons.Rounded.Folder, "导入 M3U/M3U8 歌单", -1) { onImportPlaylist() }
+                    }
+                }
                 tab == 0 -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 12.dp),
                 ) {
+                    if (query.isBlank() && albumFilter == null && artistFilter == null &&
+                        folderFilter == null && !favOnly
+                    ) {
+                        item {
+                            // Apple Music 风 v3：分类红字行
+                            CategoryRow(Icons.Rounded.QueueMusic, "歌单", playlists.size + 2) { tab = 4 }
+                            CategoryRow(Icons.Rounded.Person, "艺人", artists.size) { tab = 2 }
+                            CategoryRow(Icons.Rounded.Album, "专辑", albums.size) { tab = 1 }
+                            CategoryRow(Icons.Rounded.MusicNote, "歌曲", songs.size) { }
+                            CategoryRow(Icons.Rounded.Folder, "文件夹", folders.size) { tab = 3 }
+                            Spacer(Modifier.height(18.dp))
+                            Text(
+                                text = "最近添加",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.padding(start = 20.dp, bottom = 10.dp),
+                            )
+                            val recentAlbums = albums
+                                .sortedByDescending { a -> a.songs.maxOf { it.dateAdded } }
+                                .take(6)
+                            recentAlbums.chunked(3).forEach { rowAlbums ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    rowAlbums.forEach { album ->
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            AlbumCard(album) {
+                                                albumFilter = album.albumId
+                                                artistFilter = null
+                                                folderFilter = null
+                                            }
+                                        }
+                                    }
+                                    repeat(3 - rowAlbums.size) { Spacer(Modifier.weight(1f)) }
+                                }
+                                Spacer(Modifier.height(14.dp))
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "歌曲",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.padding(start = 20.dp, bottom = 4.dp),
+                            )
+                        }
+                    }
                     itemsIndexed(filtered, key = { _, s -> "local-" + s.id }, contentType = { _, _ -> "song" }) { index, song ->
                         SongRow(
                             song = song,
@@ -572,6 +646,54 @@ fun LibraryScreen(
     }
 }
 
+// ---------- Apple Music 风 v3 分类红字行 ----------
+
+@Composable
+private fun CategoryRow(icon: ImageVector, label: String, count: Int, onClick: () -> Unit) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(start = 20.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(24.dp),
+            )
+            Spacer(Modifier.width(14.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            if (count >= 0) {
+                Text(
+                    text = "$count",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(4.dp))
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        HorizontalDivider(
+            modifier = Modifier.padding(start = 58.dp),
+            thickness = 0.5.dp,
+            color = MaterialTheme.colorScheme.outlineVariant,
+        )
+    }
+}
+
 // ---------- 歌单横条 ----------
 
 @Composable
@@ -705,20 +827,21 @@ private fun SongRow(
     onLongPress: () -> Unit,
     onToggleFavorite: () -> Unit,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Column(modifier = Modifier.fillMaxWidth()) {
+    Box {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 2.dp)
-            .clip(RoundedCornerShape(16.dp))
             .background(
-                if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
                 else Color.Transparent
             )
-            .combinedClickable(onClick = onClick, onLongClick = onLongPress)
-            .padding(start = 8.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
+            .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true })
+            .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AlbumArt(song = song, modifier = Modifier.size(50.dp), corner = 12.dp)
+        AlbumArt(song = song, modifier = Modifier.size(48.dp), corner = 6.dp)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -752,35 +875,40 @@ private fun SongRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        IconButton(onClick = onToggleFavorite) {
-            Icon(
-                imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                contentDescription = "收藏",
-                tint = if (isFavorite) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
-            )
-        }
+        Spacer(Modifier.width(12.dp))
+    }
+    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+        DropdownMenuItem(
+            text = { Text(if (isFavorite) "取消收藏" else "收藏") },
+            onClick = { menuOpen = false; onToggleFavorite() },
+        )
+        DropdownMenuItem(
+            text = { Text("歌曲详情") },
+            onClick = { menuOpen = false; onLongPress() },
+        )
+    }
+    }
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 80.dp, end = 0.dp),
+        thickness = 0.5.dp,
+        color = MaterialTheme.colorScheme.outlineVariant,
+    )
     }
 }
 
 @Composable
 private fun AlbumCard(album: AlbumGroup, onClick: () -> Unit) {
     Column(
-        modifier = Modifier
-            .shadow(10.dp, RoundedCornerShape(20.dp))
-            .clip(RoundedCornerShape(20.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onClick),
+        modifier = Modifier.clickable(onClick = onClick),
     ) {
         AlbumArt(
             song = album.coverSong,
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f),
-            corner = 20.dp,
+            corner = 8.dp,
         )
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 2.dp, vertical = 8.dp)) {
             Text(
                 text = album.name,
                 maxLines = 1,

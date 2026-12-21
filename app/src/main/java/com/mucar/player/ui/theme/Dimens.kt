@@ -13,12 +13,12 @@ import androidx.compose.ui.unit.sp
  */
 object Dimens {
     // ---- 7 级语义字号 ----
-    val PageTitle = 26.sp      // 页面主标题
-    val SectionTitle = 18.sp   // 分区栏目标题
-    val CardHeader = 16.sp     // 卡片标题 / 弹窗标题
-    val ItemTitle = 15.sp      // 列表主项 / 歌曲名
-    val Body = 13.5.sp         // 正文 / 网格卡片标题
-    val Caption = 12.sp        // 辅助副标题 / 歌手信息
+    val PageTitle = 34.sp      // 页面主标题
+    val SectionTitle = 22.sp   // 分区栏目标题
+    val CardHeader = 17.sp     // 卡片标题 / 弹窗标题
+    val ItemTitle = 17.sp      // 列表主项 / 歌曲名
+    val Body = 15.sp         // 正文 / 网格卡片标题
+    val Caption = 13.sp        // 辅助副标题 / 歌手信息
     val Badge = 10.5.sp        // 角标 / 音质徽章 / 时间戳
 
     // ---- 圆角（整体大圆角，最小 12dp）----
@@ -37,7 +37,7 @@ object Dimens {
     // ---- 封面尺寸 ----
     val CoverLarge = 280.dp
     val CoverMedium = 90.dp
-    val CoverSmall = 54.dp
+    val CoverSmall = 48.dp
 }
 
 /** 全局统一形状：消除直角与 Material3 默认小圆角带来的割裂感 */

@@ -42,10 +42,10 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (ciKeystoreFile.exists()) {
-                signingConfigs.getByName("ciRelease")
-            } else {
-                signingConfigs.getByName("debug")
+            signingConfig = when {
+                ciKeystoreFile.exists() -> signingConfigs.getByName("ciRelease")
+                System.getenv("CI") == "true" -> throw GradleException("CI signing keystore missing: ${ciKeystoreFile.absolutePath}")
+                else -> signingConfigs.getByName("debug")
             }
             isMinifyEnabled = false
             proguardFiles(

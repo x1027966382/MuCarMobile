@@ -43,6 +43,7 @@ jobs:
         run: |
           if [ -n "$CI_KEYSTORE_PASSWORD" ]; then
             base64 -d ci-keystore.p12.b64 > ci-release.keystore
+            ls -l ci-release.keystore
             echo "Using fixed signing keystore (APK can upgrade in place)."
           else
             echo "::warning::CI_KEYSTORE_PASSWORD secret not set; release will use debug signing and will NOT upgrade over previous installs."
@@ -60,6 +61,13 @@ jobs:
           else
             env -u CI_KEYSTORE_PATH gradle assembleRelease --no-daemon
           fi
+
+
+      - name: Verify Signing Fingerprint
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          /usr/local/lib/android/sdk/build-tools/37.0.0/apksigner verify --print-certs "$APK" | tee /tmp/certs.txt
+          grep -qi "cd0540b50ec358fdf3fa849a9c17e16ddf16162d4f7da384a002ba90deedb622" /tmp/certs.txt || { echo "::error::Signing fingerprint mismatch, refusing to publish"; exit 1; }
 
       - name: Upload APK as Artifact
         uses: actions/upload-artifact@v4

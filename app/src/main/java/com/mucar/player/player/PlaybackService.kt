@@ -500,7 +500,7 @@ class PlaybackService : MediaLibraryService() {
                 if (saved != null) {
                     runCatching {
                         PlayerHolder.playerOrNull?.let { p ->
-                            p.repeatMode = saved.repeat.coerceIn(0, 2)
+                            p.repeatMode = com.mucar.player.data.PlayMode.normalize(saved.repeat)
                             p.shuffleModeEnabled = saved.shuffle
                         }
                     }

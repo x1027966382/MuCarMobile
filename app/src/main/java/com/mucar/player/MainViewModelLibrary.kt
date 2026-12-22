@@ -247,12 +247,15 @@ fun MainViewModel.removeFromPlaylist(playlistName: String, songId: Long) {
     }
 }
 
-/** 全部随机播放 */
+/** 全部随机播放：起始曲真随机（旧实现先 play(0) 再开随机，首曲永远是队列第一首）。 */
 fun MainViewModel.playAllShuffled(songs: List<Song>) {
     val clean = songs.distinctBy { it.id }
     if (clean.isEmpty()) return
+    val avoid = clean.indexOfFirst { it.id == lastShuffleStartId }
+    val start = com.mucar.player.data.ShuffleStart.pickIndex(clean.size, avoid)
+    lastShuffleStartId = clean[start].id
     player.shuffleModeEnabled = false
-    play(clean, 0)
+    play(clean, start)
     player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(clean.size, Random.nextLong()))
     player.shuffleModeEnabled = true
 }

@@ -361,7 +361,7 @@ object Prefs {
             playing = sp.getBoolean("lastSessionPlaying", false),
             currentId = currentId,
             shuffle = sp.getBoolean("lastSessionShuffle", false),
-            repeat = sp.getInt("lastSessionRepeat", 0).coerceIn(0, 2),
+            repeat = PlayMode.normalize(sp.getInt("lastSessionRepeat", 0)),
         )
     }
 

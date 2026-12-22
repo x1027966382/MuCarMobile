@@ -123,6 +123,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     internal val _shuffle = MutableStateFlow(false)
     val shuffle: StateFlow<Boolean> = _shuffle.asStateFlow()
 
+    /** 上次随机播放的起始歌曲 id，连点随机时避开同一首。 */
+    internal var lastShuffleStartId: Long = -1L
+
     internal val _repeat = MutableStateFlow(Player.REPEAT_MODE_OFF)
     val repeatMode: StateFlow<Int> = _repeat.asStateFlow()
 

@@ -111,9 +111,8 @@ internal fun MainViewModel.applySavedSession(
     preResolveOnlineAround(index)
     // 恢复退出前的随机 / 循环模式。setMediaItems 已按 index+pos 定位好
     // 当前歌曲，这里再补上模式，避免 shuffle 影响「退出前那首」的定位。
-    player.repeatMode = saved.repeat.coerceIn(
-        Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ONE
-    )
+    // 1.4.16：不能钳到 REPEAT_MODE_ONE——ALL(2) 会被压成单曲循环(1)
+    player.repeatMode = com.mucar.player.data.PlayMode.normalize(saved.repeat)
     player.shuffleModeEnabled = saved.shuffle
     _shuffle.value = saved.shuffle
     _repeat.value = player.repeatMode
@@ -599,9 +598,13 @@ fun MainViewModel.next() {
         return
     }
     if (player.repeatMode == Player.REPEAT_MODE_OFF || player.mediaItemCount == 0) return
-    // 循环模式下从头开始时重新洗牌，避免新一轮仍按旧顺序回第一批歌
+    // 循环模式下从头开始时重新洗牌，避免新一轮仍按旧顺序回第一批歌；
+    // 随机模式下新一轮起始曲也随机，不固定跳回队列第一首
     player.setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(player.mediaItemCount, Random.nextLong()))
-    player.seekTo(0, 0L)
+    val start = if (player.shuffleModeEnabled) {
+        com.mucar.player.data.ShuffleStart.pickIndex(player.mediaItemCount, player.currentMediaItemIndex)
+    } else 0
+    player.seekTo(start, 0L)
 }
 
 fun MainViewModel.previous() {
@@ -630,11 +633,7 @@ fun MainViewModel.toggleShuffle() {
 }
 
 fun MainViewModel.cycleRepeat() {
-    player.repeatMode = when (player.repeatMode) {
-        Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-        Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-        else -> Player.REPEAT_MODE_OFF
-    }
+    player.repeatMode = com.mucar.player.data.PlayMode.next(player.repeatMode)
 }
 
 // ---------- 歌词 ----------

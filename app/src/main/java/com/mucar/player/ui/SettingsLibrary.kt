@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -231,6 +232,14 @@ internal fun SettingsOnlineSection(state: SettingsState, events: SettingsEvents)
     }
 }
 
+/** 在线导入待确认项：下载+验证通过、等用户确认才保存。 */
+private data class PendingOnlineScript(
+    val host: String,
+    val content: String,
+    val init: com.mucar.player.data.online.JsSourceHost.InitResult,
+    val sha256: String,
+)
+
 @Composable
 internal fun JsSourceSection(cardColor: Color) {
     val ctx = LocalContext.current
@@ -247,14 +256,99 @@ internal fun JsSourceSection(cardColor: Color) {
         mutableStateOf<Map<String, List<com.mucar.player.data.online.OnlineSearch.SourceStatus>>>(emptyMap())
     }
 
-    val filePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+    // 导入多选/在线导入状态
+    var importProgress by remember { mutableStateOf<String?>(null) }
+    var importSummary by remember { mutableStateOf<String?>(null) }
+    var showOnlineImport by remember { mutableStateOf(false) }
+    var onlineUrlText by remember { mutableStateOf("") }
+    var onlineBusy by remember { mutableStateOf(false) }
+    var onlineProgress by remember { mutableStateOf("") }
+    var onlineError by remember { mutableStateOf("") }
+    var onlinePending by remember { mutableStateOf<List<PendingOnlineScript>>(emptyList()) }
+    var onlineFailures by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+
+    /** 把一个已验证脚本并入列表：同 SHA 更新、priority 排末尾。返回新列表与是否更新已有。 */
+    fun mergeImported(
+        current: List<com.mucar.player.data.online.JsSourceHost.Meta>,
+        content: String,
+        init: com.mucar.player.data.online.JsSourceHost.InitResult,
+    ): Pair<List<com.mucar.player.data.online.JsSourceHost.Meta>, Boolean> {
+        val sha = com.mucar.player.data.online.JsSourceHost.computeSha256(content)
+        val duplicate = current.any { it.sha256 == sha }
+        val kept = current.filterNot { it.sha256 == sha }
+        val meta = com.mucar.player.data.online.JsSourceHost.Meta(
+            id = java.util.UUID.randomUUID().toString(),
+            name = init.name, version = init.version, author = init.author,
+            description = init.description, content = content, enabled = true,
+            sha256 = sha, priority = kept.size, sources = init.sources, actions = init.actions,
+        )
+        return (kept + meta) to duplicate
+    }
+
+    fun persistImported(next: List<com.mucar.player.data.online.JsSourceHost.Meta>) {
+        com.mucar.player.data.online.JsSourceHost.save(next)
+        scripts = next
+        com.mucar.player.data.Prefs.jsSourceEnabled = true
+        enabled = true
+    }
+
+    fun displayNameOf(uri: android.net.Uri): String {
         runCatching {
-            ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?.toString(Charsets.UTF_8)?.let { importText = it; showImport = true }
-        }.onFailure { importError = "读取文件失败：${it.message}" }
+            ctx.contentResolver.query(
+                uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)?.takeIf { it.isNotBlank() }?.let { return it }
+                }
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "脚本文件"
+    }
+
+    // 文件导入多选：一次选多个 .js，逐个读取→验证→保存，单个失败不中断其余
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetMultipleContents(),
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        if (importProgress != null) return@rememberLauncherForActivityResult
+        importScope.launch {
+            val okNames = mutableListOf<String>()
+            val failures = mutableListOf<Pair<String, String>>()
+            var current = scripts
+            uris.forEachIndexed { i, uri ->
+                importProgress = "正在导入 ${i + 1}/${uris.size}…"
+                val name = displayNameOf(uri)
+                runCatching {
+                    val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val input = ctx.contentResolver.openInputStream(uri)
+                            ?: throw IllegalStateException("无法打开文件")
+                        input.use {
+                            com.mucar.player.data.online.JsScriptDownload.readCapped(it)
+                        }
+                    }
+                    val content = String(bytes, Charsets.UTF_8)
+                    val init = com.mucar.player.data.online.JsSourceHost.initialize(content)
+                    if (!init.ok) {
+                        throw IllegalStateException(init.error.ifBlank { "脚本初始化失败" })
+                    }
+                    val (next, duplicate) = mergeImported(current, content, init)
+                    current = next
+                    okNames += init.name + if (duplicate) "（已更新）" else ""
+                }.onFailure { e ->
+                    failures += name to (e.message ?: "导入失败").take(80)
+                }
+            }
+            if (okNames.isNotEmpty()) persistImported(current)
+            importProgress = null
+            importSummary = buildString {
+                append("成功 ${okNames.size} 个")
+                if (okNames.isNotEmpty()) append("：\n" + okNames.joinToString("\n") { "✓ $it" })
+                if (failures.isNotEmpty()) {
+                    append("\n失败 ${failures.size} 个：\n")
+                    append(failures.joinToString("\n") { "✗ ${it.first}：${it.second}" })
+                }
+            }
+        }
     }
 
     SectionHeader("JS 音源(自定义源)")
@@ -378,11 +472,39 @@ internal fun JsSourceSection(cardColor: Color) {
             Divider()
         }
 
-        ActionRow(Icons.Rounded.Add, "导入 JS 音源脚本",
-            "从本地 .js 文件导入(LX 自定义源格式)。导入即验证能否运行") { filePicker.launch("*/*") }
+        ActionRow(Icons.Rounded.Add, "导入 JS 音源脚本（可多选）",
+            "从本地选多个 .js 文件一次导入(LX 自定义源格式)，逐个验证，失败不中断其余") {
+            if (importProgress == null) filePicker.launch("*/*")
+        }
+        ActionRow(Icons.Rounded.CloudDownload, "在线导入 JS 音源",
+            "粘贴脚本链接下载导入，可一次多行多个链接；下载后先验证、确认信息再保存") {
+            // 剪贴板里是 http(s) 链接（可多行）时自动预填
+            val clip = runCatching {
+                (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+                    ?.primaryClip?.takeIf { it.itemCount > 0 }
+                    ?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
+            }.getOrDefault("")
+            val lines = clip.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            if (lines.isNotEmpty() && lines.all {
+                    com.mucar.player.data.online.JsScriptDownload.validateUrl(it) == null
+                }
+            ) {
+                onlineUrlText = lines.joinToString("\n")
+            }
+            onlineError = ""; onlinePending = emptyList(); onlineFailures = emptyList()
+            showOnlineImport = true
+        }
         ActionRow(Icons.Rounded.Add, "粘贴导入 JS 音源",
             "粘贴脚本全文导入。MuMusic 不内置、不联网下载任何音源脚本") {
             importText = ""; importError = ""; showImport = true
+        }
+        importProgress?.let { progress ->
+            Text(
+                text = progress,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
         }
         if (scripts.isEmpty()) {
             Text(
@@ -490,6 +612,205 @@ internal fun JsSourceSection(cardColor: Color) {
                 }) { Text("导入并验证") }
             },
             dismissButton = { TextButton(onClick = { showImport = false; importError = "" }) { Text("取消") } },
+        )
+    }
+
+    importSummary?.let { summary ->
+        AlertDialog(
+            onDismissRequest = { importSummary = null },
+            title = { Text("导入结果") },
+            text = {
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { importSummary = null }) { Text("知道了") }
+            },
+        )
+    }
+
+    if (showOnlineImport) {
+        val urls = onlineUrlText.lines().map { it.trim() }
+            .filter { it.isNotEmpty() }.distinct()
+        AlertDialog(
+            onDismissRequest = { if (!onlineBusy) showOnlineImport = false },
+            title = { Text("在线导入 JS 音源") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 440.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        "粘贴脚本链接，每行一个，可多个。在线脚本由第三方提供，" +
+                            "MuMusic 不内置、不校验内容，请确认来源可信。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = onlineUrlText,
+                        onValueChange = {
+                            onlineUrlText = it
+                            // 改了链接就作废上一轮待确认结果，避免确认错脚本
+                            onlinePending = emptyList(); onlineFailures = emptyList()
+                            onlineError = ""
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp, max = 160.dp),
+                        placeholder = { Text("https://example.com/source.js") },
+                        enabled = !onlineBusy,
+                    )
+                    if (urls.any {
+                            com.mucar.player.data.online.JsScriptDownload.isPlainHttp(it)
+                        }
+                    ) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "⚠ 含 http 明文链接，传输不加密，脚本可能被篡改，请谨慎。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (onlineBusy) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            onlineProgress.ifBlank { "正在获取…" },
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    if (onlinePending.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "已下载并验证通过，确认后导入：",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        onlinePending.forEach { pending ->
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                buildString {
+                                    append("✓ " + pending.init.name)
+                                    if (pending.init.version.isNotBlank()) {
+                                        append(" · " + pending.init.version)
+                                    }
+                                    if (pending.init.author.isNotBlank()) {
+                                        append(" · " + pending.init.author)
+                                    }
+                                    append("\n平台 " + pending.init.sources.joinToString("/")
+                                        .ifBlank { "未声明" })
+                                    append(" · 能力 " + pending.init.actions.joinToString("/")
+                                        .ifBlank { "musicUrl" })
+                                    append("\nSHA " + pending.sha256.take(12))
+                                    append(" · 来自 " + pending.host)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    if (onlineFailures.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        onlineFailures.forEach { (host, reason) ->
+                            Text(
+                                "✗ $host：$reason",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                    if (onlineError.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            onlineError,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (onlinePending.isEmpty()) {
+                    TextButton(
+                        enabled = !onlineBusy && urls.isNotEmpty(),
+                        onClick = {
+                            onlineBusy = true
+                            onlineError = ""
+                            onlineFailures = emptyList()
+                            importScope.launch {
+                                val pending = mutableListOf<PendingOnlineScript>()
+                                val failures = mutableListOf<Pair<String, String>>()
+                                urls.forEachIndexed { i, url ->
+                                    onlineProgress = "正在获取 ${i + 1}/${urls.size}…"
+                                    val host = com.mucar.player.data.online
+                                        .JsScriptDownload.hostOf(url)
+                                        .ifBlank { "链接 ${i + 1}" }
+                                    runCatching {
+                                        val content = com.mucar.player.data.online
+                                            .JsScriptDownload.fetch(url)
+                                        val init = com.mucar.player.data.online
+                                            .JsSourceHost.initialize(content)
+                                        if (!init.ok) {
+                                            throw IllegalStateException(
+                                                init.error.ifBlank { "脚本初始化失败" },
+                                            )
+                                        }
+                                        pending += PendingOnlineScript(
+                                            host = host,
+                                            content = content,
+                                            init = init,
+                                            sha256 = com.mucar.player.data.online
+                                                .JsSourceHost.computeSha256(content),
+                                        )
+                                    }.onFailure { e ->
+                                        failures += host to
+                                            (e.message ?: "获取失败").take(80)
+                                    }
+                                }
+                                onlinePending = pending
+                                onlineFailures = failures
+                                onlineBusy = false
+                                onlineProgress = ""
+                                if (pending.isEmpty() && failures.isEmpty()) {
+                                    onlineError = "没有可导入的脚本"
+                                }
+                            }
+                        },
+                    ) { Text("获取并验证") }
+                } else {
+                    TextButton(
+                        enabled = !onlineBusy,
+                        onClick = {
+                            var current = scripts
+                            var updated = 0
+                            onlinePending.forEach { pending ->
+                                val (next, duplicate) =
+                                    mergeImported(current, pending.content, pending.init)
+                                current = next
+                                if (duplicate) updated++
+                            }
+                            persistImported(current)
+                            Toast.makeText(
+                                ctx,
+                                "已导入 ${onlinePending.size} 个音源" +
+                                    if (updated > 0) "（其中 $updated 个为更新）" else "",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            showOnlineImport = false
+                            onlineUrlText = ""
+                            onlinePending = emptyList()
+                            onlineFailures = emptyList()
+                        },
+                    ) { Text("确认导入（${onlinePending.size}）") }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !onlineBusy,
+                    onClick = { showOnlineImport = false },
+                ) { Text("取消") }
+            },
         )
     }
 }

@@ -270,6 +270,9 @@ object JsSourceHost {
     ): FetchResult = withContext(Dispatchers.IO) {
         callAction(content, source, "musicUrl", mapOf(
             "songmid" to songmid, "type" to "320k", "id" to songmid,
+            // LX 各平台惯用字段名一并给出：酷狗读 hash、酷我读 rid、咪咕读 copyrightId，
+            // 只给 songmid/id 时按惯用字段取 ID 的脚本会拿到空值。
+            "hash" to songmid, "rid" to songmid, "copyrightId" to songmid,
             "name" to title, "singer" to artist, "artist" to artist,
             "album" to album, "title" to title,
         ))

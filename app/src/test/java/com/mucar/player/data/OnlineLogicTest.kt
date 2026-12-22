@@ -100,6 +100,28 @@ class OnlineLogicTest {
     }
 
     @Test
+    fun resolvePlanUsesPlatformNativeId() {
+        // Candidate.songmid 装的是 SourceHit.extra：QQ=songmid、酷狗=FileHash、
+        // 网易为空、酷我是封面路径。给脚本的必须是各平台原生 ID。
+        val main = result(
+            source = "qq", songId = "qq-id",
+            alternates = listOf(
+                OnlineSearch.Candidate("ne", "wy-id", "", 269_000),
+                OnlineSearch.Candidate("kg", "kg-id", "file-hash", 269_000),
+                OnlineSearch.Candidate("kw", "kw-rid", "cover/path.jpg", 269_000),
+            ),
+        )
+        val plan = OnlineResolve.plan(
+            main, listOf(script("s1", 0, listOf("tx", "wy", "kg", "kw"))),
+        ).filter { !it.fallbackSearch }
+        val bySource = plan.associate { it.lxSource to it.songmid }
+        assertEquals("mid-qq-id", bySource["tx"])
+        assertEquals("wy-id", bySource["wy"])
+        assertEquals("file-hash", bySource["kg"])
+        assertEquals("kw-rid", bySource["kw"])
+    }
+
+    @Test
     fun raceFirstSuccessWins() = runBlocking {
         fun attempt(id: String) = ResolveAttempt(id, id, "//", "kw", id, "酷我")
         val attempts = listOf(attempt("a"), attempt("b"), attempt("c"), attempt("d"))

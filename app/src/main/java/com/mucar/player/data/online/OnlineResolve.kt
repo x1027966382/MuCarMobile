@@ -81,6 +81,13 @@ object OnlineResolve {
         val exact = mutableListOf<ResolveAttempt>()
         for (cand in candidates) {
             val lx = lxSourceOf(cand.source) ?: continue
+            // Candidate.songmid 实际装的是各平台 SourceHit.extra，语义并不一致：
+            // QQ= songmid、酷狗=FileHash 可直接给脚本；网易 extra 为空、酷我 extra
+            // 是封面路径，这两家必须用 songId（网易 id / 酷我 rid），否则脚本拿到错 ID。
+            val platformId = when (lx) {
+                "wy", "kw" -> cand.songId.ifBlank { cand.songmid }
+                else -> cand.songmid.ifBlank { cand.songId }
+            }
             for (meta in enabled) {
                 if (lx !in meta.sources) continue
                 exact += ResolveAttempt(
@@ -88,7 +95,7 @@ object OnlineResolve {
                     scriptName = meta.name,
                     scriptContent = meta.content,
                     lxSource = lx,
-                    songmid = cand.songmid.ifBlank { cand.songId },
+                    songmid = platformId,
                     platformLabel = labelOfLx(lx),
                 )
             }

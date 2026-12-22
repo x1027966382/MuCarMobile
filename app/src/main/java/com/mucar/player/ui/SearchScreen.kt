@@ -15,6 +15,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
@@ -54,6 +56,7 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun SearchScreen(
+    onBack: () -> Unit = {},
     query: String,
     onQueryChange: (String) -> Unit,
     localSongs: List<Song>,
@@ -88,12 +91,37 @@ fun SearchScreen(
     }
 
     Column(modifier = modifier.fillMaxSize().hyperOsTopSafe().padding(top = 12.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "返回",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Text(
+                "搜索",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
         OutlinedTextField(
             value = query,
             onValueChange = onQueryChange,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             placeholder = { Text("搜索歌曲、歌手") },
             leadingIcon = { Icon(Icons.Rounded.MusicNote, contentDescription = null) },
+            trailingIcon = if (query.isNotEmpty()) {
+                {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "清除搜索")
+                    }
+                }
+            } else null,
             singleLine = true,
             shape = RoundedCornerShape(Dimens.RadiusLarge),
         )

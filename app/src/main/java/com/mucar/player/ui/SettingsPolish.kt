@@ -308,6 +308,14 @@ object Changelog {
 
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            "1.4.9", "JS 音源兼容修复",
+            listOf(
+                "修复酷我在线歌曲给 JS 音源传错 ID（误传封面路径）导致解析失败",
+                "给脚本的 musicInfo 补齐 hash/rid/copyrightId 惯用字段",
+                "修复搜索后无法返回首页：返回目标不再被搜索页覆盖，搜索页加返回与清除按钮",
+            ),
+        ),
+        ChangelogEntry(
             "1.4.8", "设置页重排",
             listOf(
                 "设置收拢为六个分类，删掉最近使用与冗长摘要，功能一个不删",

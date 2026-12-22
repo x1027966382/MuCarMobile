@@ -228,6 +228,9 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     var overlayReturn by remember { mutableStateOf(Route.Home) }
     // 音效页可从曲库/播放页/设置进入，返回目标单独记，避免覆盖设置页自己的返回目标
     var effectsReturn by remember { mutableStateOf(Route.Home) }
+    // 播放页可从首页/曲库/搜索展开，返回目标单独记；mainTab 只记首页/曲库，
+    // 否则搜索页把 mainTab 覆盖成 Search 后，系统返回会回到搜索页自己、退不出去
+    var playerReturn by remember { mutableStateOf(Route.Home) }
     var showQueue by remember { mutableStateOf(false) }
     var detailSong by remember { mutableStateOf<com.mucar.player.data.Song?>(null) }
     // Navidrome 浏览器：服务器 id + 层级 path + 当前条目 + 加载态
@@ -381,8 +384,11 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
         else when (route) {
             Route.Settings -> route = overlayReturn
             Route.Effects -> route = effectsReturn
-            Route.Search -> route = mainTab
-            Route.Player -> route = mainTab
+            Route.Search -> {
+                dockCollapsed = false
+                route = if (mainTab == Route.Library) Route.Library else Route.Home
+            }
+            Route.Player -> route = playerReturn
             Route.SubsonicBrowse -> {
                 val parent = subParentPathOf(sbBrowsePath)
                 sbBrowseReqId += 1 // 让正在飞行的 browse 回调失效
@@ -393,7 +399,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                     sbBrowseError = ""
                     sbBrowseOffset = 0
                     sbBrowseHasMore = false
-                    route = mainTab
+                    route = if (overlayReturn == Route.Library) Route.Library else Route.Home
                 } else {
                     sbBrowsePath = parent
                     sbBrowseOffset = 0
@@ -514,6 +520,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                             modifier = Modifier.fillMaxSize(),
                         )
                         Route.Search -> SearchScreen(
+                            onBack = {
+                                dockCollapsed = false
+                                route = if (mainTab == Route.Library) Route.Library else Route.Home
+                            },
                             query = query,
                             onQueryChange = { query = it },
                             localSongs = songs,
@@ -676,7 +686,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                             val sbServer = subsonicServers.firstOrNull { it.id == sbBrowseServerId }
                             if (sbServer == null) {
                                 sbBrowseServerId = 0L
-                                route = mainTab
+                                route = if (overlayReturn == Route.Library) Route.Library else Route.Home
                             } else {
                                 SubsonicBrowserScreen(
                                     server = sbServer,
@@ -738,7 +748,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                         val parent = subParentPathOf(sbBrowsePath)
                                         if (parent == null) {
                                             sbBrowseServerId = 0L
-                                            route = mainTab
+                                            route = if (overlayReturn == Route.Library) Route.Library else Route.Home
                                         } else {
                                             sbBrowsePath = parent
                                             sbBrowseOffset = 0
@@ -770,7 +780,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                     }
                 }
                 ProgressiveBottomScrim(height = 20.dp, tint = MaterialTheme.colorScheme.background)
-                if (dockCollapsed && current != null) {
+                if (dockCollapsed && current != null && route != Route.Search) {
                     // 收起态：迷你条 + 搜索圆钮合并一行（iOS 26+ 同款）
                     Row(
                         modifier = Modifier.fillMaxWidth().navigationBarsPadding()
@@ -786,14 +796,14 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 onNext = { vm.next() },
                                 onPrevious = { vm.previous() },
                                 onExpand = {
-                                    mainTab = route
+                                    playerReturn = route
                                     route = Route.Player
                                 },
                             )
                         }
                         SearchGlassButton(
                             selected = route == Route.Search,
-                            onSearch = { mainTab = Route.Search; route = Route.Search },
+                            onSearch = { route = Route.Search },
                         )
                     }
                 } else {
@@ -805,21 +815,27 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                         onNext = { vm.next() },
                         onPrevious = { vm.previous() },
                         onExpand = {
-                            mainTab = route
+                            playerReturn = route
                             route = Route.Player
                         },
                     )
                     AnimatedVisibility(
-                        visible = !dockCollapsed,
+                        visible = !dockCollapsed || route == Route.Search,
                         enter = expandVertically() + fadeIn(),
                         exit = shrinkVertically() + fadeOut(),
                     ) {
                         AppBottomBar(
                             current = route,
                             onHome = { mainTab = Route.Home; route = Route.Home },
-                            onSearch = { mainTab = Route.Search; route = Route.Search },
+                            onSearch = { route = Route.Search },
                             onLibrary = { mainTab = Route.Library; route = Route.Library },
-                            onSettings = { overlayReturn = mainTab; route = Route.Settings },
+                            onSettings = {
+                                overlayReturn = when (route) {
+                                    Route.Home, Route.Library, Route.Search -> route
+                                    else -> mainTab
+                                }
+                                route = Route.Settings
+                            },
                         )
                     }
                 }
@@ -847,7 +863,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                 lyrics = lyrics,
                 sleepRemainSec = sleepRemainSec,
                 sleepDefaultMinutes = sleepTimerDefault,
-                onBack = { route = mainTab },
+                onBack = { route = playerReturn },
                 onTogglePlay = { vm.togglePlay() },
                 onPrevious = { vm.previous() },
                 onNext = { vm.next() },

@@ -1,0 +1,109 @@
+package com.mucar.player.data
+
+import com.mucar.player.data.online.AbandonableEval
+import com.mucar.player.data.online.JsInstanceGate
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** 1.4.15 闪退修复：延迟 close + JS 实例并发上限 + 崩溃段过滤。 */
+class JsEvalGuardTest {
+
+    @Test
+    fun timeoutAbandonsWaitButCleanupWaitsForBlock() = runBlocking {
+        val cleaned = AtomicBoolean(false)
+        val outcome = AbandonableEval.run(timeoutMs = 100, cleanup = { cleaned.set(true) }) {
+            delay(600) // 模拟同步 HTTP 阻塞中的 native evaluate
+            "late"
+        }
+        assertTrue(outcome is AbandonableEval.Outcome.TimedOut)
+        // 超时返回时绝不能已 close（旧实现 finally 立即 close 的竞态）
+        assertFalse(cleaned.get())
+        delay(800)
+        assertTrue(cleaned.get())
+    }
+
+    @Test
+    fun completedReturnsValueAndCleansUp() = runBlocking {
+        val cleaned = AtomicBoolean(false)
+        val outcome = AbandonableEval.run(timeoutMs = 2_000, cleanup = { cleaned.set(true) }) { "ok" }
+        assertEquals("ok", (outcome as AbandonableEval.Outcome.Completed).value)
+        delay(100)
+        assertTrue(cleaned.get())
+    }
+
+    @Test
+    fun failedPropagatesAndCleansUp() = runBlocking {
+        val cleaned = AtomicBoolean(false)
+        val outcome = AbandonableEval.run<String>(timeoutMs = 2_000, cleanup = { cleaned.set(true) }) {
+            throw IllegalStateException("boom")
+        }
+        assertTrue(outcome is AbandonableEval.Outcome.Failed)
+        delay(100)
+        assertTrue(cleaned.get())
+    }
+
+    @Test
+    fun callerCancellationDoesNotCleanupEarly() = runBlocking {
+        val cleaned = AtomicBoolean(false)
+        val job = launch {
+            runCatching {
+                AbandonableEval.run(timeoutMs = 5_000, cleanup = { cleaned.set(true) }) {
+                    delay(600)
+                    "late"
+                }
+            }
+        }
+        delay(100)
+        job.cancel() // 模拟竞速硬超时取消 attempt
+        job.join()
+        assertFalse(cleaned.get())
+        delay(800)
+        assertTrue(cleaned.get())
+    }
+
+    @Test
+    fun gateCapsConcurrencyAndFastFails() = runBlocking {
+        val gate = JsInstanceGate(2)
+        assertTrue(gate.acquire(100))
+        assertTrue(gate.acquire(100))
+        assertEquals(0, gate.available)
+        assertFalse(gate.acquire(150)) // 超限排队超时快速失败
+        gate.release()
+        assertTrue(gate.acquire(100))
+    }
+
+    @Test
+    fun crashSectionKeptInErrorAndOnlineFilters() {
+        val log = listOf(
+            "=== MuMusic diagnostic log ===",
+            "app: 1.4.15",
+            "=== last crash ===",
+            "=== MuMusic 崩溃日志 ===",
+            "时间: 2026-12-22 13:32:00",
+            "java.lang.OutOfMemoryError: boom",
+            "\tat com.mucar.player.Foo.bar(Foo.kt:1)",
+            "=== today ===",
+            "13:32:01.000 I/歌词: 内嵌歌词加载完成",
+        ).joinToString("\n")
+        val err = AppLog.filterExport(log, LogFilter.ERROR)
+        assertTrue(err.contains("OutOfMemoryError"))
+        assertTrue(err.contains("Foo.bar"))
+        assertFalse(err.contains("内嵌歌词"))
+        val online = AppLog.filterExport(log, LogFilter.ONLINE)
+        assertTrue(online.contains("OutOfMemoryError"))
+    }
+
+    @Test
+    fun exitReasonNamesDistinguishNativeAndOom() {
+        assertTrue(CrashReporter.exitReasonName(5).contains("NATIVE"))
+        assertTrue(CrashReporter.exitReasonName(3).contains("LOW_MEMORY"))
+        assertTrue(CrashReporter.exitReasonName(6).contains("ANR"))
+        assertEquals("REASON_99", CrashReporter.exitReasonName(99))
+    }
+}

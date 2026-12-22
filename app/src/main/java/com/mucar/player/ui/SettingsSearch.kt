@@ -66,6 +66,7 @@ object SettingsSearch {
         Entry("diagnostics.backupExport", "导出数据备份", "备份 导出 json", SettingsPage.Data),
         Entry("diagnostics.backupImport", "导入数据备份", "备份 导入 恢复", SettingsPage.Data),
         Entry("diagnostics.log", "诊断日志", "日志 debug 复制 分享", SettingsPage.Data),
+        Entry("diagnostics.clearLog", "清除调试日志", "清除 删除 日志 崩溃记录", SettingsPage.Data),
         Entry("about.version", "关于 MuMusic", "版本 关于", SettingsPage.Data),
         Entry("about.update", "检查更新", "检查更新 github release 新版本 升级", SettingsPage.Data),
         Entry("about.changelog", "更新日志", "更新日志 changelog 本版更新", SettingsPage.Data),

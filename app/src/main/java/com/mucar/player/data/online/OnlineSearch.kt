@@ -217,7 +217,7 @@ object OnlineSearch {
             onAttemptTimeout = { attempt ->
                 // 硬超时（1.4.14）：脚本阻塞打不断，超时即记失败进下一批
                 failures += "${attempt.lxSource}:超时"
-                ScriptHealthStore.record(attempt.scriptName, ScriptHealth.Outcome.TIMEOUT)
+                ScriptHealthStore.record(attempt.scriptName, attempt.lxSource, ScriptHealth.Outcome.TIMEOUT)
                 AppLog.w(
                     TAG,
                     "竞速尝试超时 ${attempt.scriptName}[${attempt.lxSource}] " +
@@ -253,7 +253,7 @@ object OnlineSearch {
             if (url == null) {
                 val reason = r.note.ifBlank { "无直链" }.take(80)
                 failures += "${attempt.lxSource}:$reason"
-                ScriptHealthStore.record(attempt.scriptName, ScriptHealth.Outcome.PARSE_FAIL)
+                ScriptHealthStore.record(attempt.scriptName, attempt.lxSource, ScriptHealth.Outcome.PARSE_FAIL)
                 AppLog.w(
                     TAG,
                     "竞速尝试失败 ${attempt.scriptName}[${attempt.lxSource}] " +
@@ -269,7 +269,7 @@ object OnlineSearch {
             if (!probe.usable) {
                 val reason = probe.failureReason()
                 failures += "${attempt.lxSource}:$reason"
-                ScriptHealthStore.record(attempt.scriptName, ScriptHealth.Outcome.PROBE_FAIL)
+                ScriptHealthStore.record(attempt.scriptName, attempt.lxSource, ScriptHealth.Outcome.PROBE_FAIL)
                 AppLog.w(
                     TAG,
                     "竞速尝试失败 ${attempt.scriptName}[${attempt.lxSource}] " +
@@ -277,7 +277,7 @@ object OnlineSearch {
                 )
                 return@race null
             }
-            ScriptHealthStore.record(attempt.scriptName, ScriptHealth.Outcome.SUCCESS)
+            ScriptHealthStore.record(attempt.scriptName, attempt.lxSource, ScriptHealth.Outcome.SUCCESS)
             AppLog.i(
                 TAG,
                 "竞速尝试成功 ${attempt.scriptName}[${attempt.lxSource}] " +
@@ -442,7 +442,7 @@ object OnlineSearch {
                         if (failure == null) work.cancel()
                         // 健康记录与竞速共用：测试结果也影响后续竞速排序
                         ScriptHealthStore.record(
-                            meta.name,
+                            meta.name, lx,
                             when {
                                 failure == null -> ScriptHealth.Outcome.TIMEOUT
                                 failure.isEmpty() -> ScriptHealth.Outcome.SUCCESS

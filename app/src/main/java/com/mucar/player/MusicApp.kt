@@ -12,6 +12,7 @@ class MusicApp : Application() {
         super.onCreate()
         CrashReporter.install(this)
         AppLog.init(this)
+        CrashReporter.logLastExit(this)
         app = this
         Prefs.init(this)
         PlaylistStore.init(this)

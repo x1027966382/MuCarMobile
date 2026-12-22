@@ -34,7 +34,6 @@ object AppLog {
 
     private const val DIR_NAME = "debug"
     private const val MAX_MEMORY = 1200
-    private const val KEEP_DAYS = 3
     private const val MAX_FILE_BYTES = 3L * 1024L * 1024L
 
     private val memory = ConcurrentLinkedQueue<String>()
@@ -76,8 +75,10 @@ object AppLog {
         write("E", tag, detail)
     }
 
-    private fun write(level: String, tag: String, msg: String) {
+    private fun write(level: String, tag: String, rawMsg: String) {
         if (!enabled) return
+        // 集中脱敏（1.4.15）：密钥/账号密码类不进日志，落盘/内存/logcat 一致
+        val msg = LogRedactor.redact(rawMsg)
         val line = timeFmt.format(Date()) + " " + level + "/" + tag + ": " + msg
         memory.add(line)
         while (memory.size > MAX_MEMORY) memory.poll()
@@ -129,6 +130,20 @@ object AppLog {
      * android/rom/app/memory lines/log dir）始终保留，方便定位版本与设备；
      * 其余行按关键词匹配。ALL 原样返回。
      */
+    private val HTTP_CODE = Regex("-> HTTP (\\d+)")
+
+    /**
+     * 脚本请求行是否算错误档噪音（纯函数，1.4.15）：请求行是 W 级别，
+     * 错误档此前被它刷满（3721 行里 3486 行）。正常响应（2xx/3xx）
+     * 排除；HTTP >=400 或 0（网络失败）保留。在线播放档不受影响。
+     */
+    fun isScriptRequestNoise(line: String): Boolean {
+        if (!line.contains("脚本请求")) return false
+        val code = HTTP_CODE.find(line)?.groupValues?.get(1)?.toIntOrNull()
+            ?: return false
+        return code in 1..399
+    }
+
     fun filterExport(text: String, filter: LogFilter): String {
         if (filter == LogFilter.ALL) return text
         val keywords = when (filter) {
@@ -136,15 +151,24 @@ object AppLog {
             LogFilter.ERROR -> ERROR_KEYWORDS
             LogFilter.ALL -> emptyList()
         }
+        // 崩溃段（=== last crash === 起）错误/在线档都完整保留：
+        // native 闪退只有这一段能定位，过滤掉等于没记录。
+        var inCrashSection = false
         return text.lineSequence().filter { line ->
-            line.startsWith("===") ||
+            if (line.startsWith("=== last crash ===")) inCrashSection = true
+            else if (inCrashSection && line.startsWith("=== ") &&
+                !line.startsWith("=== MuMusic 崩溃日志 ===")
+            ) inCrashSection = false
+            inCrashSection ||
+            (filter != LogFilter.ERROR || !isScriptRequestNoise(line)) &&
+            (line.startsWith("===") ||
                 line.startsWith("time:") || line.startsWith("device:") ||
                 line.startsWith("android:") || line.startsWith("rom:") ||
                 line.startsWith("app:") || line.startsWith("memory lines:") ||
                 line.startsWith("log dir:") ||
                 (filter == LogFilter.ERROR &&
                     (line.contains(" E/") || line.contains(" W/"))) ||
-                keywords.any { line.contains(it) }
+                keywords.any { line.contains(it) })
         }.joinToString("\n")
     }
 
@@ -159,6 +183,13 @@ object AppLog {
         sb.appendLine("app: " + versionName(ctx))
         sb.appendLine("memory lines: " + memory.size)
         sb.appendLine("log dir: " + dir(ctx).absolutePath)
+        // Java 未捕获异常落盘的崩溃段（1.4.15 前从未进导出日志，
+        // 用户发来的诊断日志里因此看不到崩溃栈）
+        CrashReporter.lastCrash(ctx)?.takeIf { it.isNotBlank() }?.let { crash ->
+            sb.appendLine()
+            sb.appendLine("=== last crash ===")
+            sb.appendLine(crash.takeLast(20_000))
+        }
         sb.appendLine()
         sb.appendLine("=== today ===")
         val t = today(ctx)
@@ -175,7 +206,9 @@ object AppLog {
             sb.appendLine("=== today (rolled, tail) ===")
             sb.appendLine(runCatching { old.readText().takeLast(40_000) }.getOrDefault("read failed"))
         }
-        return sb.toString()
+        // 导出再脱敏一遍：旧版本日志文件/崩溃段里可能已有密钥明文，
+        // 分享出去的文本必须干净（1.4.15）
+        return LogRedactor.redact(sb.toString())
     }
 
     fun logFile(ctx: Context): File? {
@@ -183,12 +216,25 @@ object AppLog {
         return if (t.exists() && t.length() > 0L) t else null
     }
 
-    fun clear(ctx: Context) {
+    /**
+     * 彻底清除全部调试日志（1.4.15）：debug 目录 + 崩溃文件 +
+     * 分享导出的 cache 日志文件 + 内存缓冲。旧日志可能含音源密钥
+     * 明文，用户停用脚本后靠这个清干净。清除后不写任何新行，
+     * 新日志从空开始。@Synchronized 与 append 同锁，避免删一半又写入。
+     */
+    @Synchronized
+    fun clearAll(ctx: Context): LogCleanup.Result {
         memory.clear()
-        runCatching {
-            dir(ctx).listFiles()?.forEach { it.delete() }
-        }
-        i("App", "log cleared")
+        fileErrorLogged = false
+        return LogCleanup.clearAll(
+            debugDir = dir(ctx),
+            crashFile = CrashReporter.crashFile(ctx),
+            cacheDir = ctx.cacheDir,
+        )
+    }
+
+    fun clear(ctx: Context) {
+        clearAll(ctx)
     }
 
     fun copyToClipboard(ctx: Context): Boolean = runCatching {
@@ -205,11 +251,15 @@ object AppLog {
         }
 
     private fun cleanOld(ctx: Context) {
-        val cutoff = System.currentTimeMillis() - KEEP_DAYS * 86_400_000L
+        // 只留最近几天；今天+昨天必留，避免删掉用户还没发的最新日志
+        val now = System.currentTimeMillis()
         runCatching {
-            dir(ctx).listFiles()?.forEach { f ->
-                if (f.lastModified() < cutoff) f.delete()
-            }
+            LogCleanup.cleanExpired(
+                debugDir = dir(ctx),
+                now = now,
+                todayName = "app-" + dayFmt.format(Date(now)) + ".log",
+                yesterdayName = "app-" + dayFmt.format(Date(now - 86_400_000L)) + ".log",
+            )
         }
     }
 

@@ -20,6 +20,10 @@ object JsSourceFiller {
 
     private const val TAG = "JS音源"
 
+    /** 本次运行内已失败的 脚本id|action，不再重试（避免 lyric(local) 刷屏）。 */
+    private val failedActions =
+        java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
     data class Filled(
         val lyricsLrc: String? = null,
         val coverUrl: String? = null,
@@ -54,7 +58,13 @@ object JsSourceFiller {
             val needC = needCover && cover == null
             if (!needL && !needC) break
 
-            if (needL) {
+            // 1.4.15：官方协议 lyric/pic 只对 local 伪源可用，只调同时
+            // 声明了 local 源与对应 action 的脚本；失败过的不再重试。
+            if (needL && FillEligibility.eligible(
+                    meta.sources, meta.actions, "lyric",
+                    alreadyFailed = "${meta.id}|lyric" in failedActions,
+                )
+            ) {
                 val r = JsSourceHost.fetch(
                     meta.content, "lyric", song.title, song.artist, song.album,
                 )
@@ -62,9 +72,15 @@ object JsSourceFiller {
                 if (lrc != null) {
                     lyrics = lrc
                     notes += "歌词(${meta.name})"
+                } else {
+                    failedActions += "${meta.id}|lyric"
                 }
             }
-            if (needC) {
+            if (needC && FillEligibility.eligible(
+                    meta.sources, meta.actions, "pic",
+                    alreadyFailed = "${meta.id}|pic" in failedActions,
+                )
+            ) {
                 val r = JsSourceHost.fetch(
                     meta.content, "pic", song.title, song.artist, song.album,
                 )
@@ -74,6 +90,8 @@ object JsSourceFiller {
                 if (url != null) {
                     cover = url
                     notes += "封面(${meta.name})"
+                } else {
+                    failedActions += "${meta.id}|pic"
                 }
             }
         }

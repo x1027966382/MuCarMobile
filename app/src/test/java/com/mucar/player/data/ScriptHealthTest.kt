@@ -17,10 +17,14 @@ class ScriptHealthTest {
     private val now = 1_700_000_000_000L
     private val day = 24L * 60 * 60 * 1000
 
-    private fun script(name: String, priority: Int) = JsSourceHost.Meta(
+    private fun script(
+        name: String,
+        priority: Int,
+        sources: List<String> = listOf("tx"),
+    ) = JsSourceHost.Meta(
         id = name, name = name, version = "1", author = "", description = "",
         content = "// script", enabled = true, priority = priority,
-        sources = listOf("tx"), actions = listOf("musicUrl"),
+        sources = sources, actions = listOf("musicUrl"),
     )
 
     @Test
@@ -87,14 +91,127 @@ class ScriptHealthTest {
         )
         val scripts = listOf(script("bad", 0), script("good", 1))
         val records = mapOf(
-            "bad" to ScriptHealth.Record(failCount = 9, consecFail = 9, lastFailMs = now),
-            "good" to ScriptHealth.Record(okCount = 2, lastOkMs = now - day),
+            "bad|tx" to ScriptHealth.Record(failCount = 9, consecFail = 9, lastFailMs = now),
+            "good|tx" to ScriptHealth.Record(okCount = 2, lastOkMs = now - day),
         )
         val plan = OnlineResolve.planDetailed(
             result, scripts, healthRecords = records, nowMs = now,
         )
         assertEquals("good", plan.attempts.first().scriptName)
         assertEquals("bad", plan.attempts.last().scriptName)
+    }
+
+    @Test
+    fun platformHealthPutsSuccessfulComboInFirstBatch() {
+        // 复刻 1.4.14 日志：主候选 QQ，一堆脚本 tx 全死，安妮[kw]/杰翔[wy]
+        // 是证明能播的组合。健康细化+跨平台交错后两者必须进第一批（前 4）。
+        val result = OnlineSearch.Result(
+            source = "qq", sourceLabel = "qq", songId = "1", songmid = "mid-1",
+            title = "快乐崇拜", artist = "潘玮柏", album = "", durationMs = 262_000,
+            coverUrl = null,
+            alternates = listOf(
+                OnlineSearch.Candidate("kw", "kw-1", "", 262_000),
+                OnlineSearch.Candidate("ne", "wy-1", "", 262_000),
+            ),
+        )
+        val scripts = (0..7).map { script("txDead$it", it) } + listOf(
+            script("安妮", 20, listOf("tx", "kw")),
+            script("杰翔", 21, listOf("tx", "wy")),
+        )
+        val records = mapOf(
+            "安妮|kw" to ScriptHealth.Record(okCount = 3, lastOkMs = now - day),
+            "安妮|tx" to ScriptHealth.Record(failCount = 4, consecFail = 4, lastFailMs = now),
+            "杰翔|wy" to ScriptHealth.Record(okCount = 2, lastOkMs = now - day),
+        )
+        val plan = OnlineResolve.planDetailed(
+            result, scripts, healthRecords = records, nowMs = now,
+        )
+        val firstBatch = plan.attempts.take(OnlineResolve.RACE_WINDOW)
+            .map { "${it.scriptName}[${it.lxSource}]" }
+        assertTrue("安妮[kw] 应进第一批: $firstBatch", "安妮[kw]" in firstBatch)
+        assertTrue("杰翔[wy] 应进第一批: $firstBatch", "杰翔[wy]" in firstBatch)
+        // 安妮[tx] 连败组合应排到中性 tx 之后
+        val names = plan.attempts.map { "${it.scriptName}[${it.lxSource}]" }
+        assertTrue(names.indexOf("安妮[tx]") > names.indexOf("txDead0[tx]"))
+    }
+
+    @Test
+    fun exactAttemptsInterleavePlatformsWithinTier() {
+        // 无健康记录（全中性档）：前几批必须覆盖不同平台，不再平台分块
+        val result = OnlineSearch.Result(
+            source = "qq", sourceLabel = "qq", songId = "1", songmid = "mid-1",
+            title = "晴天", artist = "周杰伦", album = "", durationMs = 269_000,
+            coverUrl = null,
+            alternates = listOf(
+                OnlineSearch.Candidate("kw", "kw-1", "", 269_000),
+                OnlineSearch.Candidate("ne", "wy-1", "", 269_000),
+            ),
+        )
+        val scripts = (0..5).map { script("s$it", it, listOf("tx", "kw", "wy")) }
+        val plan = OnlineResolve.planDetailed(
+            result, scripts, healthRecords = emptyMap(), nowMs = now,
+        )
+        val firstBatchPlatforms = plan.attempts.take(OnlineResolve.RACE_WINDOW)
+            .map { it.lxSource }.toSet()
+        assertEquals(setOf("tx", "kw", "wy"), firstBatchPlatforms)
+        // 同平台内保持 priority 顺序
+        val txOrder = plan.attempts.filter { it.lxSource == "tx" }.map { it.scriptName }
+        assertEquals((0..5).map { "s$it" }, txOrder)
+    }
+
+    @Test
+    fun legacyScriptLevelRecordStillApplies() {
+        // 旧数据 key 只有脚本名：组合无记录时回退旧记录定档
+        val records = mapOf(
+            "安妮" to ScriptHealth.Record(okCount = 5, lastOkMs = now - day),
+            "长青" to ScriptHealth.Record(failCount = 9, consecFail = 9, lastFailMs = now),
+        )
+        assertEquals(0, ScriptHealth.tierFor(records, "安妮", "kw", now))
+        assertEquals(2, ScriptHealth.tierFor(records, "长青", "tx", now))
+        // 组合记录优先于旧脚本级记录
+        val mixed = records + ("安妮|tx" to
+            ScriptHealth.Record(failCount = 4, consecFail = 4, lastFailMs = now))
+        assertEquals(2, ScriptHealth.tierFor(mixed, "安妮", "tx", now))
+        assertEquals(0, ScriptHealth.tierFor(mixed, "安妮", "kw", now))
+        // 编解码往返保留组合 key
+        val combo = mapOf("安妮|kw" to ScriptHealth.Record(3, 1, 0, now, now))
+        assertEquals(combo, ScriptHealth.decode(ScriptHealth.encode(combo)))
+    }
+
+    @Test
+    fun raceSimulatedTxSlowFailKwFastWin() = runBlocking {
+        // 模拟一轮竞速：tx 全慢失败（阻塞 3s），kw 快成功。
+        // 交错计划下 kw 在第一批，应快速命中，不等 tx 阻塞结束。
+        val result = OnlineSearch.Result(
+            source = "qq", sourceLabel = "qq", songId = "1", songmid = "mid-1",
+            title = "快乐崇拜", artist = "潘玮柏", album = "", durationMs = 262_000,
+            coverUrl = null,
+            alternates = listOf(OnlineSearch.Candidate("kw", "kw-1", "", 262_000)),
+        )
+        val scripts = (0..5).map { script("txDead$it", it) } +
+            script("安妮", 20, listOf("tx", "kw"))
+        val records = mapOf(
+            "安妮|kw" to ScriptHealth.Record(okCount = 3, lastOkMs = now - day),
+        )
+        val plan = OnlineResolve.planDetailed(
+            result, scripts, healthRecords = records, nowMs = now,
+        )
+        val started = System.currentTimeMillis()
+        val winner = OnlineResolve.race(
+            plan.attempts, window = OnlineResolve.RACE_WINDOW,
+            timeoutMs = 2_000, budgetMs = 10_000,
+        ) { a ->
+            if (a.lxSource == "kw") {
+                ResolvedOnline("https://example.com/kw.mp3", "酷我", a.scriptName, a.key)
+            } else {
+                Thread.sleep(3_000)
+                null
+            }
+        }
+        val elapsed = System.currentTimeMillis() - started
+        assertEquals("安妮", winner?.first?.scriptName)
+        assertEquals("kw", winner?.first?.lxSource)
+        assertTrue("kw 快成功不应等 tx 阻塞 elapsed=${elapsed}ms", elapsed < 2_000)
     }
 
     @Test

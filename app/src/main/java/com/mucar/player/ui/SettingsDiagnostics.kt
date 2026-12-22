@@ -96,6 +96,7 @@ internal fun SettingsDiagnosticsSection(events: SettingsEvents) {
     var diagText by remember { mutableStateOf<String?>(null) }
     var crashText by remember { mutableStateOf<String?>(null) }
     var showLogChoice by remember { mutableStateOf(false) }
+    var showClearLog by remember { mutableStateOf(false) }
     var logFilter by remember {
         mutableStateOf(com.mucar.player.data.LogFilter.ALL)
     }
@@ -235,6 +236,43 @@ internal fun SettingsDiagnosticsSection(events: SettingsEvents) {
             "播放/歌词/封面/通知链路的完整 debug 日志，可复制或分享", anchor = "diagnostics.log") {
             showLogChoice = true
         }
+        Divider()
+        ActionRow(Icons.Rounded.DeleteOutline, "清除调试日志",
+            "删除全部历史日志与崩溃记录，新日志从空开始", anchor = "diagnostics.clearLog") {
+            showClearLog = true
+        }
+    }
+
+    if (showClearLog) {
+        AlertDialog(
+            onDismissRequest = { showClearLog = false },
+            title = { Text("清除调试日志") },
+            text = {
+                Text(
+                    "将删除全部历史调试日志、崩溃记录和分享导出的日志文件，无法恢复。" +
+                        "旧日志里可能有音源脚本的请求参数，停用脚本后建议清掉。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearLog = false
+                    val r = com.mucar.player.data.AppLog.clearAll(ctx)
+                    val msg = if (r.failedFiles > 0) {
+                        "已清除 ${r.deletedFiles} 个文件，${r.failedFiles} 个删除失败"
+                    } else if (r.deletedFiles == 0) {
+                        "没有可清除的日志"
+                    } else {
+                        "已清除全部调试日志（${r.deletedFiles} 个文件）"
+                    }
+                    Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                }) { Text("清除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearLog = false }) { Text("取消") }
+            },
+        )
     }
 
     if (showLogChoice) {

@@ -36,6 +36,33 @@ class LogFilterTest {
     }
 
     @Test
+    fun errorExcludesNormalScriptRequestLines() {
+        val log = listOf(
+            "=== MuMusic diagnostic log ===",
+            "app: 1.4.15",
+            "12:54:01.000 W/JS音源: 脚本请求 https://m-api.ceseet.me/version.json -> HTTP 200(正常)",
+            "12:54:02.000 W/JS音源: 脚本请求 https://example.com/a -> HTTP 302(正常)",
+            "12:54:03.000 W/JS音源: 脚本请求 https://example.com/b -> HTTP 403(正常)",
+            "12:54:04.000 W/JS音源: 脚本请求 https://example.com/c -> HTTP 0(正常)",
+            "12:54:05.000 W/网络搜索: 竞速尝试失败 安妮[tx] 原因=网关失败",
+        ).joinToString("\n")
+        val err = AppLog.filterExport(log, LogFilter.ERROR)
+        assertFalse(err.contains("version.json"))
+        assertFalse(err.contains("HTTP 302"))
+        assertTrue(err.contains("HTTP 403"))
+        assertTrue(err.contains("HTTP 0"))
+        assertTrue(err.contains("竞速尝试失败"))
+        // 在线播放档保留节流后的请求行
+        val online = AppLog.filterExport(log, LogFilter.ONLINE)
+        assertTrue(online.contains("version.json"))
+        assertTrue(AppLog.isScriptRequestNoise(
+            "W/JS音源: 脚本请求 https://x/y -> HTTP 200(正常)"))
+        assertFalse(AppLog.isScriptRequestNoise(
+            "W/JS音源: 脚本请求 https://x/y -> HTTP 500(正常)"))
+        assertFalse(AppLog.isScriptRequestNoise("W/网络搜索: 竞速失败"))
+    }
+
+    @Test
     fun errorKeepsWarnErrorAndFailureLines() {
         val out = AppLog.filterExport(sample, LogFilter.ERROR)
         assertTrue(out.contains("竞速尝试失败"))

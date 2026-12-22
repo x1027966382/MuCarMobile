@@ -12,7 +12,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -57,6 +56,14 @@ object JsSourceHost {
 
     /** 脚本请求日志节流：同 URL（去 query）60 秒只记一次（1.4.13）。 */
     private val requestLogThrottle = ScriptRequestLogThrottle()
+
+    /**
+     * 全局 JS 实例闸门（1.4.15 闪退修复）：竞速窗口 4 + 预热 + 音源测试 +
+     * 导入校验并发时，被硬超时放弃的实例仍在后台跑同步 HTTP，上限 6 个，
+     * 超限排队 5s 后快速失败，避免 native 实例无限堆积。
+     */
+    private val instanceGate = JsInstanceGate(6)
+    private const val GATE_WAIT_MS = 5_000L
 
     /** 已导入的脚本元信息 */
     data class Meta(
@@ -188,11 +195,21 @@ object JsSourceHost {
         lastConsole.clear()
         val inited = AtomicReference<String>()
         val execErr = AtomicReference<String>()
+        // 1.4.15：与 callAction 共用全局实例闸门，名额等 evaluate 结束才释放
+        if (!instanceGate.acquire(GATE_WAIT_MS)) {
+            return@withContext InitResult(
+                false, header.name, header.version, header.author, header.description,
+                emptyList(), emptyList(), "JS 引擎繁忙，请稍后重试",
+            )
+        }
         val qjs = runCatching { QuickJs.create(Dispatchers.IO) }.getOrNull()
-            ?: return@withContext InitResult(
+        if (qjs == null) {
+            instanceGate.release()
+            return@withContext InitResult(
                 false, header.name, header.version, header.author, header.description,
                 emptyList(), emptyList(), "无法创建 JS 引擎",
             )
+        }
         val evalStarted = java.util.concurrent.atomic.AtomicBoolean(false)
         try {
             installHost(qjs, object : RequestSink {
@@ -210,7 +227,10 @@ object JsSourceHost {
                     .onFailure { t -> execErr.set(t.message ?: "未知错误") }
             }
             evalStarted.set(true)
-            evalJob.invokeOnCompletion { runCatching { qjs.close() } }
+            evalJob.invokeOnCompletion {
+                runCatching { qjs.close() }
+                instanceGate.release()
+            }
             val deadline = System.currentTimeMillis() + SCRIPT_TIMEOUT_MS
             var outcome = InitWait.outcome(
                 inited = inited.get() != null,
@@ -266,7 +286,10 @@ object JsSourceHost {
         } finally {
             // evaluate 已启动时 close 交给 invokeOnCompletion（等它自然结束），
             // 这里再 close 会与后台 evaluate 并发；未启动（bootstrap 抛错）才直接关。
-            if (!evalStarted.get()) runCatching { qjs.close() }
+            if (!evalStarted.get()) {
+                runCatching { qjs.close() }
+                instanceGate.release()
+            }
         }
     }
 
@@ -280,8 +303,9 @@ object JsSourceHost {
         title: String,
         artist: String,
         album: String,
+        source: String = "local",
     ): FetchResult = withContext(Dispatchers.IO) {
-        callAction(content, "local", action, mapOf(
+        callAction(content, source, action, mapOf(
             "name" to title, "singer" to artist, "artist" to artist,
             "album" to album, "title" to title,
         ))
@@ -331,9 +355,29 @@ object JsSourceHost {
         action: String,
         musicInfo: Map<String, String>,
     ): FetchResult = withContext(Dispatchers.IO) {
+        // 1.4.15 闪退修复：全局实例闸门。本地切歌时歌词/封面补全、在线
+        // 竞速、预热会并发建大量 QuickJS 实例；超限排队 5s 后快速失败。
+        if (!instanceGate.acquire(GATE_WAIT_MS)) {
+            AppLog.w(TAG, "$action($source) JS 引擎繁忙，跳过")
+            return@withContext FetchResult(null, "JS 引擎繁忙")
+        }
         val qjs = runCatching { QuickJs.create(Dispatchers.IO) }.getOrNull()
-            ?: return@withContext FetchResult(null, "JS 引擎不可用")
-        try {
+        if (qjs == null) {
+            instanceGate.release()
+            return@withContext FetchResult(null, "JS 引擎不可用")
+        }
+        // 1.4.15 闪退修复：整个 evaluate 序列（bootstrap+脚本+调用）放独立
+        // 作用域，超时/取消只放弃等待，close 与闸门名额等 evaluate 真正
+        // 结束后才释放。旧实现超时后 finally 立即 close，与仍在同步 HTTP
+        // 阻塞中的 native evaluate 并发关闭，疑似 native 闪退（use-after-free）；
+        // 且旧实现脚本初始化 evaluate 根本没有超时。
+        val outcome = AbandonableEval.run(
+            timeoutMs = SCRIPT_TIMEOUT_MS,
+            cleanup = {
+                runCatching { qjs.close() }
+                instanceGate.release()
+            },
+        ) {
             val initedSeen = java.util.concurrent.atomic.AtomicBoolean(false)
             installHost(qjs, object : RequestSink {
                 override fun onRequest(json: String): HttpResponse = httpRequest(json)
@@ -343,7 +387,7 @@ object JsSourceHost {
             qjs.evaluate<Any?>(content, "lx-source.js")
             if (!initedSeen.get()) {
                 AppLog.w(TAG, "脚本未声明 inited，跳过调用")
-                return@withContext FetchResult(null, "脚本未初始化")
+                return@run FetchResult(null, "脚本未初始化")
             }
             val infoObj = JSONObject()
             musicInfo.forEach { (k, v) -> infoObj.put(k, v) }
@@ -353,25 +397,24 @@ object JsSourceHost {
                 info.put("type", musicInfo["type"] ?: "320k")
             }
             // evaluate 会推进 Promise 任务并等待落定；脚本 reject 时抛 QuickJsException
-            val raw = withTimeoutOrNull(SCRIPT_TIMEOUT_MS) {
-                qjs.evaluate<String?>(
-                    "await __mucarCall(${JSONObject.quote(source)}, ${JSONObject.quote(action)}, ${JSONObject.quote(info.toString())})",
-                    "call.js",
-                )
-            } ?: run {
-                AppLog.w(TAG, "$action($source) 超时(${SCRIPT_TIMEOUT_MS}ms)")
-                return@withContext FetchResult(null, "JS 音源超时")
+            val raw = qjs.evaluate<String?>(
+                "await __mucarCall(${JSONObject.quote(source)}, ${JSONObject.quote(action)}, ${JSONObject.quote(info.toString())})",
+                "call.js",
+            )
+            if (raw.isNullOrBlank()) FetchResult(null, "JS 音源无返回")
+            else FetchResult(raw, "JS 音源")
+        }
+        when (outcome) {
+            is AbandonableEval.Outcome.Completed -> outcome.value
+            is AbandonableEval.Outcome.TimedOut -> {
+                AppLog.w(TAG, "$action($source) 超时(${SCRIPT_TIMEOUT_MS}ms)，后台实例自然收尾")
+                FetchResult(null, "JS 音源超时")
             }
-            if (raw.isNullOrBlank()) {
-                return@withContext FetchResult(null, "JS 音源无返回")
+            is AbandonableEval.Outcome.Failed -> {
+                val msg = outcome.error.message?.take(160) ?: "未知"
+                AppLog.w(TAG, "$action($source) 异常: $msg")
+                FetchResult(null, "JS 音源异常: $msg")
             }
-            FetchResult(raw, "JS 音源")
-        } catch (t: Throwable) {
-            val msg = t.message?.take(160) ?: "未知"
-            AppLog.w(TAG, "$action($source) 异常: $msg")
-            FetchResult(null, "JS 音源异常: $msg")
-        } finally {
-            runCatching { qjs.close() }
         }
     }
 

@@ -27,6 +27,10 @@ data class ResolveAttempt(
     val platformLabel: String,
     /** true = 无平台 id、让脚本自行搜索的兜底尝试，排在精确尝试之后。 */
     val fallbackSearch: Boolean = false,
+    /** 脚本 priority（越小越靠前），同健康档内排序用。 */
+    val priority: Int = 0,
+    /** 候选序号（0=主候选），跨平台交错排序用。 */
+    val candidateIndex: Int = 0,
 ) {
     val key: String get() = "$scriptId|$lxSource|$songmid|${if (fallbackSearch) 1 else 0}"
 }
@@ -123,9 +127,9 @@ object OnlineResolve {
         val (dedupedScripts, deduped) = dedupeScripts(
             scripts.filter { it.enabled && it.content.isNotBlank() },
         )
-        // 健康排序（1.4.14）：近期成功过的脚本优先、连续失败的靠后，
-        // 同档保持 priority。反复失败的脚本不再占死竞速窗口。
-        val enabled = ScriptHealth.sortScripts(dedupedScripts, healthRecords, nowMs)
+        // 1.4.15：不再按脚本整体排序，尝试按「脚本+平台」健康档位跨平台
+        // 交错排（见 orderExact），安妮[kw] 这类成功组合直接进第一批。
+        val enabled = dedupedScripts
         if (enabled.isEmpty()) return Plan(emptyList(), 0, deduped)
 
         val mainDur = result.durationMs
@@ -138,7 +142,7 @@ object OnlineResolve {
         ) + orderedAlt
 
         val exact = mutableListOf<ResolveAttempt>()
-        for (cand in candidates) {
+        for ((candIndex, cand) in candidates.withIndex()) {
             val lx = lxSourceOf(cand.source) ?: continue
             // Candidate.songmid 实际装的是各平台 SourceHit.extra，语义并不一致：
             // QQ= songmid、酷狗=FileHash 可直接给脚本；网易 extra 为空、酷我 extra
@@ -156,6 +160,8 @@ object OnlineResolve {
                     lxSource = lx,
                     songmid = platformId,
                     platformLabel = labelOfLx(lx),
+                    priority = meta.priority,
+                    candidateIndex = candIndex,
                 )
             }
         }
@@ -176,14 +182,70 @@ object OnlineResolve {
                     songmid = "",
                     platformLabel = labelOfLx(lx),
                     fallbackSearch = true,
+                    priority = meta.priority,
                 )
             }
         }
 
-        val all = (exact + fallback)
+        val all = (orderExact(exact, healthRecords, nowMs) +
+            orderFallback(fallback, healthRecords, nowMs))
             .distinctBy { it.key }
             .filterNot { it.key in excludedKeys }
         return Plan(capAttempts(all), all.size, deduped)
+    }
+
+    /**
+     * 精确尝试排序（纯函数，1.4.15）：先按「脚本+平台」健康档位
+     * （近期成功组合最前、连续失败组合最后），同档内跨候选平台交错
+     * （每平台按脚本 priority 排，轮流取一路），保证前几批就覆盖不同
+     * 平台。旧计划平台分块：所有脚本的 tx 试完才轮到 kw/wy，40s 预算
+     * 耗在死平台上，安妮[kw]/杰翔[wy] 成功组合根本轮不到。
+     */
+    fun orderExact(
+        attempts: List<ResolveAttempt>,
+        healthRecords: Map<String, ScriptHealth.Record>,
+        nowMs: Long,
+    ): List<ResolveAttempt> {
+        if (attempts.size <= 1) return attempts
+        val byTier = attempts.groupBy {
+            ScriptHealth.tierFor(healthRecords, it.scriptName, it.lxSource, nowMs)
+        }
+        val out = mutableListOf<ResolveAttempt>()
+        for (tier in byTier.keys.sorted()) {
+            val lanes = byTier.getValue(tier)
+                .groupBy { it.candidateIndex }
+                .toSortedMap()
+                .values
+                .map { lane -> lane.sortedBy { it.priority }.toMutableList() }
+            var progressed = true
+            while (progressed) {
+                progressed = false
+                for (lane in lanes) {
+                    if (lane.isNotEmpty()) {
+                        out += lane.removeAt(0)
+                        progressed = true
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * 兜底自搜排序（纯函数）：仍排在精确之后；内部按组合健康档位，
+     * 同档按脚本 priority、平台名交错，避免同一脚本的多个自搜占满一批。
+     */
+    fun orderFallback(
+        attempts: List<ResolveAttempt>,
+        healthRecords: Map<String, ScriptHealth.Record>,
+        nowMs: Long,
+    ): List<ResolveAttempt> {
+        if (attempts.size <= 1) return attempts
+        return attempts.sortedWith(
+            compareBy<ResolveAttempt> {
+                ScriptHealth.tierFor(healthRecords, it.scriptName, it.lxSource, nowMs)
+            }.thenBy { it.priority }.thenBy { it.lxSource },
+        )
     }
 
     private fun labelOfLx(lx: String): String =

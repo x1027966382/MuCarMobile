@@ -4,12 +4,14 @@ import com.mucar.player.data.Prefs
 import java.util.Base64
 
 /**
- * 脚本健康记录与竞速排序（1.4.14）。
+ * 脚本健康记录与竞速排序（1.4.14，1.4.15 细化到脚本+平台）。
  *
- * 1.4.13 日志：反复失败的脚本（长青探活连续超时、Hello World 一路跑 92s）
- * 排在前面占死竞速窗口，能播的脚本（杰翔）根本轮不到。把每脚本最近结果
- * 记下来：近期成功过的优先、连续失败的靠后，同档保持用户 priority。
- * 只存脚本名 + 计数 + 时间，不存直链/密钥。
+ * 1.4.13 日志：反复失败的脚本排在前面占死竞速窗口，能播的脚本轮不到。
+ * 1.4.14 日志：健康是脚本级还不够——安妮[kw] 能播、安妮[tx] 网关已死，
+ * 脚本级记录没法把安妮[kw] 尝试提前，竞速按平台分块先把所有 tx 试一遍，
+ * 40s 预算耗光也轮不到 kw/wy 的成功组合。1.4.15 起记录 key=脚本名|lx，
+ * 排序按组合档位；旧脚本级记录（key 无 |lx）兼容读取作该脚本各平台的
+ * 初始档位，新结果只写组合 key。只存脚本名+平台+计数+时间，不存直链/密钥。
  */
 object ScriptHealth {
 
@@ -63,8 +65,30 @@ object ScriptHealth {
         return 1
     }
 
+    /** 健康记录 key：脚本名|平台 lx。 */
+    fun keyOf(scriptName: String, lx: String): String = "${scriptName.trim()}|${lx.trim()}"
+
+    /**
+     * 纯函数：取某脚本+平台组合的记录；无组合记录时回退旧脚本级记录
+     * （1.4.14 及以前 key 只有脚本名），让旧数据继续影响初始排序。
+     */
+    fun recordFor(
+        records: Map<String, Record>,
+        scriptName: String,
+        lx: String,
+    ): Record? = records[keyOf(scriptName, lx)] ?: records[scriptName.trim()]
+
+    /** 纯函数：某脚本+平台组合的健康档位（见 [tier]）。 */
+    fun tierFor(
+        records: Map<String, Record>,
+        scriptName: String,
+        lx: String,
+        nowMs: Long,
+    ): Int = tier(recordFor(records, scriptName, lx), nowMs)
+
     /**
      * 纯函数：按健康档位排序脚本，同档保持 priority（再同则保持原序，稳定排序）。
+     * 脚本级排序保留兼容；竞速计划 1.4.15 起按组合档位排尝试，不再用它。
      */
     fun sortScripts(
         scripts: List<JsSourceHost.Meta>,
@@ -110,7 +134,7 @@ object ScriptHealth {
 /** 健康记录的持久化存取（Prefs 原始键值，进程内缓存 + 写穿）。 */
 object ScriptHealthStore {
     private const val KEY = "scriptHealthV1"
-    private const val MAX_ENTRIES = 200
+    private const val MAX_ENTRIES = 400
 
     private var cache: MutableMap<String, ScriptHealth.Record>? = null
 
@@ -118,11 +142,13 @@ object ScriptHealthStore {
     fun records(): Map<String, ScriptHealth.Record> = load().toMap()
 
     @Synchronized
-    fun record(scriptName: String, outcome: ScriptHealth.Outcome) {
-        val name = scriptName.trim()
-        if (name.isBlank()) return
+    fun record(scriptName: String, lx: String, outcome: ScriptHealth.Outcome) {
+        if (scriptName.isBlank() || lx.isBlank()) return
         val map = load()
-        map[name] = ScriptHealth.updated(map[name], outcome, System.currentTimeMillis())
+        val key = ScriptHealth.keyOf(scriptName, lx)
+        // 首次写组合记录时以旧脚本级记录为底，历史计数不丢
+        val base = map[key] ?: map[scriptName.trim()]
+        map[key] = ScriptHealth.updated(base, outcome, System.currentTimeMillis())
         if (map.size > MAX_ENTRIES) {
             // 只保留最近活跃的 MAX_ENTRIES 条
             val keep = map.entries

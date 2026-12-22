@@ -110,6 +110,41 @@ class OnlineLogicTest {
     }
 
     @Test
+    fun resolvePlanDedupesSameNameAndCapsAttempts() {
+        fun named(id: String, name: String, priority: Int) = JsSourceHost.Meta(
+            id = id, name = name, version = "1", author = "", description = "",
+            content = "// script", enabled = true, priority = priority,
+            sources = listOf("tx", "wy", "kg", "kw", "mg", "bili"),
+            actions = listOf("musicUrl"),
+        )
+        // 同名去重保留 priority 靠前
+        val (kept, dropped) = OnlineResolve.dedupeScripts(
+            listOf(
+                named("a2", "长青SVIP音源", 5),
+                named("a1", "长青SVIP音源", 1),
+                named("b1", "万象音乐源", 2),
+            ),
+        )
+        assertEquals(listOf("a1", "b1"), kept.map { it.id })
+        assertEquals(1, dropped)
+
+        // 24 个脚本全启用：尝试截断到 48，精确在前
+        val many = (1..24).map { named("s$it", "脚本$it", it) }
+        val main = result(
+            alternates = listOf(
+                OnlineSearch.Candidate("ne", "a", "", 269_000),
+                OnlineSearch.Candidate("kg", "b", "hash", 269_000),
+                OnlineSearch.Candidate("kw", "c", "cover.jpg", 269_000),
+            ),
+        )
+        val plan = OnlineResolve.planDetailed(main, many)
+        assertEquals(OnlineResolve.MAX_ATTEMPTS, plan.attempts.size)
+        assertTrue(plan.totalBeforeCap > OnlineResolve.MAX_ATTEMPTS)
+        assertTrue(plan.attempts.none { it.fallbackSearch })
+        assertEquals(0, plan.dedupedScripts)
+    }
+
+    @Test
     fun resolvePlanUsesPlatformNativeId() {
         // Candidate.songmid 装的是 SourceHit.extra：QQ=songmid、酷狗=FileHash、
         // 网易为空、酷我是封面路径。给脚本的必须是各平台原生 ID。

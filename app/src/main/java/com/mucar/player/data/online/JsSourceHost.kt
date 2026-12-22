@@ -55,6 +55,9 @@ object JsSourceHost {
     /** 每次运行收集的脚本控制台日志（诊断用，最多 20 行） */
     val lastConsole = java.util.concurrent.ConcurrentLinkedQueue<String>()
 
+    /** 脚本请求日志节流：同 URL（去 query）60 秒只记一次（1.4.13）。 */
+    private val requestLogThrottle = ScriptRequestLogThrottle()
+
     /** 已导入的脚本元信息 */
     data class Meta(
         val id: String,
@@ -614,10 +617,17 @@ object JsSourceHost {
             Regex("(?i)([?&](?:key|token|secret|password|auth|sign|signature)=)[^&]*"),
             "$1***",
         )
-        AppLog.w(
-            TAG,
-            "脚本请求 $safeUrl -> HTTP $lastCode(${if (lastCode in 500..599) "服务端故障，已重试" else "正常"})",
+        // 日志节流：脚本每次求值狂刷同一配置 URL 会淹没诊断日志
+        val suppressed = requestLogThrottle.check(
+            safeUrl.substringBefore('?'), System.currentTimeMillis(),
         )
+        if (suppressed >= 0) {
+            AppLog.w(
+                TAG,
+                "脚本请求 $safeUrl -> HTTP $lastCode(${if (lastCode in 500..599) "服务端故障，已重试" else "正常"})" +
+                    if (suppressed > 0) "（60秒内同URL已省略 $suppressed 次）" else "",
+            )
+        }
         HttpResponse(lastCode, lastBody)
     }.getOrDefault(HttpResponse(0, ""))
 

@@ -45,6 +45,45 @@ object OnlineResolve {
     /** 一轮竞速总预算：精确批与兜底批共享，超了不再开新批。 */
     const val RACE_BUDGET_MS = 40_000L
 
+    /**
+     * 竞速总尝试上限（1.4.13）：用户多选导入约 24 个脚本全启用时，
+     * 尝试达 136-138 路，预算内根本跑不完还狂打接口。精确优先、
+     * 按 priority 截断到 48 路。
+     */
+    const val MAX_ATTEMPTS = 48
+
+    /** 尝试计划 + 截断/去重统计（供日志注明）。 */
+    data class Plan(
+        val attempts: List<ResolveAttempt>,
+        /** 截断前的尝试总数。 */
+        val totalBeforeCap: Int,
+        /** 同名去重掉的脚本数。 */
+        val dedupedScripts: Int,
+    )
+
+    /**
+     * 同名脚本去重（纯函数）：按 priority 排序后同名（trim 后）只留靠前的。
+     * 返回 (保留列表, 去重掉的数量)。
+     */
+    fun dedupeScripts(
+        scripts: List<JsSourceHost.Meta>,
+    ): Pair<List<JsSourceHost.Meta>, Int> {
+        val seen = HashSet<String>()
+        val kept = mutableListOf<JsSourceHost.Meta>()
+        var dropped = 0
+        for (meta in scripts.sortedBy { it.priority }) {
+            val key = meta.name.trim().ifBlank { meta.id }
+            if (seen.add(key)) kept += meta else dropped++
+        }
+        return kept to dropped
+    }
+
+    /** 尝试上限截断（纯函数）：精确优先（计划本身已排好序），截尾部。 */
+    fun capAttempts(
+        attempts: List<ResolveAttempt>,
+        max: Int = MAX_ATTEMPTS,
+    ): List<ResolveAttempt> = attempts.take(max.coerceAtLeast(0))
+
     fun lxSourceOf(sourceId: String): String? = when (sourceId) {
         SourceIds.QQ -> "tx"
         SourceIds.NETEASE -> "wy"
@@ -69,11 +108,17 @@ object OnlineResolve {
         result: OnlineSearch.Result,
         scripts: List<JsSourceHost.Meta>,
         excludedKeys: Set<String> = emptySet(),
-    ): List<ResolveAttempt> {
-        val enabled = scripts
-            .filter { it.enabled && it.content.isNotBlank() }
-            .sortedBy { it.priority }
-        if (enabled.isEmpty()) return emptyList()
+    ): List<ResolveAttempt> = planDetailed(result, scripts, excludedKeys).attempts
+
+    fun planDetailed(
+        result: OnlineSearch.Result,
+        scripts: List<JsSourceHost.Meta>,
+        excludedKeys: Set<String> = emptySet(),
+    ): Plan {
+        val (enabled, deduped) = dedupeScripts(
+            scripts.filter { it.enabled && it.content.isNotBlank() },
+        )
+        if (enabled.isEmpty()) return Plan(emptyList(), 0, deduped)
 
         val mainDur = result.durationMs
         val orderedAlt = result.alternates.sortedBy { cand ->
@@ -127,9 +172,10 @@ object OnlineResolve {
             }
         }
 
-        return (exact + fallback)
+        val all = (exact + fallback)
             .distinctBy { it.key }
             .filterNot { it.key in excludedKeys }
+        return Plan(capAttempts(all), all.size, deduped)
     }
 
     private fun labelOfLx(lx: String): String =

@@ -28,6 +28,9 @@ object OnlineSearch {
     private const val TAG = "网络搜索"
     private const val SEARCH_TIMEOUT_MS = 4_500L
 
+    /** 音源测试单平台硬超时（解析+探活）。 */
+    private const val TEST_TIMEOUT_MS = 15_000L
+
     /** 同一首歌在单个平台的候选（用于多平台挨个试播放） */
     data class Candidate(
         val source: String,
@@ -187,7 +190,15 @@ object OnlineSearch {
             lastResolveFailure = "JS 音源未启用"
             return null
         }
-        val attempts = OnlineResolve.plan(result, JsSourceHost.all(), excludedKeys)
+        val plan = OnlineResolve.planDetailed(result, JsSourceHost.all(), excludedKeys)
+        val attempts = plan.attempts
+        if (plan.dedupedScripts > 0 || plan.totalBeforeCap > attempts.size) {
+            AppLog.i(
+                TAG,
+                "竞速尝试收敛 ${result.title}：同名脚本去重 ${plan.dedupedScripts} 个，" +
+                    "尝试 ${plan.totalBeforeCap} 路截断为 ${attempts.size} 路",
+            )
+        }
         if (attempts.isEmpty()) {
             lastResolveFailure = "没有可用的 JS 音源脚本（未导入/未启用/未声明平台）"
             AppLog.w(TAG, "竞速无尝试 ${result.title}: $lastResolveFailure")
@@ -228,16 +239,32 @@ object OnlineSearch {
                 )
                 return@race null
             }
+            // 直链探活（1.4.13）：解析出 URL 不算命中，CDN 拒绝（403/过期）
+            // 的直链此前会赢下竞速、播放流失败换源后又命中同脚本其他平台
+            // 循环失败。探活通过才算命中，失败记状态码继续竞速下一路。
+            val headers = OnlinePlayback.extractHeaders(r.text)
+            val probe = DirectLinkProbe.probe(url, headers)
+            if (!probe.usable) {
+                val reason = probe.failureReason()
+                failures += "${attempt.lxSource}:$reason"
+                AppLog.w(
+                    TAG,
+                    "竞速尝试失败 ${attempt.scriptName}[${attempt.lxSource}] " +
+                        "${elapsed()}ms 原因=$reason",
+                )
+                return@race null
+            }
             AppLog.i(
                 TAG,
-                "竞速尝试成功 ${attempt.scriptName}[${attempt.lxSource}] ${elapsed()}ms",
+                "竞速尝试成功 ${attempt.scriptName}[${attempt.lxSource}] " +
+                    "${elapsed()}ms 探活HTTP ${probe.statusCode}",
             )
             ResolvedOnline(
                 url = url,
                 platformLabel = attempt.platformLabel,
                 scriptName = attempt.scriptName,
                 attemptKey = attempt.key,
-                headers = OnlinePlayback.extractHeaders(r.text),
+                headers = headers,
             )
         }
         if (winner == null) {
@@ -364,17 +391,35 @@ object OnlineSearch {
                                 }
                             }
                         }
-                        val r = withTimeoutOrNull(12_000L) {
-                            runCatching {
+                        // 硬超时（1.4.13）：脚本内同步 HTTP 阻塞时协程取消打不断，
+                        // withTimeoutOrNull 直接包 resolveMusicUrl 会等阻塞结束
+                        // （实测 44s 才返回）。放独立作用域 async，超时即报超时
+                        // 返回，后台阻塞线程不管。解析+探活一起算。
+                        val work = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).async {
+                            val r = runCatching {
                                 JsSourceHost.resolveMusicUrl(
                                     meta.content, lx, songmid, title, artist, album,
                                 )
                             }.getOrNull()
+                            val url = r?.let { OnlinePlayback.extractUrl(it.text) }
+                            when {
+                                r == null -> "解析异常"
+                                url == null -> r.note.ifBlank { "无直链" }.take(80)
+                                else -> {
+                                    // 探活：解析成功但直链被 CDN 拒绝要与解析失败区分
+                                    val probe = DirectLinkProbe.probe(
+                                        url, OnlinePlayback.extractHeaders(r.text),
+                                    )
+                                    if (probe.usable) "" else probe.failureReason()
+                                }
+                            }
                         }
+                        val failure = withTimeoutOrNull(TEST_TIMEOUT_MS) { work.await() }
+                        if (failure == null) work.cancel()
                         val status = when {
-                            r == null -> done(false, "超时")
-                            OnlinePlayback.extractUrl(r.text) != null -> done(true)
-                            else -> done(false, r.note.ifBlank { "无直链" }.take(80))
+                            failure == null -> done(false, "超时")
+                            failure.isEmpty() -> done(true)
+                            else -> done(false, failure.take(80))
                         }
                         AppLog.i(
                             TAG,

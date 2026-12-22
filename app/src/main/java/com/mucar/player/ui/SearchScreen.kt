@@ -52,7 +52,7 @@ import kotlinx.coroutines.launch
 
 /**
  * 手机端搜索页（v1 · 设计 Token 版）。
- * 顶部搜索框 + 四平台并发去重网络搜索 + 本地库过滤，体现「4源并发 · 去重」优势。
+ * 顶部搜索框 + 四平台聚合网络搜索（哪个平台能播用哪个）+ 本地库过滤。
  */
 @Composable
 fun SearchScreen(
@@ -63,6 +63,8 @@ fun SearchScreen(
     onPlayLocal: (List<Song>, Int) -> Unit,
     onPlayOnlineResults: (List<OnlineSearch.Result>, Int) -> Unit,
     onDownload: (OnlineSearch.Result) -> Unit = {},
+    /** 下载中的在线曲目 key 集合（source|songId，与 AppRoot 一致），行内显示进度圈 */
+    downloadingKeys: Set<String> = emptySet(),
     favorites: Set<Long> = emptySet(),
     onToggleFavorite: (Song) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -132,7 +134,7 @@ fun SearchScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "4源并发 · 已去重",
+                    "聚合搜索 · 哪个平台能播用哪个",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
@@ -177,7 +179,7 @@ fun SearchScreen(
             } else if (netSearched && netResults.isNotEmpty()) {
                 item {
                     Text(
-                        "网络 · ${netResults.size}",
+                        "聚合 · ${netResults.size} 首",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -199,6 +201,7 @@ fun SearchScreen(
                     NetSearchRow(
                         item = item,
                         isFavorite = onlineSong.id in favorites,
+                        downloading = "${item.source}|${item.songId}" in downloadingKeys,
                         onClick = { onPlayOnlineResults(netResults, index) },
                         onDownload = { onDownload(item) },
                         onToggleFavorite = { onToggleFavorite(onlineSong) },
@@ -241,6 +244,7 @@ private fun LocalSearchRow(song: Song, onClick: () -> Unit) {
 private fun NetSearchRow(
     item: OnlineSearch.Result,
     isFavorite: Boolean = false,
+    downloading: Boolean = false,
     onClick: () -> Unit,
     onDownload: () -> Unit = {},
     onToggleFavorite: () -> Unit = {},
@@ -257,8 +261,11 @@ private fun NetSearchRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(item.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val labels = item.platformLabels().map { it.removeSuffix("音乐") }
             Text(
-                "${item.artist} · ${item.sourceLabel} · ${formatMs(item.durationMs)}",
+                item.artist + " · " +
+                    (if (labels.size > 1) "聚合 " + labels.joinToString("/") else labels.firstOrNull().orEmpty()) +
+                    " · " + formatMs(item.durationMs),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -281,8 +288,12 @@ private fun NetSearchRow(
                 modifier = Modifier.size(22.dp),
             )
         }
-        IconButton(onClick = { onDownload() }) {
-            Icon(Icons.Rounded.Download, contentDescription = "下载到本地", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+        IconButton(onClick = { onDownload() }, enabled = !downloading) {
+            if (downloading) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            } else {
+                Icon(Icons.Rounded.Download, contentDescription = "下载到本地", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+            }
         }
         Icon(Icons.Rounded.PlayArrow, contentDescription = "播放", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
     }

@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.QueueMusic
@@ -133,6 +134,9 @@ fun NowPlayingScreen(
     onOpenEffects: () -> Unit,
     onOpenQueue: () -> Unit,
     onToggleFavorite: () -> Unit,
+    /** 当前是在线曲目时显示下载入口（歌名行圆钮 + 更多菜单） */
+    canDownload: Boolean = false,
+    onDownload: () -> Unit = {},
     onShowDetail: () -> Unit = {},
     onSleepStart: (Int) -> Unit,
     onSleepCancel: () -> Unit,
@@ -541,6 +545,7 @@ fun NowPlayingScreen(
                         )
                     }
                     item(if (isFavorite) "取消收藏" else "收藏") { onToggleFavorite() }
+                    if (canDownload) item("下载到本地") { onDownload() }
                     item("歌曲评论") {
                         scope.launch { pagerState.animateScrollToPage(3) }
                         onLoadComments()
@@ -660,6 +665,24 @@ fun NowPlayingScreen(
                         tint = if (isFavorite) MaterialTheme.colorScheme.primary else npFg,
                         modifier = Modifier.size(19.dp),
                     )
+                }
+                if (canDownload) {
+                    Spacer(Modifier.width(10.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .glassCircle(fallback = npFg.copy(alpha = 0.20f))
+                            .clip(CircleShape)
+                            .clickable(onClick = onDownload),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = "下载到本地",
+                            tint = npFg,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                 }
                 Spacer(Modifier.width(10.dp))
                 Box {

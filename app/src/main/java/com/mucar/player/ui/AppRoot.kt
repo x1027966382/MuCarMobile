@@ -536,6 +536,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 vm.playOnlineResults(results, index)
                             },
                             onDownload = { r -> downloadOnline(r) },
+                            downloadingKeys = downloadingIds.value,
                             favorites = favorites,
                             onToggleFavorite = { vm.toggleFavorite(it) },
                             modifier = Modifier.fillMaxSize(),
@@ -876,6 +877,15 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                 },
                 onOpenQueue = { showQueue = true },
                 onToggleFavorite = { current?.let { vm.toggleFavorite(it) } },
+                canDownload = current?.let {
+                    com.mucar.player.data.online.OnlineTrack.refOf(it) != null
+                } ?: false,
+                onDownload = {
+                    current?.let { song ->
+                        com.mucar.player.data.online.OnlineTrack.refOf(song)
+                            ?.let { downloadOnline(it.toResult()) }
+                    }
+                },
                 onShowDetail = { current?.let { detailSong = it } },
                 onSleepStart = { vm.startSleepTimer(it) },
                 onSleepCancel = { vm.cancelSleepTimer() },

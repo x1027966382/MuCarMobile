@@ -10,7 +10,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 在线直链解析的竞速编排（1.4.6）。
  *
  * 以前是「候选 × 脚本」双层串行：第一个脚本卡满 12s 超时才轮到下一个，
- * 点一首歌等半分钟是常事。现在按优先级排好尝试计划，每批最多 3 路并发竞速，
+ * 点一首歌等半分钟是常事。现在按优先级排好尝试计划，每批最多 4 路并发竞速（四平台精确候选同时跑，哪个能播用哪个），
  * 谁先出可用直链谁赢，其余取消；整批失败再进下一批。
  * 播放中途直链失效时，调用方把已失败的 attempt key 传进来排除，自动换源重试。
  */
@@ -36,7 +36,7 @@ data class ResolvedOnline(
 )
 
 object OnlineResolve {
-    const val RACE_WINDOW = 3
+    const val RACE_WINDOW = 4
     const val ATTEMPT_TIMEOUT_MS = 9_000L
 
     fun lxSourceOf(sourceId: String): String? = when (sourceId) {

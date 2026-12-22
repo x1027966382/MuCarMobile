@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Science
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Speed
@@ -240,6 +241,11 @@ internal fun JsSourceSection(cardColor: Color) {
     var importError by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val importScope = rememberCoroutineScope()
+    // 逐脚本音源测试：同一时间只测一个，结果按脚本 id 存
+    var testingScriptId by remember { mutableStateOf<String?>(null) }
+    var scriptTestResults by remember {
+        mutableStateOf<Map<String, List<com.mucar.player.data.online.OnlineSearch.SourceStatus>>>(emptyMap())
+    }
 
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
@@ -324,12 +330,49 @@ internal fun JsSourceSection(cardColor: Color) {
                 }) {
                     Icon(Icons.Rounded.ArrowDownward, contentDescription = "下移", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                IconButton(
+                    enabled = testingScriptId == null,
+                    onClick = {
+                        testingScriptId = meta.id
+                        scriptTestResults = scriptTestResults - meta.id
+                        importScope.launch {
+                            val results = runCatching {
+                                com.mucar.player.data.online.OnlineSearch.testScript(meta)
+                            }.getOrDefault(emptyList())
+                            scriptTestResults = scriptTestResults + (meta.id to results)
+                            testingScriptId = null
+                        }
+                    },
+                ) {
+                    Icon(Icons.Rounded.Science, contentDescription = "测试音源", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 IconButton(onClick = {
                     val next = scripts.filterNot { it.id == meta.id }
                     scripts = next
                     com.mucar.player.data.online.JsSourceHost.save(next)
                 }) {
                     Icon(Icons.Rounded.Delete, contentDescription = "删除脚本", tint = MaterialTheme.colorScheme.error)
+                }
+            }
+            if (testingScriptId == meta.id) {
+                Text(
+                    "正在逐平台实测解析直链…（会真实调用脚本接口，消耗额度）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            scriptTestResults[meta.id]?.forEach { st ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(st.label, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Text(
+                        if (st.ok) "✓ ${st.latencyMs}ms" else "✗ ${st.error}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (st.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    )
                 }
             }
             Divider()
@@ -359,8 +402,8 @@ internal fun JsSourceSection(cardColor: Color) {
         var testing by remember { mutableStateOf(false) }
         var testResults by remember { mutableStateOf<List<com.mucar.player.data.online.OnlineSearch.SourceStatus>>(emptyList()) }
         val testScope = rememberCoroutineScope()
-        ActionRow(Icons.Rounded.Speed, "检测音源连通性",
-            "测试 QQ / 网易 / 酷狗 / 酷我 搜索接口是否可用及延迟") {
+        ActionRow(Icons.Rounded.Speed, "检测搜索接口连通性",
+            "测试 QQ / 网易 / 酷狗 / 酷我 搜索接口是否可用及延迟（不测 JS 脚本，脚本点上方烧杯图标逐个实测）") {
             if (!testing) {
                 testing = true
                 testResults = emptyList()

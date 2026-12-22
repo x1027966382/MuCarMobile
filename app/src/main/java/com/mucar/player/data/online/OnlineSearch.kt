@@ -54,7 +54,49 @@ object OnlineSearch {
         val albumId: String = "",
         /** 3.4.22：同一首歌在其他平台的候选（点击播放时挨个平台试） */
         val alternates: List<Candidate> = emptyList(),
-    )
+    ) {
+        /** 聚合展示用：主平台 + 备选平台标签（去重、保序），如 [QQ音乐, 网易云音乐]。 */
+        fun platformLabels(): List<String> =
+            (listOf(source) + alternates.map { it.source })
+                .distinct()
+                .map { SourceRegistry.labelOf(it) }
+    }
+
+    /** 同名同歌手但时长差超过此值视为不同版本（Live/翻唱/伴奏），不合并。 */
+    const val GROUP_DURATION_TOLERANCE_MS = 10_000L
+
+    /**
+     * 聚合分组（纯函数，可单测）：同 normalize(标题)|normalize(歌手) 归一组，
+     * 组内保留多平台候选供竞速；但候选时长与组内主候选（组内第一个）都已知
+     * 且相差 >10s 时另起一组，避免 Live/不同版本被误合并后播错版本。
+     * 未知时长（<=0）并入该 key 的第一组。[hits] 应已按来源优先级排序，
+     * 返回的组与组内顺序均保持首次出现顺序。
+     */
+    fun groupHits(hits: List<SourceHit>): List<List<SourceHit>> {
+        val byKey = LinkedHashMap<String, MutableList<MutableList<SourceHit>>>()
+        val ordered = mutableListOf<MutableList<SourceHit>>()
+        for (h in hits) {
+            val key = OnlineStore.normalize(h.title) + "|" + OnlineStore.normalize(h.artist)
+            val subgroups = byKey.getOrPut(key) { mutableListOf() }
+            val target = if (h.durationMs <= 0L) {
+                subgroups.firstOrNull()
+            } else {
+                subgroups.firstOrNull { group ->
+                    val primaryDur = group.first().durationMs
+                    primaryDur <= 0L ||
+                        kotlin.math.abs(h.durationMs - primaryDur) <= GROUP_DURATION_TOLERANCE_MS
+                }
+            }
+            if (target != null) {
+                target.add(h)
+            } else {
+                val group = mutableListOf(h)
+                subgroups.add(group)
+                ordered.add(group)
+            }
+        }
+        return ordered
+    }
 
     /**
      * 按关键词搜索网络歌曲。四平台并发，按优先级合并去重。
@@ -76,17 +118,11 @@ object OnlineSearch {
             }.associate { it.await() }
         }
 
-        // 按来源优先级合并，同标题+歌手归为一组（保留多平台候选，播放时挨个试）
-        val groups = LinkedHashMap<String, MutableList<SourceHit>>()
-        for (src in SourceRegistry.all) {
-            val hits = outcomes[src.id] ?: continue
-            for (h in hits) {
-                val key = OnlineStore.normalize(h.title) + "|" + OnlineStore.normalize(h.artist)
-                groups.getOrPut(key) { mutableListOf() }.add(h)
-            }
-        }
+        // 按来源优先级聚合：同标题+歌手归为一组（保留多平台候选，播放时竞速，
+        // 哪个平台能播用哪个）；时长差太大的不同版本分开，见 groupHits。
+        val orderedHits = SourceRegistry.all.flatMap { outcomes[it.id] ?: emptyList() }
         val results = mutableListOf<Result>()
-        for ((_, group) in groups) {
+        for (group in groupHits(orderedHits)) {
             // 组内已按来源优先级排序（SourceRegistry 顺序），第一个是主平台
             val primary = group.first()
             val alternates = group.drop(1).map { h ->
@@ -198,4 +234,93 @@ object OnlineSearch {
             }.awaitAll()
         }
     }
+
+    /** lx 平台源中文名（音源测试展示用；四平台走 SourceRegistry，其余写死）。 */
+    private fun lxLabel(lx: String): String = when (lx) {
+        "mg" -> "咪咕音乐"
+        "qs" -> "汽水音乐"
+        "bili" -> "哔哩哔哩"
+        "joox" -> "JOOX"
+        else -> OnlineResolve.sourceIdOfLx(lx)?.let { SourceRegistry.labelOf(it) } ?: lx
+    }
+
+    /**
+     * 逐脚本实测 JS 音源（1.4.11）：先验证脚本能初始化，再对它声明的每个
+     * lx 平台源逐个真实解析一次 musicUrl，看能不能拿到直链。
+     * tx/wy/kg/kw 用聚合搜索样本（「晴天 周杰伦」）的该平台候选 id，
+     * 按 OnlineResolve 的平台 ID 规则传参；mg/qs/bili/joox 等无精确候选的
+     * 平台传空 id，让脚本自搜兜底。平台间并发，单平台上限约 12s。
+     * 注意：会真实调用脚本接口、消耗用户额度；日志只记平台与成败，
+     * 不记直链全文与密钥。
+     */
+    suspend fun testScript(meta: JsSourceHost.Meta): List<SourceStatus> =
+        withContext(Dispatchers.IO) {
+            val init = JsSourceHost.initialize(meta.content)
+            if (!init.ok) {
+                return@withContext listOf(
+                    SourceStatus(
+                        source = "init", label = "脚本初始化", ok = false, latencyMs = 0,
+                        error = init.error.ifBlank { "初始化失败" }.take(80),
+                    ),
+                )
+            }
+            val declared = init.sources.ifEmpty { meta.sources }
+            if (declared.isEmpty()) {
+                return@withContext listOf(
+                    SourceStatus("init", "脚本初始化", false, 0, "未声明平台源"),
+                )
+            }
+            // 聚合搜索样本：只搜一次，四平台候选共用
+            val sample = runCatching { search("晴天 周杰伦") }.getOrDefault(emptyList())
+            coroutineScope {
+                declared.map { lx ->
+                    async {
+                        val started = android.os.SystemClock.elapsedRealtime()
+                        fun done(ok: Boolean, error: String = "") = SourceStatus(
+                            source = lx, label = lxLabel(lx), ok = ok,
+                            latencyMs = android.os.SystemClock.elapsedRealtime() - started,
+                            error = error,
+                        )
+                        // 该平台精确候选（主候选或备选里找），ID 规则与 OnlineResolve.plan 一致
+                        val sourceId = OnlineResolve.sourceIdOfLx(lx)
+                        var songmid = ""
+                        var title = "晴天"
+                        var artist = "周杰伦"
+                        var album = ""
+                        if (sourceId != null) {
+                            for (r in sample) {
+                                val cand = (listOf(
+                                    Candidate(r.source, r.songId, r.songmid, r.durationMs),
+                                ) + r.alternates).firstOrNull { it.source == sourceId }
+                                if (cand != null) {
+                                    songmid = when (lx) {
+                                        "wy", "kw" -> cand.songId.ifBlank { cand.songmid }
+                                        else -> cand.songmid.ifBlank { cand.songId }
+                                    }
+                                    title = r.title; artist = r.artist; album = r.album
+                                    break
+                                }
+                            }
+                        }
+                        val r = withTimeoutOrNull(12_000L) {
+                            runCatching {
+                                JsSourceHost.resolveMusicUrl(
+                                    meta.content, lx, songmid, title, artist, album,
+                                )
+                            }.getOrNull()
+                        }
+                        val status = when {
+                            r == null -> done(false, "超时")
+                            OnlinePlayback.extractUrl(r.text) != null -> done(true)
+                            else -> done(false, r.note.ifBlank { "无直链" }.take(80))
+                        }
+                        AppLog.i(
+                            TAG,
+                            "音源测试 ${meta.name}[$lx] ${if (status.ok) "OK" else "失败:${status.error}"} ${status.latencyMs}ms",
+                        )
+                        status
+                    }
+                }.awaitAll()
+            }
+        }
 }

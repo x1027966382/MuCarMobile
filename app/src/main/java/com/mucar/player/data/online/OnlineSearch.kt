@@ -212,7 +212,22 @@ object OnlineSearch {
                 },
         )
         val failures = java.util.concurrent.ConcurrentLinkedQueue<String>()
-        val winner = OnlineResolve.race(attempts) { attempt ->
+        val winner = OnlineResolve.race(
+            attempts,
+            onAttemptTimeout = { attempt ->
+                // 硬超时（1.4.14）：脚本阻塞打不断，超时即记失败进下一批
+                failures += "${attempt.lxSource}:超时"
+                ScriptHealthStore.record(attempt.scriptName, ScriptHealth.Outcome.TIMEOUT)
+                AppLog.w(
+                    TAG,
+                    "竞速尝试超时 ${attempt.scriptName}[${attempt.lxSource}] " +
+                        "${OnlineResolve.ATTEMPT_TIMEOUT_MS}ms 硬超时跳过",
+                )
+            },
+            onBudgetExceeded = {
+                failures += "竞速总预算 ${OnlineResolve.RACE_BUDGET_MS / 1000}s 已用完"
+            },
+        ) { attempt ->
             val started = android.os.SystemClock.elapsedRealtime()
             fun elapsed() = android.os.SystemClock.elapsedRealtime() - started
             val r = try {
@@ -221,17 +236,24 @@ object OnlineSearch {
                     result.title, result.artist, result.album,
                 )
             } catch (e: kotlinx.coroutines.CancellationException) {
-                // 竞速超时掐断或同批已有赢家取消：记一行再抛出，不吞取消。
-                AppLog.w(
-                    TAG,
-                    "竞速尝试取消 ${attempt.scriptName}[${attempt.lxSource}] ${elapsed()}ms",
-                )
+                // 同批已有赢家/用户切歌取消：记一行再抛出，不吞取消。
+                // 硬超时后后台线程晚到的取消不记（超时已记过，避免刷屏）。
+                if (elapsed() <= OnlineResolve.ATTEMPT_TIMEOUT_MS) {
+                    AppLog.w(
+                        TAG,
+                        "竞速尝试取消 ${attempt.scriptName}[${attempt.lxSource}] ${elapsed()}ms",
+                    )
+                }
                 throw e
             }
+            // 硬超时后后台阻塞线程晚到的结果直接丢弃：超时已记失败/健康，
+            // 晚到的成功/失败不能覆盖（否则慢脚本反而刷成健康）。
+            if (elapsed() > OnlineResolve.ATTEMPT_TIMEOUT_MS) return@race null
             val url = OnlinePlayback.extractUrl(r.text)
             if (url == null) {
                 val reason = r.note.ifBlank { "无直链" }.take(80)
                 failures += "${attempt.lxSource}:$reason"
+                ScriptHealthStore.record(attempt.scriptName, ScriptHealth.Outcome.PARSE_FAIL)
                 AppLog.w(
                     TAG,
                     "竞速尝试失败 ${attempt.scriptName}[${attempt.lxSource}] " +
@@ -247,6 +269,7 @@ object OnlineSearch {
             if (!probe.usable) {
                 val reason = probe.failureReason()
                 failures += "${attempt.lxSource}:$reason"
+                ScriptHealthStore.record(attempt.scriptName, ScriptHealth.Outcome.PROBE_FAIL)
                 AppLog.w(
                     TAG,
                     "竞速尝试失败 ${attempt.scriptName}[${attempt.lxSource}] " +
@@ -254,6 +277,7 @@ object OnlineSearch {
                 )
                 return@race null
             }
+            ScriptHealthStore.record(attempt.scriptName, ScriptHealth.Outcome.SUCCESS)
             AppLog.i(
                 TAG,
                 "竞速尝试成功 ${attempt.scriptName}[${attempt.lxSource}] " +
@@ -416,6 +440,16 @@ object OnlineSearch {
                         }
                         val failure = withTimeoutOrNull(TEST_TIMEOUT_MS) { work.await() }
                         if (failure == null) work.cancel()
+                        // 健康记录与竞速共用：测试结果也影响后续竞速排序
+                        ScriptHealthStore.record(
+                            meta.name,
+                            when {
+                                failure == null -> ScriptHealth.Outcome.TIMEOUT
+                                failure.isEmpty() -> ScriptHealth.Outcome.SUCCESS
+                                failure.startsWith("直链") -> ScriptHealth.Outcome.PROBE_FAIL
+                                else -> ScriptHealth.Outcome.PARSE_FAIL
+                            },
+                        )
                         val status = when {
                             failure == null -> done(false, "超时")
                             failure.isEmpty() -> done(true)

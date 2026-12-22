@@ -1,8 +1,10 @@
 package com.mucar.player.data.online
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -10,9 +12,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 在线直链解析的竞速编排（1.4.6）。
  *
  * 以前是「候选 × 脚本」双层串行：第一个脚本卡满 12s 超时才轮到下一个，
- * 点一首歌等半分钟是常事。现在按优先级排好尝试计划，每批最多 2 路并发竞速
- * （1.4.12 从 4 路降下来：同脚本同密钥四路同时打接口易触发源站限流/排队，
- * 反而全超时；聚合语义不变，哪个平台能播用哪个，失败自动补下一路），
+ * 点一首歌等半分钟是常事。现在按健康排序+优先级排好尝试计划，每批最多
+ * 4 路并发竞速（1.4.14：单路硬超时生效后并发可控，窗口从 2 回到 4；
+ * 聚合语义不变，哪个平台能播用哪个，失败自动补下一路），
  * 谁先出可用直链谁赢，其余取消；整批失败再进下一批。
  * 播放中途直链失效时，调用方把已失败的 attempt key 传进来排除，自动换源重试。
  */
@@ -38,10 +40,11 @@ data class ResolvedOnline(
 )
 
 object OnlineResolve {
-    const val RACE_WINDOW = 2
-    // 1.4.12：与脚本超时（12s）对齐并留余量。此前 9s 比音源测试的 12s 还短，
-    // 出现「测试通过、播放不播」：测试给足时间能解析，播放竞速先把尝试掐了。
-    const val ATTEMPT_TIMEOUT_MS = 15_000L
+    const val RACE_WINDOW = 4
+    // 1.4.14：单路硬超时 12s。脚本内多 API 串行重试+宿主同步 HTTP 时协程
+    // 取消打不断，旧 withTimeoutOrNull 要等阻塞结束（实测一路跑 92s 占死
+    // 窗口）。现在每路放独立作用域，超时即记失败返回、不等阻塞线程。
+    const val ATTEMPT_TIMEOUT_MS = 12_000L
     /** 一轮竞速总预算：精确批与兜底批共享，超了不再开新批。 */
     const val RACE_BUDGET_MS = 40_000L
 
@@ -114,10 +117,15 @@ object OnlineResolve {
         result: OnlineSearch.Result,
         scripts: List<JsSourceHost.Meta>,
         excludedKeys: Set<String> = emptySet(),
+        healthRecords: Map<String, ScriptHealth.Record> = ScriptHealthStore.records(),
+        nowMs: Long = System.currentTimeMillis(),
     ): Plan {
-        val (enabled, deduped) = dedupeScripts(
+        val (dedupedScripts, deduped) = dedupeScripts(
             scripts.filter { it.enabled && it.content.isNotBlank() },
         )
+        // 健康排序（1.4.14）：近期成功过的脚本优先、连续失败的靠后，
+        // 同档保持 priority。反复失败的脚本不再占死竞速窗口。
+        val enabled = ScriptHealth.sortScripts(dedupedScripts, healthRecords, nowMs)
         if (enabled.isEmpty()) return Plan(emptyList(), 0, deduped)
 
         val mainDur = result.durationMs
@@ -183,53 +191,76 @@ object OnlineResolve {
 
     /**
      * 分批竞速：每批 [window] 路并发，首个成功即返回并取消同批其余；
-     * 单路 [timeoutMs] 超时视为失败。全部失败返回 null。
+     * 单路 [timeoutMs] 硬超时视为失败。全部失败返回 null。
      * [attempt] 抛异常/返回 null 都算失败，不中断整批。
+     *
+     * 硬超时（1.4.14）：每路尝试放独立作用域 async，批次等待用
+     * withTimeoutOrNull 封顶——脚本同步阻塞时协程取消打不断，旧写法
+     * withTimeoutOrNull 包 attempt 会等阻塞结束（一路实测 92s）。现在
+     * 超时即记失败（[onAttemptTimeout]）进下一批，后台阻塞线程不管；
+     * 整轮再套 [budgetMs] 总预算硬上限，超时直接返回 null。
+     * [onAttemptTimeout] 只在给足 [timeoutMs] 仍未完成时回调（预算截断
+     * 的半截尝试不算脚本超时，不记健康）。
      */
     suspend fun <T> race(
         attempts: List<ResolveAttempt>,
         window: Int = RACE_WINDOW,
         timeoutMs: Long = ATTEMPT_TIMEOUT_MS,
         budgetMs: Long = RACE_BUDGET_MS,
+        onAttemptTimeout: (ResolveAttempt) -> Unit = {},
+        onBudgetExceeded: () -> Unit = {},
         attempt: suspend (ResolveAttempt) -> T?,
     ): Pair<ResolveAttempt, T>? {
         if (attempts.isEmpty()) return null
         val batchSize = window.coerceAtLeast(1)
         val deadlineNs = System.nanoTime() + budgetMs * 1_000_000L
-        for (batch in attempts.chunked(batchSize)) {
-            val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
-            if (remainingMs <= 0L) break
-            val batchTimeoutMs = minOf(timeoutMs, remainingMs)
-            val winner = coroutineScope {
-                val deferreds = batch.map { a ->
-                    async {
-                        val value = try {
-                            withTimeoutOrNull(batchTimeoutMs) { attempt(a) }
-                        } catch (e: CancellationException) {
-                            throw e
+        val winner = withTimeoutOrNull(budgetMs) {
+            var found: Pair<ResolveAttempt, T>? = null
+            for (batch in attempts.chunked(batchSize)) {
+                val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
+                if (remainingMs <= 0L) break
+                val batchTimeoutMs = minOf(timeoutMs, remainingMs)
+                // 独立作用域：阻塞的脚本线程不拖住竞速等待
+                val works = batch.map { a ->
+                    a to CoroutineScope(SupervisorJob() + Dispatchers.IO).async {
+                        try {
+                            attempt(a)
+                        } catch (_: CancellationException) {
+                            null
                         } catch (_: Throwable) {
                             null
                         }
-                        if (value != null) a to value else null
                     }
                 }
                 try {
-                    var remaining = deferreds.toMutableList()
-                    var found: Pair<ResolveAttempt, T>? = null
-                    while (remaining.isNotEmpty() && found == null) {
-                        val done = select {
-                            remaining.forEach { d -> d.onAwait { d to it } }
+                    var remaining = works.toMutableList()
+                    val batchWinner = withTimeoutOrNull(batchTimeoutMs) {
+                        var w: Pair<ResolveAttempt, T>? = null
+                        while (remaining.isNotEmpty() && w == null) {
+                            val done = select {
+                                remaining.forEach { (a, d) -> d.onAwait { a to it } }
+                            }
+                            remaining.removeAll { it.first === done.first }
+                            val value = done.second
+                            if (value != null) w = done.first to value
                         }
-                        remaining.remove(done.first)
-                        found = done.second
+                        w
                     }
-                    found
+                    if (batchWinner != null) {
+                        found = batchWinner
+                        break
+                    }
+                    // 批次等待超时且还有未完成的路：给足 timeoutMs 的记硬超时失败
+                    if (remaining.isNotEmpty() && batchTimeoutMs >= timeoutMs) {
+                        remaining.forEach { (a, _) -> onAttemptTimeout(a) }
+                    }
                 } finally {
-                    deferreds.forEach { it.cancel() }
+                    works.forEach { (_, d) -> d.cancel() }
                 }
             }
-            if (winner != null) return winner
+            found
         }
-        return null
+        if (winner == null && System.nanoTime() >= deadlineNs) onBudgetExceeded()
+        return winner
     }
 }

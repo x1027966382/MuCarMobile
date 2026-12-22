@@ -405,8 +405,34 @@ internal fun MainViewModel.ensureOnlineResolved(
         }
         return
     }
-    if (index == _index.value) _onlineStatus.value = "正在解析在线地址（多源竞速）..."
-    viewModelScope.launch {
+    val isCurrent = index == _index.value
+    if (isCurrent) _onlineStatus.value = "正在解析在线地址（多源竞速）..."
+    // 取消旧竞速（1.4.14）：当前曲目的新解析取消上一首未完成的当前竞速
+    // 与旧预热；预热只取消旧预热，不动当前。连同单飞 Deferred 一起取消，
+    // 旧竞速真正停下，不与新歌抢脚本/网络资源。
+    if (isCurrent) {
+        if (onlineResolveUri != song.uri) {
+            onlineResolveJob?.cancel()
+            onlineResolveUri?.let {
+                com.mucar.player.data.online.OnlineUrlCache.cancelResolve(it)
+            }
+        }
+        onlinePrewarmWaitJob?.cancel()
+        if (onlinePrewarmUri != song.uri) {
+            onlinePrewarmJob?.cancel()
+            onlinePrewarmUri?.let {
+                com.mucar.player.data.online.OnlineUrlCache.cancelResolve(it)
+            }
+            onlinePrewarmJob = null
+            onlinePrewarmUri = null
+        }
+    } else if (onlinePrewarmUri != song.uri) {
+        onlinePrewarmJob?.cancel()
+        onlinePrewarmUri?.let {
+            com.mucar.player.data.online.OnlineUrlCache.cancelResolve(it)
+        }
+    }
+    val job = viewModelScope.launch {
         val resolved = com.mucar.player.data.online.OnlineUrlCache.resolve(ref)
         if (_queue.value.getOrNull(_index.value)?.id != song.id) return@launch
         if (resolved == null) {
@@ -419,6 +445,13 @@ internal fun MainViewModel.ensureOnlineResolved(
             _onlineStatus.value = "在线播放 · ${resolved.platformLabel} · ${resolved.scriptName}"
             record("在线播放: ${song.title} 已连接(${resolved.scriptName}/${resolved.platformLabel})")
         }
+    }
+    if (isCurrent) {
+        onlineResolveJob = job
+        onlineResolveUri = song.uri
+    } else {
+        onlinePrewarmJob = job
+        onlinePrewarmUri = song.uri
     }
 }
 
@@ -441,7 +474,8 @@ internal fun MainViewModel.preResolveOnlineAround(index: Int) {
         ensureOnlineResolved(index + 1, autoPlayAfter = false)
         return
     }
-    viewModelScope.launch {
+    onlinePrewarmWaitJob?.cancel()
+    onlinePrewarmWaitJob = viewModelScope.launch {
         // 与当前曲目的解析共用单飞，等它落定再预热下一首
         com.mucar.player.data.online.OnlineUrlCache.resolve(currentRef)
         if (_queue.value.getOrNull(index)?.id == current.id) {

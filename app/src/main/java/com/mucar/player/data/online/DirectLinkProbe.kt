@@ -16,7 +16,7 @@ import java.net.URL
  */
 object DirectLinkProbe {
 
-    const val PROBE_TIMEOUT_MS = 5_000
+    const val PROBE_TIMEOUT_MS = 4_000
 
     data class Result(
         val usable: Boolean,

@@ -44,26 +44,44 @@ object OnlineUrlCache {
 
     fun isResolved(uri: String): Boolean = peek(uri) != null
 
-    /** 异步预热（切歌前/入队时调用），与 loader 线程共用同一单飞。 */
+    /**
+     * 异步预热（切歌前/入队时调用），与 loader 线程共用同一单飞。
+     * 单飞 Deferred 若已被取消（用户切歌取消旧竞速），清掉重建，
+     * 不能让后续同歌拿到已取消的 Deferred 直接失败。
+     */
     suspend fun resolve(ref: OnlineTrackRef): ResolvedOnline? {
         val uri = OnlineTrack.encode(ref)
         peek(uri)?.let { return it }
-        val deferred = inFlight.computeIfAbsent(uri) {
-            scope.async {
-                try {
-                    val excludedKeys = excluded[uri]?.toSet() ?: emptySet()
-                    val resolved = OnlineSearch.resolveDetailed(ref.toResult(), excludedKeys)
-                    if (resolved != null) {
-                        cache[uri] = Entry(resolved, System.currentTimeMillis())
-                        OnlineHeaders.put(resolved.url, resolved.headers)
+        while (true) {
+            val deferred = inFlight.computeIfAbsent(uri) {
+                lateinit var self: Deferred<ResolvedOnline?>
+                self = scope.async {
+                    try {
+                        val excludedKeys = excluded[uri]?.toSet() ?: emptySet()
+                        val resolved = OnlineSearch.resolveDetailed(ref.toResult(), excludedKeys)
+                        if (resolved != null) {
+                            cache[uri] = Entry(resolved, System.currentTimeMillis())
+                            OnlineHeaders.put(resolved.url, resolved.headers)
+                        }
+                        resolved
+                    } finally {
+                        // 只移除自己：被取消后重建的新 Deferred 不能被旧的 finally 误删
+                        inFlight.remove(uri, self)
                     }
-                    resolved
-                } finally {
-                    inFlight.remove(uri)
                 }
+                self
             }
+            if (!deferred.isCancelled) return deferred.await()
+            inFlight.remove(uri, deferred)
         }
-        return deferred.await()
+    }
+
+    /**
+     * 取消某首歌未完成的解析（用户切歌/点新歌时调用）：移除单飞并取消，
+     * 旧竞速不再与新歌抢资源。已解析缓存不受影响。
+     */
+    fun cancelResolve(uri: String) {
+        inFlight.remove(uri)?.cancel()
     }
 
     /** loader 线程阻塞解析；失败抛 IOException 让播放器走错误换源。 */

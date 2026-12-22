@@ -105,6 +105,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     internal val onlineRetryCounts = java.util.concurrent.ConcurrentHashMap<Long, Int>()
     internal var onlineConsecutiveFailures = 0
 
+    // 在线解析协程跟踪（1.4.14）：切歌/点新歌取消上一首未完成的竞速，
+    // 多首歌竞速不再并发抢资源。当前曲目与预热下一首分开记，
+    // 预热不取消当前，当前的新解析取消旧预热。
+    internal var onlineResolveJob: Job? = null
+    internal var onlineResolveUri: String? = null
+    internal var onlinePrewarmJob: Job? = null
+    internal var onlinePrewarmUri: String? = null
+    internal var onlinePrewarmWaitJob: Job? = null
+
     internal val _position = MutableStateFlow(0L)
     val position: StateFlow<Long> = _position.asStateFlow()
 

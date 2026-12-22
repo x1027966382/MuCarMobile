@@ -4,37 +4,11 @@ import com.mucar.player.audio.AutoMixStrength
 import com.mucar.player.data.PlaybackDefaults
 
 /**
- * 设置页打磨的纯逻辑（无 Android 依赖，可单测）：
- * 最近使用、列表行当前值、各分区默认值判定、版本比较与更新日志、
+ * 设置页纯逻辑（无 Android 依赖，可单测）：
+ * 搜索结果当前值、默认值判定、版本比较与更新日志、
  * GitHub Release JSON 解析、下载批量选择。
  * 实际持久化/联网/删文件在 Prefs / SettingsAbout / OnlineDownloader。
  */
-
-// ---------- 最近使用 ----------
-
-/**
- * 最近改动/打开过的设置项（anchor 列表，最近在前）。
- * 只保留仍存在于搜索索引的 anchor，旧版本残留或手改数据自动过滤。
- */
-object SettingsRecent {
-
-    const val MAX = 5
-
-    fun parse(raw: String?, validAnchors: Set<String>): List<String> =
-        raw.orEmpty().split(",")
-            .map { it.trim() }
-            .filter { it in validAnchors }
-            .distinct()
-            .take(MAX)
-
-    fun serialize(anchors: List<String>): String = anchors.joinToString(",")
-
-    /** 记录一次使用：移到最前、去重、截断；未知 anchor 原样返回。 */
-    fun push(current: List<String>, anchor: String, validAnchors: Set<String>): List<String> {
-        if (anchor !in validAnchors) return current
-        return (listOf(anchor) + current.filter { it != anchor }).take(MAX)
-    }
-}
 
 // ---------- 列表行当前值 ----------
 
@@ -70,23 +44,11 @@ object SettingsValues {
     fun subsonicPageSizeLabel(size: Int): String =
         if (size <= 0) "自动" else "每页 $size 首"
 
-    // 设置首页分类行右侧摘要
-    fun appearanceSummary(state: SettingsState, glassEnabled: Boolean): String =
-        "纯黑 · 取色${onOff(state.dynamicColor)} · 玻璃${onOff(glassEnabled)}"
-
-    fun playbackSummary(state: SettingsState): String = transitionLabel(state)
-
-    fun lyricsSummary(state: SettingsState): String =
-        "锁屏歌词${onOff(state.lyricReplaceArtist)} · 浮动${onOff(state.floatingLyrics)}"
-
-    fun librarySummary(state: SettingsState, jsEnabled: Boolean): String =
-        "在线补全${onOff(state.onlineEnabled)} · JS 音源${onOff(jsEnabled)}"
-
-    fun networkSummary(state: SettingsState): String =
+    private fun networkSummary(state: SettingsState): String =
         if (state.subsonicServers.isEmpty()) "未添加服务器"
         else "${state.subsonicServers.size} 台服务器"
 
-    /** 单个设置项的当前值（搜索结果 / 最近使用行右侧）。 */
+    /** 单个设置项的当前值（搜索结果行右侧）。 */
     fun valueFor(
         anchor: String,
         state: SettingsState,
@@ -112,14 +74,11 @@ object SettingsValues {
             if (state.sleepTimerDefault == 0) "关" else "${state.sleepTimerDefault} 分钟"
         "playback.speedDefault" -> PlaybackDefaults.speedLabel(state.playbackSpeedDefault)
         "lyrics.floating" -> onOff(state.floatingLyrics)
-        "lyrics.lockscreenNav" -> "锁屏${onOff(state.lyricReplaceArtist)}"
-        "lyrics.notificationNav" -> "超级岛${onOff(state.focusNotification)}"
         "lockscreen.inNotification" -> onOff(state.lyricInNotification)
         "lockscreen.replaceArtist" -> onOff(state.lyricReplaceArtist)
         "lockscreen.toBluetooth" -> onOff(state.lyricToBluetooth)
         "lockscreen.btPriority" -> onOff(state.lyricLockscreenPriorityOnBluetooth)
         "notification.focus" -> onOff(state.focusNotification)
-        "library.onlineNav" -> onOff(state.onlineEnabled)
         "library.jsNav" -> onOff(jsEnabled)
         "online.enabled" -> onOff(state.onlineEnabled)
         "online.autoLyrics" -> onOff(state.onlineAutoLyrics)
@@ -135,35 +94,17 @@ object SettingsValues {
 // ---------- 分区重置默认值 ----------
 
 /**
- * 可重置的设置分区。重置只恢复偏好开关/数值，绝不删数据：
+ * 统一重置覆盖的设置分区。重置只恢复偏好开关/数值，绝不删数据：
  * 歌曲、歌单、收藏、下载、服务器、JS 脚本、缓存、音效自定义档案都不动。
  * 默认值与 Prefs 各属性的默认值保持一致，改默认时两边一起改。
  */
-enum class SettingsResetSection(
-    val title: String,
-    val anchor: String,
-    val retainedNote: String,
-) {
-    Appearance(
-        "外观", "reset.appearance",
-        "封面动态取色、玻璃质感、歌词填色、首页天气恢复默认。",
-    ),
-    Playback(
-        "播放", "reset.playback",
-        "恢复播放、耳机蓝牙、衔接与智能混音、睡眠与倍速默认恢复默认；音效预设不重置。",
-    ),
-    Lyrics(
-        "歌词与通知", "reset.lyrics",
-        "浮动歌词、锁屏/通知/蓝牙歌词、超级岛恢复默认；歌词文件与偏移不动。",
-    ),
-    Library(
-        "媒体库", "reset.library",
-        "在线补全三个开关恢复默认；JS 音源脚本与启用状态、曲库数据不动。",
-    ),
-    Network(
-        "网络与存储", "reset.network",
-        "Navidrome 每页条数恢复自动；服务器、缓存与已下载歌曲不动。",
-    ),
+enum class SettingsResetSection(val title: String) {
+    Appearance("外观与首页"),
+    Playback("播放与音效"),
+    Lyrics("歌词与通知"),
+    Library("媒体库与在线"),
+    Network("网络与存储"),
+
 }
 
 object SettingsDefaults {
@@ -236,6 +177,10 @@ object SettingsDefaults {
         SettingsResetSection.Network ->
             state.subsonicPageSize == SUBSONIC_PAGE_SIZE
     }
+    /** 全部设置是否已经都是默认值（统一重置行据此显示「已是默认」）。 */
+    fun isAllAtDefaults(state: SettingsState, glassEnabled: Boolean): Boolean =
+        SettingsResetSection.entries.all { isAtDefaults(it, state, glassEnabled) }
+
 }
 
 // ---------- 版本比较 / 检查更新 ----------
@@ -362,6 +307,15 @@ data class ChangelogEntry(
 object Changelog {
 
     val entries: List<ChangelogEntry> = listOf(
+        ChangelogEntry(
+            "1.4.8", "设置页重排",
+            listOf(
+                "设置收拢为六个分类，删掉最近使用与冗长摘要，功能一个不删",
+                "锁屏、通知、超级岛与在线补全改为同页分区，不再层层点进去",
+                "音效行直达音效页，Navidrome 每页条数可在设置里直接选",
+                "恢复默认合并为一个统一入口，静态说明行与选项挤屏一并清理",
+            ),
+        ),
         ChangelogEntry(
             "1.4.7", "修复内存溢出崩溃",
             listOf(

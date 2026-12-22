@@ -87,7 +87,7 @@ import com.mucar.player.ui.theme.MToken
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-/** 设置 · 外观：固定纯黑、封面取色、玻璃质感、歌词填色、首页天气。 */
+/** 设置 · 外观与首页：封面取色、玻璃质感、歌词填色、首页天气。 */
 
 @Composable
 internal fun SettingsAppearanceSection(state: SettingsState, events: SettingsEvents) {
@@ -95,26 +95,6 @@ internal fun SettingsAppearanceSection(state: SettingsState, events: SettingsEve
     val card = MaterialTheme.colorScheme.surface
     val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     var glassEnabled by remember { mutableStateOf(GlassConfig.enabled(ctx)) }
-    val recordRecent = LocalSettingsRecentRecorder.current
-    SectionHeader("主题")
-    SettingsCard(cardColor = card) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("外观颜色", style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onBackground)
-                Text("固定纯黑（AMOLED 省电），不再提供其它主题选项",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Spacer(Modifier.width(12.dp))
-            Text("纯黑", style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-        }
-    }
-
     SectionHeader("界面")
     SettingsCard(cardColor = card) {
         if (dynamicSupported) {
@@ -152,7 +132,7 @@ internal fun SettingsAppearanceSection(state: SettingsState, events: SettingsEve
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            SettingsChipRow {
                 LyricAccentColors.forEachIndexed { i, c ->
                     val selected = state.lyricsColor == i
                     Box(
@@ -166,10 +146,7 @@ internal fun SettingsAppearanceSection(state: SettingsState, events: SettingsEve
                                 else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
                                 shape = CircleShape,
                             )
-                            .clickable {
-                                recordRecent("appearance.lyricsColor")
-                                events.onLyricsColor(i)
-                            },
+                            .clickable { events.onLyricsColor(i) },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (selected) {
@@ -229,14 +206,5 @@ internal fun SettingsAppearanceSection(state: SettingsState, events: SettingsEve
         }
     }
 
-    SettingsResetCard(
-        section = SettingsResetSection.Appearance,
-        state = state,
-        events = events,
-        glassEnabled = glassEnabled,
-        onResetGlass = {
-            glassEnabled = it
-            GlassConfig.setEnabled(ctx, it)
-        },
-    )
+
 }

@@ -87,12 +87,15 @@ import com.mucar.player.ui.theme.MToken
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-/** 设置 · 播放：启动恢复、耳机/蓝牙、歌曲衔接（交叉淡化/智能混音）、音频输出。 */
+/** 设置 · 播放与音效：启动恢复、耳机/蓝牙、歌曲衔接、睡眠倍速、音效入口。 */
 
 @Composable
-internal fun SettingsPlaybackSection(state: SettingsState, events: SettingsEvents) {
+internal fun SettingsPlaybackSection(
+    state: SettingsState,
+    events: SettingsEvents,
+    onOpenEffects: () -> Unit,
+) {
     val card = MaterialTheme.colorScheme.surface
-    val recordRecent = LocalSettingsRecentRecorder.current
     SectionHeader("启动")
     SettingsCard(cardColor = card) {
         ToggleRow(
@@ -160,22 +163,21 @@ internal fun SettingsPlaybackSection(state: SettingsState, events: SettingsEvent
                 )
             }
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsChipRow {
                 ModeChip("直接切换", state.transitionMode == 0) {
-                    recordRecent("playback.transition"); events.onTransitionMode(0)
+                    events.onTransitionMode(0)
                 }
                 ModeChip("淡出淡入", state.transitionMode == 1) {
-                    recordRecent("playback.transition"); events.onTransitionMode(1)
+                    events.onTransitionMode(1)
                 }
                 ModeChip("混音衔接", state.transitionMode == 2) {
-                    recordRecent("playback.transition"); events.onTransitionMode(2)
+                    events.onTransitionMode(2)
                 }
             }
             if (state.transitionMode != 0) {
                 Slider(
                     value = state.crossfadeSeconds.toFloat(),
                     onValueChange = { events.onCrossfadeSeconds(it.roundToInt()) },
-                    onValueChangeFinished = { recordRecent("playback.transition") },
                     valueRange = 1f..12f,
                     steps = 10,
                     modifier = Modifier.fillMaxWidth(),
@@ -252,17 +254,14 @@ internal fun SettingsPlaybackSection(state: SettingsState, events: SettingsEvent
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SettingsChipRow {
                             ModeChip("轻柔", state.autoMixStrength == 0) {
-                                recordRecent("playback.autoMixStrength")
                                 events.onAutoMixStrength(0)
                             }
                             ModeChip("标准", state.autoMixStrength == 1) {
-                                recordRecent("playback.autoMixStrength")
                                 events.onAutoMixStrength(1)
                             }
                             ModeChip("强劲", state.autoMixStrength == 2) {
-                                recordRecent("playback.autoMixStrength")
                                 events.onAutoMixStrength(2)
                             }
                         }
@@ -295,13 +294,12 @@ internal fun SettingsPlaybackSection(state: SettingsState, events: SettingsEvent
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsChipRow {
                 com.mucar.player.data.PlaybackDefaults.SLEEP_OPTIONS_MINUTES.forEach { min ->
                     ModeChip(
                         label = if (min == 0) "关" else "${min}分",
                         selected = state.sleepTimerDefault == min,
                     ) {
-                        recordRecent("playback.sleepDefault")
                         events.onSleepTimerDefault(min)
                     }
                 }
@@ -327,13 +325,12 @@ internal fun SettingsPlaybackSection(state: SettingsState, events: SettingsEvent
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsChipRow {
                 com.mucar.player.data.PlaybackDefaults.SPEED_OPTIONS.forEach { speed ->
                     ModeChip(
                         label = com.mucar.player.data.PlaybackDefaults.speedLabel(speed),
                         selected = state.playbackSpeedDefault == speed,
                     ) {
-                        recordRecent("playback.speedDefault")
                         events.onPlaybackSpeedDefault(speed)
                     }
                 }
@@ -343,37 +340,13 @@ internal fun SettingsPlaybackSection(state: SettingsState, events: SettingsEvent
 
     SectionHeader("音效")
     SettingsCard(cardColor = card) {
-        Row(
-            modifier = Modifier.fillMaxWidth().settingsAnchor("playback.effectPreset")
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("音效预设", style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onBackground)
-                Text("当前预设；在播放页打开音效面板切换与调节",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Spacer(Modifier.width(10.dp))
-            SettingsValueText(SettingsValues.effectPresetLabel(state))
-        }
-    }
-
-    SectionHeader("音频输出")
-    SettingsCard(cardColor = card) {
-        Text("音频输出链路：int16 PCM + 应用内处理器链",
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-        Text(
-            "固定关闭 32bit 浮点输出：Media3 1.5.1 在 float 输出下会整条跳过" +
-                "应用内音频处理器链，导致渐变对所有 24bit / Hi-Res 曲目失效。" +
-                "现在所有曲目统一走 int16 链路，渐变与 192kHz 降采样都能生效。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        NavRow(
+            icon = Icons.Rounded.GraphicEq,
+            title = "音效预设",
+            subtitle = "打开音效页切换预设、调节 EQ 与响度均衡",
+            value = SettingsValues.effectPresetLabel(state),
+            anchor = "playback.effectPreset",
+            onClick = onOpenEffects,
         )
     }
-
-    SettingsResetCard(SettingsResetSection.Playback, state, events)
 }

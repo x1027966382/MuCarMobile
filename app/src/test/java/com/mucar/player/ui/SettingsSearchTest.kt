@@ -32,10 +32,28 @@ class SettingsSearchTest {
             SettingsPage.Network,
             SettingsSearch.search("navidrome").first().page,
         )
-        // 子页条目指向子页本身（跳转时经父页入栈）
+        // 锁屏/通知已扁平化到歌词与通知页，不再有二级子页
         assertEquals(
-            SettingsPage.Lockscreen,
+            SettingsPage.Lyrics,
             SettingsSearch.search("锁屏显示歌词").first().page,
+        )
+        assertEquals(
+            SettingsPage.Lyrics,
+            SettingsSearch.search("超级岛").first().page,
+        )
+        // 在线补全已扁平化到媒体库与在线页；JS 脚本仍是子页
+        assertEquals(
+            SettingsPage.Library,
+            SettingsSearch.search("允许联网补全").first().page,
+        )
+        assertEquals(
+            SettingsPage.JsSource,
+            SettingsSearch.search("启用 JS 音源").first().page,
+        )
+        // 恢复默认只有一个统一入口
+        assertEquals(
+            listOf("reset.all"),
+            SettingsSearch.entries.map { it.anchor }.filter { it.startsWith("reset.") },
         )
     }
 

@@ -113,16 +113,9 @@ internal fun SettingsNetworkSection(state: SettingsState, events: SettingsEvents
     }
     SectionHeader("Navidrome 音乐库")
     SettingsCard(cardColor = card) {
-        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Text("在 NAS 上用 Docker 部署 Navidrome，把音乐目录交给它管理。填它的地址与账号即可直连播放。地址支持局域网 IP，也支持公网域名加端口（如 http://music.example.com:4533），不限局域网。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-    SettingsCard(cardColor = card) {
         if (state.subsonicServers.isEmpty()) {
             Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
-                Text("未添加服务器。", style = MaterialTheme.typography.bodySmall,
+                Text("未添加服务器。填 NAS 上 Navidrome 的地址与账号即可直连播放，支持局域网 IP 与公网域名。", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
@@ -180,26 +173,37 @@ internal fun SettingsNetworkSection(state: SettingsState, events: SettingsEvents
     }
 
     SettingsCard(cardColor = card) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth().settingsAnchor("network.pageSize")
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Navidrome 每页条数", style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onBackground)
-                Text("在 Navidrome 浏览页调整；自动 = 按网络快慢动态决定",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Navidrome 每页条数", style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onBackground)
+                    Text("自动 = 按网络快慢动态决定；改动后下次打开浏览页生效",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.width(10.dp))
+                SettingsValueText(SettingsValues.subsonicPageSizeLabel(state.subsonicPageSize))
             }
-            Spacer(Modifier.width(10.dp))
-            SettingsValueText(SettingsValues.subsonicPageSizeLabel(state.subsonicPageSize))
+            Spacer(Modifier.height(10.dp))
+            SettingsChipRow {
+                listOf(0, 50, 100, 200).forEach { size ->
+                    ModeChip(
+                        label = if (size == 0) "自动" else "$size 首",
+                        selected = state.subsonicPageSize == size,
+                    ) {
+                        events.onSubsonicPageSize(size)
+                    }
+                }
+            }
         }
     }
 
     CacheManagementSection(card, events)
 
-    SettingsResetCard(SettingsResetSection.Network, state, events)
 
 if (showSubsonicDialog) {
     AlertDialog(
@@ -256,7 +260,6 @@ if (showSubsonicDialog) {
 internal fun CacheManagementSection(card: Color, events: SettingsEvents) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val recordRecent = LocalSettingsRecentRecorder.current
     var stats by remember { mutableStateOf<List<com.mucar.player.data.CacheStat>?>(null) }
     var downloads by remember {
         mutableStateOf<List<com.mucar.player.data.online.OnlineDownloader.DownloadedEntry>?>(null)
@@ -426,7 +429,6 @@ internal fun CacheManagementSection(card: Color, events: SettingsEvents) {
                         TextButton(
                             enabled = !busy && selected.isNotEmpty(),
                             onClick = {
-                                recordRecent("network.downloads")
                                 confirmDeleteDownloads = true
                             },
                         ) {

@@ -226,6 +226,8 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     /** 从播放页/覆盖页返回时应回到的主 tab（首页或曲库） */
     var mainTab by remember { mutableStateOf(Route.Home) }
     var overlayReturn by remember { mutableStateOf(Route.Home) }
+    // 音效页可从曲库/播放页/设置进入，返回目标单独记，避免覆盖设置页自己的返回目标
+    var effectsReturn by remember { mutableStateOf(Route.Home) }
     var showQueue by remember { mutableStateOf(false) }
     var detailSong by remember { mutableStateOf<com.mucar.player.data.Song?>(null) }
     // Navidrome 浏览器：服务器 id + 层级 path + 当前条目 + 加载态
@@ -377,7 +379,8 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     BackHandler(enabled = !(route == Route.Home || route == Route.Library) || showQueue) {
         if (showQueue) showQueue = false
         else when (route) {
-            Route.Settings, Route.Effects -> route = overlayReturn
+            Route.Settings -> route = overlayReturn
+            Route.Effects -> route = effectsReturn
             Route.Search -> route = mainTab
             Route.Player -> route = mainTab
             Route.SubsonicBrowse -> {
@@ -553,7 +556,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                     vm.play(list, index)
                                 },
                                 onOpenEffects = {
-                                    overlayReturn = route
+                                    effectsReturn = route
                                     route = Route.Effects
                                 },
                                 onOpenSettings = {
@@ -658,6 +661,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 onCancelBatchFill = { vm.cancelBatchFill() },
                                 onSubsonicPageSize = { vm.setSubsonicPageSize(it) },
                             ),
+                            onOpenEffects = {
+                                effectsReturn = Route.Settings
+                                route = Route.Effects
+                            },
                             onBack = {
                                 route = overlayReturn
                                 if (overlayReturn == Route.Home || overlayReturn == Route.Library) {
@@ -848,7 +855,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                 onToggleShuffle = { vm.toggleShuffle() },
                 onCycleRepeat = { vm.cycleRepeat() },
                 onOpenEffects = {
-                    overlayReturn = Route.Player
+                    effectsReturn = Route.Player
                     route = Route.Effects
                 },
                 onOpenQueue = { showQueue = true },
@@ -888,7 +895,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                 onDeleteCustom = { vm.deleteCustomEffect(it) },
                 onImportJson = { vm.importEffectProfiles(it) },
                 onExportJson = { vm.exportEffectJson() },
-                onBack = { route = overlayReturn },
+                onBack = { route = effectsReturn },
             )
 
             Route.Settings -> Unit // 设置已是主 tab，此分支不可达

@@ -87,10 +87,10 @@ import com.mucar.player.ui.theme.MToken
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-/** 设置 · 歌词与通知：歌词状态/浮动歌词，及锁屏通知歌词、通知与超级岛子页。 */
+/** 设置 · 歌词与通知：浮动歌词、锁屏/通知歌词、通知与超级岛同页分区。 */
 
 @Composable
-internal fun SettingsLyricsSection(state: SettingsState, events: SettingsEvents, onOpenLockscreen: () -> Unit, onOpenNotification: () -> Unit) {
+internal fun SettingsLyricsSection(state: SettingsState, events: SettingsEvents) {
     val ctx = LocalContext.current
     val card = MaterialTheme.colorScheme.surface
     var lyricsStatus by remember { mutableStateOf<String?>(null) }
@@ -143,20 +143,9 @@ internal fun SettingsLyricsSection(state: SettingsState, events: SettingsEvents,
         )
     }
 
-    SectionHeader("锁屏与通知")
-    SettingsCard(cardColor = card) {
-        NavRow(Icons.Rounded.Lock, "锁屏 / 通知歌词",
-            "通知栏、锁屏、蓝牙设备的歌词显示位置",
-            value = SettingsValues.valueFor("lyrics.lockscreenNav", state, true, false, ""),
-            anchor = "lyrics.lockscreenNav") {
-            onOpenLockscreen()
-        }
-        Divider()
-        NavRow(Icons.Rounded.Notifications, "通知与超级岛",
-            "通知自检 · 测试通知 · 小米焦点通知",
-            value = SettingsValues.valueFor("lyrics.notificationNav", state, true, false, ""),
-            anchor = "lyrics.notificationNav") { onOpenNotification() }
-    }
+    SettingsLockscreenSection(state, events)
+
+    SettingsNotificationSection(state, events)
 
     SettingsCard(cardColor = card) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
@@ -175,7 +164,6 @@ internal fun SettingsLyricsSection(state: SettingsState, events: SettingsEvents,
         }
     }
 
-    SettingsResetCard(SettingsResetSection.Lyrics, state, events)
 
     lyricsStatus?.let { text ->
         InfoDialog(title = "歌词状态", text = text, onClose = { lyricsStatus = null }, ctx = ctx, label = "MuMusic lyrics")
@@ -185,7 +173,7 @@ internal fun SettingsLyricsSection(state: SettingsState, events: SettingsEvents,
 @Composable
 internal fun SettingsLockscreenSection(state: SettingsState, events: SettingsEvents) {
     val card = MaterialTheme.colorScheme.surface
-    SectionHeader("显示到通知栏 / 锁屏")
+    SectionHeader("锁屏与通知歌词")
     SettingsCard(cardColor = card) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
             Text("系统播放界面只有'标题 / 歌手 / 专辑'三个文字位，没有专门的歌词字段。" +
@@ -213,7 +201,7 @@ internal fun SettingsNotificationSection(state: SettingsState, events: SettingsE
     val ctx = LocalContext.current
     val card = MaterialTheme.colorScheme.surface
     var notifStatus by remember { mutableStateOf<String?>(null) }
-    SectionHeader("通知栏 / 锁屏 / 超级岛")
+    SectionHeader("通知与超级岛")
     SettingsCard(cardColor = card) {
         ActionRow(Icons.Rounded.Info, "通知自检",
             "通知栏、锁屏没有播放条时，先看这里", anchor = "notification.selfCheck") { notifStatus = events.onNotificationStatus() }

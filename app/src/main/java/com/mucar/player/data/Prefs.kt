@@ -46,11 +46,6 @@ object Prefs {
         if (ready) sp.edit().remove(key).apply()
     }
 
-    /** 设置页最近使用 anchor 列表（逗号拼接，解析/过滤见 ui.SettingsRecent）。 */
-    var recentSettingsAnchorsRaw: String
-        get() = if (ready) sp.getString("settingsRecentAnchors", "") ?: "" else ""
-        set(value) { if (ready) sp.edit().putString("settingsRecentAnchors", value).apply() }
-
     // ---------- 收藏 ----------
 
     fun favoriteIds(): Set<Long> {

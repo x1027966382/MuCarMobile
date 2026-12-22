@@ -14,13 +14,13 @@ class SettingsNavTest {
         assertEquals(SettingsPage.Root, SettingsNav.current(stack))
         assertFalse(SettingsNav.canPop(stack))
 
-        stack = SettingsNav.push(stack, SettingsPage.Lyrics)
-        stack = SettingsNav.push(stack, SettingsPage.Lockscreen)
-        assertEquals(SettingsPage.Lockscreen, SettingsNav.current(stack))
+        stack = SettingsNav.push(stack, SettingsPage.Library)
+        stack = SettingsNav.push(stack, SettingsPage.JsSource)
+        assertEquals(SettingsPage.JsSource, SettingsNav.current(stack))
         assertTrue(SettingsNav.canPop(stack))
 
         stack = SettingsNav.pop(stack)
-        assertEquals(SettingsPage.Lyrics, SettingsNav.current(stack))
+        assertEquals(SettingsPage.Library, SettingsNav.current(stack))
         stack = SettingsNav.pop(stack)
         assertEquals(SettingsPage.Root, SettingsNav.current(stack))
         assertFalse(SettingsNav.canPop(stack))
@@ -37,9 +37,9 @@ class SettingsNavTest {
         var stack = SettingsNav.push(SettingsNav.initial(), SettingsPage.Library)
         stack = SettingsNav.push(stack, SettingsPage.Library)
         assertEquals(2, stack.size)
-        // 子页之间切换正常入栈
-        stack = SettingsNav.push(stack, SettingsPage.Online)
-        assertEquals(SettingsPage.Online, SettingsNav.current(stack))
+        // JS 音源子页正常入栈
+        stack = SettingsNav.push(stack, SettingsPage.JsSource)
+        assertEquals(SettingsPage.JsSource, SettingsNav.current(stack))
         assertEquals(SettingsPage.Library, SettingsNav.current(SettingsNav.pop(stack)))
     }
 
@@ -48,6 +48,15 @@ class SettingsNavTest {
         assertEquals(SettingsPage.Root, SettingsNav.current(emptyList()))
         assertEquals(SettingsPage.Root, SettingsNav.current(listOf("NoSuchPage")))
         assertEquals("歌词与通知", SettingsPage.Lyrics.title)
-        assertEquals("数据与诊断", SettingsPage.Diagnostics.title)
+        assertEquals("数据与关于", SettingsPage.Data.title)
+        // 旧版本已删除的页面名会被 sanitize 清掉，不会卡在未知页
+        assertEquals(
+            listOf("Root", "Lyrics"),
+            SettingsNav.sanitize(listOf("Root", "Lyrics", "Lockscreen")),
+        )
+        assertEquals(
+            listOf("Root", "Data"),
+            SettingsNav.sanitize(listOf("About", "Data", "Data")),
+        )
     }
 }

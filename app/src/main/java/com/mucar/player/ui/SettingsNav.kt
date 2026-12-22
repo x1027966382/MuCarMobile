@@ -2,26 +2,39 @@ package com.mucar.player.ui
 
 /**
  * 设置页显式导航栈（纯逻辑，可单测）。
+ * 首页只保留六个一级分类；JS 音源因脚本管理较长保留为媒体库子页，
+ * 其余功能都在所属分类页内分区展示，不再层层嵌套。
  * 栈以页面名列表保存，便于 rememberSaveable 跨配置变化/进程回收恢复；
  * 系统返回与顶栏返回共用同一 pop 逻辑，栈底时交回外层路由。
  */
 enum class SettingsPage(val title: String) {
     Root("设置"),
-    Appearance("外观"),
-    Playback("播放"),
+    Appearance("外观与首页"),
+    Playback("播放与音效"),
     Lyrics("歌词与通知"),
-    Lockscreen("锁屏 / 通知歌词"),
-    Notification("通知与超级岛"),
-    Library("媒体库"),
-    Online("在线补全"),
+    Library("媒体库与在线"),
     JsSource("JS 音源"),
     Network("网络与存储"),
-    Diagnostics("数据与诊断"),
-    About("关于"),
+    Data("数据与关于"),
 }
 
 object SettingsNav {
     fun initial(): List<String> = listOf(SettingsPage.Root.name)
+
+    /** 清理旧版本/脏数据留下的页面名，保证栈底始终是 Root。 */
+    fun sanitize(stack: List<String>): List<String> {
+        val valid = SettingsPage.entries.map { it.name }.toSet()
+        val cleaned = stack.filter { it in valid }
+            .fold(mutableListOf<String>()) { acc, name ->
+                if (acc.lastOrNull() != name) acc += name
+                acc
+            }
+        return if (cleaned.firstOrNull() == SettingsPage.Root.name) {
+            cleaned
+        } else {
+            initial() + cleaned.filter { it != SettingsPage.Root.name }
+        }
+    }
 
     fun current(stack: List<String>): SettingsPage =
         stack.lastOrNull()?.let { name ->

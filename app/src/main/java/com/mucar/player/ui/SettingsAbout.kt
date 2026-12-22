@@ -41,7 +41,6 @@ internal fun SettingsAboutSection() {
     val ctx = LocalContext.current
     val card = MaterialTheme.colorScheme.surface
     val scope = rememberCoroutineScope()
-    val recordRecent = LocalSettingsRecentRecorder.current
     val versionName = remember(ctx) {
         runCatching {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
@@ -146,7 +145,6 @@ internal fun SettingsAboutSection() {
                     Row(
                         modifier = Modifier.fillMaxWidth()
                             .clickable {
-                                recordRecent("about.update")
                                 runCatching {
                                     ctx.startActivity(
                                         Intent(

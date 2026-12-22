@@ -87,10 +87,14 @@ import com.mucar.player.ui.theme.MToken
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
-/** 设置 · 媒体库：扫描/重新匹配，及在线补全、JS 音源子页。 */
+/** 设置 · 媒体库与在线：扫描、在线补全、JS 音源入口、曲库健康。 */
 
 @Composable
-internal fun SettingsLibrarySection(state: SettingsState, events: SettingsEvents, onOpenOnline: () -> Unit, onOpenJsSource: () -> Unit) {
+internal fun SettingsLibrarySection(
+    state: SettingsState,
+    events: SettingsEvents,
+    onOpenJsSource: () -> Unit,
+) {
     val card = MaterialTheme.colorScheme.surface
     SectionHeader("媒体库")
     SettingsCard(cardColor = card) {
@@ -102,13 +106,10 @@ internal fun SettingsLibrarySection(state: SettingsState, events: SettingsEvents
             anchor = "library.rematch", onClick = events.onRematchOnline)
     }
 
-    SectionHeader("在线与音源")
+    SettingsOnlineSection(state, events)
+
+    SectionHeader("JS 音源")
     SettingsCard(cardColor = card) {
-        NavRow(Icons.Rounded.CloudDownload, "在线补全",
-            "联网补歌词/封面、自动刮削",
-            value = if (state.onlineEnabled) "开" else "关",
-            anchor = "library.onlineNav") { onOpenOnline() }
-        ThinDivider()
         NavRow(Icons.Rounded.Build, "JS 音源（自定义源）",
             "导入 LX 脚本、优先级、连通性检测",
             value = if (com.mucar.player.data.Prefs.jsSourceEnabled) "开" else "关",
@@ -148,7 +149,7 @@ internal fun SettingsLibrarySection(state: SettingsState, events: SettingsEvents
                 HealthProgressBar(health.scanned.toFloat() / health.total)
             }
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsChipRow {
                 if (health.scanning) {
                     ModeChip("取消扫描", false) { events.onCancelLibraryHealthScan() }
                 } else {
@@ -193,7 +194,6 @@ internal fun SettingsLibrarySection(state: SettingsState, events: SettingsEvents
         }
     }
 
-    SettingsResetCard(SettingsResetSection.Library, state, events)
 }
 
 @Composable

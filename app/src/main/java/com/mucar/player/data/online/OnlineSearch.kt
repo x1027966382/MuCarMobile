@@ -66,7 +66,17 @@ object OnlineSearch {
     const val GROUP_DURATION_TOLERANCE_MS = 10_000L
 
     /**
-     * 聚合分组（纯函数，可单测）：同 normalize(标题)|normalize(歌手) 归一组，
+     * 聚合分组 key（1.4.12 强化）：标题剥括号/版本后缀（cleanTitle），歌手取
+     * 第一位（cleanArtist 按 、/&/,/feat. 分割取首段），再 normalize。
+     * 此前全等 key 下，各平台歌手写法（"A、B" vs "A/B" vs "A feat. B"）或
+     * 歌名带 "(Live)"/"【Hi-Res】" 后缀就不合并，alternates 为空、聚合没效果。
+     */
+    fun groupKey(title: String, artist: String): String =
+        OnlineStore.normalize(OnlineStore.cleanTitle(title, artist)) + "|" +
+            OnlineStore.normalize(OnlineStore.cleanArtist(artist))
+
+    /**
+     * 聚合分组（纯函数，可单测）：同 groupKey(标题,歌手) 归一组，
      * 组内保留多平台候选供竞速；但候选时长与组内主候选（组内第一个）都已知
      * 且相差 >10s 时另起一组，避免 Live/不同版本被误合并后播错版本。
      * 未知时长（<=0）并入该 key 的第一组。[hits] 应已按来源优先级排序，
@@ -76,7 +86,7 @@ object OnlineSearch {
         val byKey = LinkedHashMap<String, MutableList<MutableList<SourceHit>>>()
         val ordered = mutableListOf<MutableList<SourceHit>>()
         for (h in hits) {
-            val key = OnlineStore.normalize(h.title) + "|" + OnlineStore.normalize(h.artist)
+            val key = groupKey(h.title, h.artist)
             val subgroups = byKey.getOrPut(key) { mutableListOf() }
             val target = if (h.durationMs <= 0L) {
                 subgroups.firstOrNull()
@@ -164,19 +174,64 @@ object OnlineSearch {
      * 把搜索结果解析成在线播放直链（JS 音源 musicUrl，多源竞速 + 失败换源）。
      * [excludedKeys] 播放失效后已失败的尝试，排除后自动换下一个源。
      */
+    /** 最近一次竞速全失败的汇总原因（供状态文案/异常信息带上，方便定位）。 */
+    @Volatile
+    var lastResolveFailure: String = ""
+        private set
+
     suspend fun resolveDetailed(
         result: OnlineSearch.Result,
         excludedKeys: Set<String> = emptySet(),
     ): ResolvedOnline? {
-        if (!Prefs.jsSourceEnabled) return null
+        if (!Prefs.jsSourceEnabled) {
+            lastResolveFailure = "JS 音源未启用"
+            return null
+        }
         val attempts = OnlineResolve.plan(result, JsSourceHost.all(), excludedKeys)
-        if (attempts.isEmpty()) return null
+        if (attempts.isEmpty()) {
+            lastResolveFailure = "没有可用的 JS 音源脚本（未导入/未启用/未声明平台）"
+            AppLog.w(TAG, "竞速无尝试 ${result.title}: $lastResolveFailure")
+            return null
+        }
+        AppLog.i(
+            TAG,
+            "竞速开始 ${result.title} 尝试=${attempts.size}路 " +
+                attempts.joinToString(",") {
+                    "${it.scriptName}[${it.lxSource}${if (it.fallbackSearch) "/自搜" else ""}]"
+                },
+        )
+        val failures = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val winner = OnlineResolve.race(attempts) { attempt ->
-            val r = JsSourceHost.resolveMusicUrl(
-                attempt.scriptContent, attempt.lxSource, attempt.songmid,
-                result.title, result.artist, result.album,
+            val started = android.os.SystemClock.elapsedRealtime()
+            fun elapsed() = android.os.SystemClock.elapsedRealtime() - started
+            val r = try {
+                JsSourceHost.resolveMusicUrl(
+                    attempt.scriptContent, attempt.lxSource, attempt.songmid,
+                    result.title, result.artist, result.album,
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // 竞速超时掐断或同批已有赢家取消：记一行再抛出，不吞取消。
+                AppLog.w(
+                    TAG,
+                    "竞速尝试取消 ${attempt.scriptName}[${attempt.lxSource}] ${elapsed()}ms",
+                )
+                throw e
+            }
+            val url = OnlinePlayback.extractUrl(r.text)
+            if (url == null) {
+                val reason = r.note.ifBlank { "无直链" }.take(80)
+                failures += "${attempt.lxSource}:$reason"
+                AppLog.w(
+                    TAG,
+                    "竞速尝试失败 ${attempt.scriptName}[${attempt.lxSource}] " +
+                        "${elapsed()}ms 原因=$reason",
+                )
+                return@race null
+            }
+            AppLog.i(
+                TAG,
+                "竞速尝试成功 ${attempt.scriptName}[${attempt.lxSource}] ${elapsed()}ms",
             )
-            val url = OnlinePlayback.extractUrl(r.text) ?: return@race null
             ResolvedOnline(
                 url = url,
                 platformLabel = attempt.platformLabel,
@@ -184,7 +239,14 @@ object OnlineSearch {
                 attemptKey = attempt.key,
                 headers = OnlinePlayback.extractHeaders(r.text),
             )
-        } ?: return null
+        }
+        if (winner == null) {
+            lastResolveFailure = failures.distinct().joinToString("；")
+                .ifBlank { "全部尝试超时" }.take(200)
+            AppLog.w(TAG, "竞速全失败 ${result.title}: $lastResolveFailure")
+            return null
+        }
+        lastResolveFailure = ""
         val resolved = winner.second
         OnlineHeaders.put(resolved.url, resolved.headers)
         AppLog.i(TAG, "竞速命中 ${result.title} -> ${resolved.scriptName}[${winner.first.lxSource}]")

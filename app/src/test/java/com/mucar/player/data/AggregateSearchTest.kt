@@ -86,6 +86,47 @@ class AggregateSearchTest {
     }
 
     @Test
+    fun groupHitsMergesArtistSeparatorVariants() {
+        // 各平台歌手写法差异：顿号/斜杠/feat. 都取第一位歌手后合并
+        val groups = OnlineSearch.groupHits(
+            listOf(
+                hit("qq", "1", 269_000, artist = "周杰伦、费玉清"),
+                hit("ne", "2", 270_000, artist = "周杰伦/费玉清"),
+                hit("kg", "3", 268_000, artist = "周杰伦 feat. 费玉清"),
+                hit("kw", "4", 269_500, artist = "周杰伦 & 费玉清"),
+            ),
+        )
+        assertEquals(1, groups.size)
+        assertEquals(4, groups[0].size)
+    }
+
+    @Test
+    fun groupHitsMergesTitleBracketSuffixVariants() {
+        val groups = OnlineSearch.groupHits(
+            listOf(
+                hit("qq", "1", 269_000, title = "晴天"),
+                hit("ne", "2", 270_000, title = "晴天 (Live)"),
+                hit("kg", "3", 268_000, title = "晴天【Hi-Res】"),
+            ),
+        )
+        assertEquals(1, groups.size)
+        assertEquals(3, groups[0].size)
+    }
+
+    @Test
+    fun groupHitsKeepsDifferentArtistsApart() {
+        // 第一位歌手不同不合并，哪怕歌名相同、时长接近
+        val groups = OnlineSearch.groupHits(
+            listOf(
+                hit("qq", "1", 269_000, artist = "周杰伦、费玉清"),
+                hit("ne", "2", 269_000, artist = "费玉清、周杰伦"),
+                hit("kg", "3", 269_000, artist = "翻唱歌手 feat. 周杰伦"),
+            ),
+        )
+        assertEquals(3, groups.size)
+    }
+
+    @Test
     fun platformLabelsDedupesAndKeepsOrder() {
         val r = result(
             alternates = listOf(

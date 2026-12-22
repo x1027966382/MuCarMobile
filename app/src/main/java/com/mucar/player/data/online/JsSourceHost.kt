@@ -5,7 +5,12 @@ import com.mucar.player.data.AppLog
 import com.mucar.player.data.Prefs
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.function
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -185,20 +190,41 @@ object JsSourceHost {
                 false, header.name, header.version, header.author, header.description,
                 emptyList(), emptyList(), "无法创建 JS 引擎",
             )
+        val evalStarted = java.util.concurrent.atomic.AtomicBoolean(false)
         try {
             installHost(qjs, object : RequestSink {
                 override fun onRequest(json: String): HttpResponse = httpRequest(json)
                 override fun onInited(sourcesJson: String) { inited.set(sourcesJson) }
             })
             qjs.evaluate<Any?>(BOOTSTRAP, "bootstrap.js")
-            val done = withTimeoutOrNull(SCRIPT_TIMEOUT_MS) {
+            // 1.4.12：收到 inited 立即返回，不等 evaluate 全部跑完。脚本发完
+            // inited 后挂起的异步任务（如初始化 lx.request 同步阻塞 HTTP）不应
+            // 拖住导入进度。evaluate 放独立作用域后台跑，close 等它自然结束
+            // 后再执行（invokeOnCompletion），避免与 evaluate 并发 close 的
+            // native 风险；提前返回时引擎在后台自行释放。
+            val evalJob = CoroutineScope(Dispatchers.IO + SupervisorJob()).async {
                 runCatching { qjs.evaluate<Any?>(content, "lx-source.js") }
                     .onFailure { t -> execErr.set(t.message ?: "未知错误") }
-                true
             }
-            if (inited.get() == null) {
+            evalStarted.set(true)
+            evalJob.invokeOnCompletion { runCatching { qjs.close() } }
+            val deadline = System.currentTimeMillis() + SCRIPT_TIMEOUT_MS
+            var outcome = InitWait.outcome(
+                inited = inited.get() != null,
+                evalDone = evalJob.isCompleted,
+                timedOut = false,
+            )
+            while (outcome == InitWait.Outcome.WAITING) {
+                delay(100)
+                outcome = InitWait.outcome(
+                    inited = inited.get() != null,
+                    evalDone = evalJob.isCompleted,
+                    timedOut = System.currentTimeMillis() >= deadline,
+                )
+            }
+            if (outcome != InitWait.Outcome.READY) {
                 val detail = execErr.get()?.let { "脚本执行抛错：$it" }
-                    ?: if (done == null) "脚本初始化超时(${SCRIPT_TIMEOUT_MS}ms)"
+                    ?: if (outcome == InitWait.Outcome.TIMEOUT) "脚本初始化超时(${SCRIPT_TIMEOUT_MS}ms)"
                     else consoleLog().joinToString(" | ").takeIf { it.isNotBlank() }?.take(200)
                     ?: "脚本未调用 lx.send('inited')"
                 val hint = if (execErr.get() != null) {
@@ -228,12 +254,16 @@ object JsSourceHost {
                 }
             }
             InitResult(true, header.name, header.version, header.author, header.description, sources, actions.toList())
+        } catch (t: CancellationException) {
+            throw t // 外层硬超时/取消要能打断等待，不要吞成普通失败
         } catch (t: Throwable) {
             AppLog.w(TAG, "初始化失败: ${t.message}")
             InitResult(false, header.name, header.version, header.author, header.description,
                 emptyList(), emptyList(), t.message ?: "未知错误")
         } finally {
-            runCatching { qjs.close() }
+            // evaluate 已启动时 close 交给 invokeOnCompletion（等它自然结束），
+            // 这里再 close 会与后台 evaluate 并发；未启动（bootstrap 抛错）才直接关。
+            if (!evalStarted.get()) runCatching { qjs.close() }
         }
     }
 

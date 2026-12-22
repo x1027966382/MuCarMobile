@@ -96,6 +96,9 @@ internal fun SettingsDiagnosticsSection(events: SettingsEvents) {
     var diagText by remember { mutableStateOf<String?>(null) }
     var crashText by remember { mutableStateOf<String?>(null) }
     var showLogChoice by remember { mutableStateOf(false) }
+    var logFilter by remember {
+        mutableStateOf(com.mucar.player.data.LogFilter.ALL)
+    }
 
     // ---------- 权限总览 ----------
     var permTick by remember { mutableStateOf(0) }
@@ -241,35 +244,67 @@ internal fun SettingsDiagnosticsSection(events: SettingsEvents) {
             text = {
                 Column {
                     Text(
-                        "完整 debug 日志（播放/歌词/封面/通知链路），选一种方式发给开发者。",
+                        "完整 debug 日志（播放/歌词/封面/通知链路），选一种方式发给开发者。日志太长发不完整时，先选过滤档位只复制相关段落。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(8.dp))
+                    SettingsChipRow {
+                        com.mucar.player.data.LogFilter.entries.forEach { f ->
+                            ModeChip(f.label, logFilter == f) { logFilter = f }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
                     ActionRow(Icons.Rounded.BugReport, "复制日志", "复制到剪贴板，自己粘贴发送") {
                         showLogChoice = false
-                        val text = events.onExportLog()
+                        val text = com.mucar.player.data.AppLog.filterExport(events.onExportLog(), logFilter)
                         if (text.isBlank()) {
                             Toast.makeText(ctx, "暂时没有日志可导出，先播一首歌再试", Toast.LENGTH_SHORT).show()
                         } else {
                             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("MuMusic log", text.take(200_000)))
-                            Toast.makeText(ctx, "已复制日志到剪贴板", Toast.LENGTH_SHORT).show()
+                            val msg = if (text.length > 200_000) {
+                                "日志过长已截断，可用分享发完整文件"
+                            } else {
+                                "已复制${logFilter.label}日志到剪贴板"
+                            }
+                            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
                         }
                     }
-                    ActionRow(Icons.Rounded.BugReport, "分享日志", "用微信/QQ/其他应用作为文本发送") {
+                    ActionRow(Icons.Rounded.BugReport, "分享日志", "以文件方式用微信/QQ/邮件发送完整日志") {
                         showLogChoice = false
-                        val text = events.onExportLog()
+                        val text = com.mucar.player.data.AppLog.filterExport(events.onExportLog(), logFilter)
                         if (text.isBlank()) {
                             Toast.makeText(ctx, "暂时没有日志可导出", Toast.LENGTH_SHORT).show()
-                        } else runCatching {
-                            val send = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "MuMusic diagnostic log")
-                                putExtra(Intent.EXTRA_TEXT, text.take(200_000))
+                        } else {
+                            // 全文塞 EXTRA_TEXT 会超 Binder 事务上限，chooser 起不来；
+                            // 改写 cacheDir 文件 + FileProvider 以附件分享。
+                            val file = runCatching {
+                                val stamp = java.text.SimpleDateFormat(
+                                    "yyyyMMdd-HHmmss", java.util.Locale.US,
+                                ).format(java.util.Date())
+                                java.io.File(ctx.cacheDir, "mumusic-log-$stamp.txt").apply {
+                                    writeText(text, Charsets.UTF_8)
+                                }
+                            }.getOrNull()
+                            if (file == null) {
+                                Toast.makeText(ctx, "日志文件写入失败，请改用复制", Toast.LENGTH_SHORT).show()
+                            } else runCatching {
+                                val uri = androidx.core.content.FileProvider.getUriForFile(
+                                    ctx, "${ctx.packageName}.fileprovider", file,
+                                )
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "MuMusic diagnostic log")
+                                    putExtra(Intent.EXTRA_TEXT, "MuMusic 诊断日志（${logFilter.label}），见附件。")
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                ctx.startActivity(Intent.createChooser(send, "分享 MuMusic 日志"))
+                            }.onFailure {
+                                Toast.makeText(ctx, "没有可用的分享应用", Toast.LENGTH_SHORT).show()
                             }
-                            ctx.startActivity(Intent.createChooser(send, "分享 MuMusic 日志"))
-                        }.onFailure { Toast.makeText(ctx, "没有可用的分享应用", Toast.LENGTH_SHORT).show() }
+                        }
                     }
                 }
             },

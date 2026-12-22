@@ -410,7 +410,9 @@ internal fun MainViewModel.ensureOnlineResolved(
         val resolved = com.mucar.player.data.online.OnlineUrlCache.resolve(ref)
         if (_queue.value.getOrNull(_index.value)?.id != song.id) return@launch
         if (resolved == null) {
-            _onlineStatus.value = "所有音源都未解析到可用地址，可换一首或检查 JS 音源"
+            val reason = com.mucar.player.data.online.OnlineSearch.lastResolveFailure
+            _onlineStatus.value = "所有音源都未解析到可用地址，可换一首或检查 JS 音源" +
+                if (reason.isNotBlank()) "（$reason）" else ""
             record("在线播放解析失败: ${song.title}")
         } else {
             _isOnlinePlay.value = true
@@ -420,11 +422,31 @@ internal fun MainViewModel.ensureOnlineResolved(
     }
 }
 
-/** 提前解析下一首在线歌，避免自动切歌时才等脚本（切歌不卡优先）。 */
+/**
+ * 提前解析下一首在线歌，避免自动切歌时才等脚本（切歌不卡优先）。
+ * 1.4.12：当前曲目还没解析成功时不预热下一首——此前当前竞速 4 路 +
+ * 预热再 4 路，同脚本同密钥 8 路并发打接口，易限流全超时。
+ * 当前解析完成（成功或失败）后再预热下一首，串行等当前完成。
+ */
 internal fun MainViewModel.preResolveOnlineAround(index: Int) {
     val next = _queue.value.getOrNull(index + 1) ?: return
-    if (com.mucar.player.data.online.OnlineTrack.isOnline(next)) {
+    if (!com.mucar.player.data.online.OnlineTrack.isOnline(next)) return
+    val current = _queue.value.getOrNull(index)
+    val currentRef = current?.let {
+        com.mucar.player.data.online.OnlineTrack.refOf(it)
+    }
+    if (currentRef == null ||
+        com.mucar.player.data.online.OnlineUrlCache.isResolved(current.uri)
+    ) {
         ensureOnlineResolved(index + 1, autoPlayAfter = false)
+        return
+    }
+    viewModelScope.launch {
+        // 与当前曲目的解析共用单飞，等它落定再预热下一首
+        com.mucar.player.data.online.OnlineUrlCache.resolve(currentRef)
+        if (_queue.value.getOrNull(index)?.id == current.id) {
+            ensureOnlineResolved(index + 1, autoPlayAfter = false)
+        }
     }
 }
 

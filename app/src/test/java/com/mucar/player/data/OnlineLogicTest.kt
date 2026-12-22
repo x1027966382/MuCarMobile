@@ -97,6 +97,16 @@ class OnlineLogicTest {
         assertTrue(excluded.none { it.key == plan[0].key })
         val kgOnly = OnlineResolve.plan(result(source = "kg"), listOf(script("s3", 0, listOf("tx"))))
         assertTrue(kgOnly.all { it.fallbackSearch })
+        // 1.4.12：精确已试过的平台不再排空 id 自搜兜底；无精确候选的平台保留
+        val pruned = OnlineResolve.plan(
+            result(alternates = listOf(OnlineSearch.Candidate("ne", "a", "", 269_000))),
+            listOf(script("s4", 0, listOf("tx", "wy", "mg", "bili"))),
+        )
+        assertTrue(pruned.none { it.fallbackSearch && it.lxSource in setOf("tx", "wy") })
+        assertEquals(
+            setOf("mg", "bili"),
+            pruned.filter { it.fallbackSearch }.map { it.lxSource }.toSet(),
+        )
     }
 
     @Test

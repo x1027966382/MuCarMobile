@@ -21,6 +21,13 @@ import java.util.concurrent.ConcurrentLinkedQueue
  * Only behaviour and state are recorded (song title, artist, network result,
  * error reason, switch values). No account, password or token. Local only.
  */
+/** 诊断日志过滤档位（1.4.12）：日志太长发不完整时只复制相关段落。 */
+enum class LogFilter(val label: String) {
+    ALL("全部"),
+    ONLINE("在线播放"),
+    ERROR("错误"),
+}
+
 object AppLog {
 
     const val TAG = "MuCar"
@@ -108,6 +115,38 @@ object AppLog {
     }
 
     fun snapshot(): List<String> = memory.toList()
+
+    private val ONLINE_KEYWORDS = listOf(
+        "在线", "JS音源", "JS 音源", "竞速", "脚本请求", "直链",
+        "网络搜索", "音源测试", "musicUrl",
+    )
+    private val ERROR_KEYWORDS = listOf(
+        "ERROR", "WARN", "异常", "失败", "超时",
+    )
+
+    /**
+     * 按档位过滤导出日志（纯函数，可单测）。头部信息行（===/time/device/
+     * android/rom/app/memory lines/log dir）始终保留，方便定位版本与设备；
+     * 其余行按关键词匹配。ALL 原样返回。
+     */
+    fun filterExport(text: String, filter: LogFilter): String {
+        if (filter == LogFilter.ALL) return text
+        val keywords = when (filter) {
+            LogFilter.ONLINE -> ONLINE_KEYWORDS
+            LogFilter.ERROR -> ERROR_KEYWORDS
+            LogFilter.ALL -> emptyList()
+        }
+        return text.lineSequence().filter { line ->
+            line.startsWith("===") ||
+                line.startsWith("time:") || line.startsWith("device:") ||
+                line.startsWith("android:") || line.startsWith("rom:") ||
+                line.startsWith("app:") || line.startsWith("memory lines:") ||
+                line.startsWith("log dir:") ||
+                (filter == LogFilter.ERROR &&
+                    (line.contains(" E/") || line.contains(" W/"))) ||
+                keywords.any { line.contains(it) }
+        }.joinToString("\n")
+    }
 
     fun exportText(ctx: Context): String {
         val sb = StringBuilder()

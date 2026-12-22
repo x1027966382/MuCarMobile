@@ -23,7 +23,8 @@ import java.util.concurrent.ConcurrentHashMap
 object OnlineUrlCache {
     private const val TAG = "在线直链"
     private const val TTL_MS = 15 * 60_000L
-    private const val RESOLVE_TIMEOUT_MS = 25_000L
+    // 1.4.12：25s 装不下「精确批 + 兜底批」；竞速总预算 40s，这里留 45s。
+    private const val RESOLVE_TIMEOUT_MS = 45_000L
 
     private data class Entry(val resolved: ResolvedOnline, val atMs: Long)
 
@@ -72,7 +73,11 @@ object OnlineUrlCache {
             ?: throw IOException("在线曲目引用损坏")
         val resolved = runBlocking {
             withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { resolve(ref) }
-        } ?: throw IOException("JS 音源未解析到可用直链（未导入脚本或全部源失败）")
+        } ?: throw IOException(
+            "JS 音源未解析到可用直链（未导入脚本或全部源失败）" +
+                OnlineSearch.lastResolveFailure.takeIf { it.isNotBlank() }
+                    ?.let { "：$it" }.orEmpty(),
+        )
         AppLog.i(TAG, "直链就绪 ${ref.title} <- ${resolved.scriptName}/${resolved.platformLabel}")
         return resolved
     }

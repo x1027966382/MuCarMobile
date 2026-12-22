@@ -103,6 +103,17 @@
             </intent-filter>
         </receiver>
 
+        <!-- 诊断日志以文件方式分享（EXTRA_TEXT 塞全文会超 Binder 上限，chooser 起不来） -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <receiver
             android:name=".widget.MuCarWidgetProvider"
             android:exported="false">

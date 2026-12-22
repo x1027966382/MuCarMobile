@@ -10,7 +10,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 在线直链解析的竞速编排（1.4.6）。
  *
  * 以前是「候选 × 脚本」双层串行：第一个脚本卡满 12s 超时才轮到下一个，
- * 点一首歌等半分钟是常事。现在按优先级排好尝试计划，每批最多 4 路并发竞速（四平台精确候选同时跑，哪个能播用哪个），
+ * 点一首歌等半分钟是常事。现在按优先级排好尝试计划，每批最多 2 路并发竞速
+ * （1.4.12 从 4 路降下来：同脚本同密钥四路同时打接口易触发源站限流/排队，
+ * 反而全超时；聚合语义不变，哪个平台能播用哪个，失败自动补下一路），
  * 谁先出可用直链谁赢，其余取消；整批失败再进下一批。
  * 播放中途直链失效时，调用方把已失败的 attempt key 传进来排除，自动换源重试。
  */
@@ -36,8 +38,12 @@ data class ResolvedOnline(
 )
 
 object OnlineResolve {
-    const val RACE_WINDOW = 4
-    const val ATTEMPT_TIMEOUT_MS = 9_000L
+    const val RACE_WINDOW = 2
+    // 1.4.12：与脚本超时（12s）对齐并留余量。此前 9s 比音源测试的 12s 还短，
+    // 出现「测试通过、播放不播」：测试给足时间能解析，播放竞速先把尝试掐了。
+    const val ATTEMPT_TIMEOUT_MS = 15_000L
+    /** 一轮竞速总预算：精确批与兜底批共享，超了不再开新批。 */
+    const val RACE_BUDGET_MS = 40_000L
 
     fun lxSourceOf(sourceId: String): String? = when (sourceId) {
         SourceIds.QQ -> "tx"
@@ -101,9 +107,14 @@ object OnlineResolve {
             }
         }
 
+        // 兜底只保留「该脚本在该平台没有精确尝试」的自搜：tx/wy/kg/kw 精确
+        // 已试过时再排空 id 兜底纯属浪费批次与总预算（1.4.12）。mg/bili/joox
+        // 等无精确候选的平台、或脚本没声明精确平台时，自搜兜底才有意义。
+        val exactKeys = exact.map { it.scriptId to it.lxSource }.toSet()
         val fallback = mutableListOf<ResolveAttempt>()
         for (meta in enabled) {
             for (lx in meta.sources) {
+                if ((meta.id to lx) in exactKeys) continue
                 fallback += ResolveAttempt(
                     scriptId = meta.id,
                     scriptName = meta.name,
@@ -133,16 +144,21 @@ object OnlineResolve {
         attempts: List<ResolveAttempt>,
         window: Int = RACE_WINDOW,
         timeoutMs: Long = ATTEMPT_TIMEOUT_MS,
+        budgetMs: Long = RACE_BUDGET_MS,
         attempt: suspend (ResolveAttempt) -> T?,
     ): Pair<ResolveAttempt, T>? {
         if (attempts.isEmpty()) return null
         val batchSize = window.coerceAtLeast(1)
+        val deadlineNs = System.nanoTime() + budgetMs * 1_000_000L
         for (batch in attempts.chunked(batchSize)) {
+            val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
+            if (remainingMs <= 0L) break
+            val batchTimeoutMs = minOf(timeoutMs, remainingMs)
             val winner = coroutineScope {
                 val deferreds = batch.map { a ->
                     async {
                         val value = try {
-                            withTimeoutOrNull(timeoutMs) { attempt(a) }
+                            withTimeoutOrNull(batchTimeoutMs) { attempt(a) }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Throwable) {

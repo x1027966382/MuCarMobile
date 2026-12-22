@@ -87,7 +87,16 @@ import com.mucar.player.ui.glass.GlassConfig
 import com.mucar.player.ui.theme.LocalIsDarkTheme
 import com.mucar.player.ui.theme.MToken
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** 设置 · 媒体库与在线：扫描、在线补全、JS 音源入口、曲库健康。 */
 
@@ -305,48 +314,95 @@ internal fun JsSourceSection(cardColor: Color) {
         return uri.lastPathSegment?.substringAfterLast('/') ?: "脚本文件"
     }
 
-    // 文件导入多选：一次选多个 .js，逐个读取→验证→保存，单个失败不中断其余
+    // 文件导入多选（1.4.12 改并行）：一次选多个 .js，并发上限 4 逐个
+    // 读取→验证，单个失败/超时不中断其余；进度按已完成数涨，避免串行
+    // 等每个脚本 initialize 时进度长时间不动看起来像卡死。
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetMultipleContents(),
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         if (importProgress != null) return@rememberLauncherForActivityResult
         importScope.launch {
-            val okNames = mutableListOf<String>()
-            val failures = mutableListOf<Pair<String, String>>()
-            var current = scripts
-            uris.forEachIndexed { i, uri ->
-                importProgress = "正在导入 ${i + 1}/${uris.size}…"
-                val name = displayNameOf(uri)
-                runCatching {
-                    val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        val input = ctx.contentResolver.openInputStream(uri)
-                            ?: throw IllegalStateException("无法打开文件")
-                        input.use {
-                            com.mucar.player.data.online.JsScriptDownload.readCapped(it)
+            val completed = java.util.concurrent.atomic.AtomicInteger(0)
+            importProgress = "正在导入 0/${uris.size}…"
+            try {
+                val semaphore = Semaphore(4)
+                val outcomes = coroutineScope {
+                    uris.map { uri ->
+                        async {
+                            semaphore.withPermit {
+                                val name = withContext(Dispatchers.IO) { displayNameOf(uri) }
+                                val outcome = try {
+                                    // 单文件硬超时：读取+验证整体 20s，超时记失败继续其余
+                                    withTimeoutOrNull(20_000L) {
+                                        val bytes = withContext(Dispatchers.IO) {
+                                            val input = ctx.contentResolver.openInputStream(uri)
+                                                ?: throw IllegalStateException("无法打开文件")
+                                            input.use {
+                                                com.mucar.player.data.online
+                                                    .JsScriptDownload.readCapped(it)
+                                            }
+                                        }
+                                        val content = String(bytes, Charsets.UTF_8)
+                                        val init = com.mucar.player.data.online
+                                            .JsSourceHost.initialize(content)
+                                        if (!init.ok) {
+                                            throw IllegalStateException(
+                                                init.error.ifBlank { "脚本初始化失败" },
+                                            )
+                                        }
+                                        Triple(name, content, init)
+                                    } ?: throw IllegalStateException("验证超时")
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Throwable) {
+                                    Triple(name, null, null) to
+                                        (e.message ?: "导入失败").take(80)
+                                }
+                                val done = completed.incrementAndGet()
+                                importProgress = "正在导入 $done/${uris.size}…"
+                                outcome
+                            }
+                        }
+                    }.awaitAll()
+                }
+                // 按选择顺序统一合并保存（priority 顺序与选择一致），主线程执行
+                val okNames = mutableListOf<String>()
+                val failures = mutableListOf<Pair<String, String>>()
+                var current = scripts
+                outcomes.forEach { outcome ->
+                    when (outcome) {
+                        is Pair<*, *> -> {
+                            @Suppress("UNCHECKED_CAST")
+                            val (triple, reason) = outcome as
+                                Pair<Triple<String, String?, *>, String>
+                            failures += triple.first to reason
+                        }
+                        is Triple<*, *, *> -> {
+                            @Suppress("UNCHECKED_CAST")
+                            val (name, content, init) = outcome as Triple<
+                                String, String,
+                                com.mucar.player.data.online.JsSourceHost.InitResult,
+                                >
+                            val (next, duplicate) = mergeImported(current, content, init)
+                            current = next
+                            okNames += init.name + if (duplicate) "（已更新）" else ""
                         }
                     }
-                    val content = String(bytes, Charsets.UTF_8)
-                    val init = com.mucar.player.data.online.JsSourceHost.initialize(content)
-                    if (!init.ok) {
-                        throw IllegalStateException(init.error.ifBlank { "脚本初始化失败" })
+                }
+                if (okNames.isNotEmpty()) persistImported(current)
+                importSummary = buildString {
+                    append("成功 ${okNames.size} 个")
+                    if (okNames.isNotEmpty()) {
+                        append("：\n" + okNames.joinToString("\n") { "✓ $it" })
                     }
-                    val (next, duplicate) = mergeImported(current, content, init)
-                    current = next
-                    okNames += init.name + if (duplicate) "（已更新）" else ""
-                }.onFailure { e ->
-                    failures += name to (e.message ?: "导入失败").take(80)
+                    if (failures.isNotEmpty()) {
+                        append("\n失败 ${failures.size} 个：\n")
+                        append(failures.joinToString("\n") { "✗ ${it.first}：${it.second}" })
+                    }
                 }
-            }
-            if (okNames.isNotEmpty()) persistImported(current)
-            importProgress = null
-            importSummary = buildString {
-                append("成功 ${okNames.size} 个")
-                if (okNames.isNotEmpty()) append("：\n" + okNames.joinToString("\n") { "✓ $it" })
-                if (failures.isNotEmpty()) {
-                    append("\n失败 ${failures.size} 个：\n")
-                    append(failures.joinToString("\n") { "✗ ${it.first}：${it.second}" })
-                }
+            } finally {
+                importProgress = null
             }
         }
     }
@@ -739,41 +795,66 @@ internal fun JsSourceSection(cardColor: Color) {
                             onlineError = ""
                             onlineFailures = emptyList()
                             importScope.launch {
-                                val pending = mutableListOf<PendingOnlineScript>()
-                                val failures = mutableListOf<Pair<String, String>>()
-                                urls.forEachIndexed { i, url ->
-                                    onlineProgress = "正在获取 ${i + 1}/${urls.size}…"
-                                    val host = com.mucar.player.data.online
-                                        .JsScriptDownload.hostOf(url)
-                                        .ifBlank { "链接 ${i + 1}" }
-                                    runCatching {
-                                        val content = com.mucar.player.data.online
-                                            .JsScriptDownload.fetch(url)
-                                        val init = com.mucar.player.data.online
-                                            .JsSourceHost.initialize(content)
-                                        if (!init.ok) {
-                                            throw IllegalStateException(
-                                                init.error.ifBlank { "脚本初始化失败" },
-                                            )
-                                        }
-                                        pending += PendingOnlineScript(
-                                            host = host,
-                                            content = content,
-                                            init = init,
-                                            sha256 = com.mucar.player.data.online
-                                                .JsSourceHost.computeSha256(content),
-                                        )
-                                    }.onFailure { e ->
-                                        failures += host to
-                                            (e.message ?: "获取失败").take(80)
+                                // 1.4.12：多链接并行获取验证（上限 4），进度按已完成数涨，
+                                // 与文件多选导入同样的卡进度修复；确认弹窗逻辑不变。
+                                val completed = java.util.concurrent.atomic.AtomicInteger(0)
+                                onlineProgress = "正在获取 0/${urls.size}…"
+                                try {
+                                    val semaphore = Semaphore(4)
+                                    val outcomes = coroutineScope {
+                                        urls.mapIndexed { i, url ->
+                                            async {
+                                                semaphore.withPermit {
+                                                    val host = com.mucar.player.data.online
+                                                        .JsScriptDownload.hostOf(url)
+                                                        .ifBlank { "链接 ${i + 1}" }
+                                                    val outcome = try {
+                                                        withTimeoutOrNull(30_000L) {
+                                                            val content = com.mucar.player.data.online
+                                                                .JsScriptDownload.fetch(url)
+                                                            val init = com.mucar.player.data.online
+                                                                .JsSourceHost.initialize(content)
+                                                            if (!init.ok) {
+                                                                throw IllegalStateException(
+                                                                    init.error.ifBlank {
+                                                                        "脚本初始化失败"
+                                                                    },
+                                                                )
+                                                            }
+                                                            PendingOnlineScript(
+                                                                host = host,
+                                                                content = content,
+                                                                init = init,
+                                                                sha256 = com.mucar.player.data
+                                                                    .online.JsSourceHost
+                                                                    .computeSha256(content),
+                                                            )
+                                                        } ?: throw IllegalStateException("获取超时")
+                                                    } catch (e: CancellationException) {
+                                                        throw e
+                                                    } catch (e: Throwable) {
+                                                        host to (e.message ?: "获取失败").take(80)
+                                                    }
+                                                    val done = completed.incrementAndGet()
+                                                    onlineProgress =
+                                                        "正在获取 $done/${urls.size}…"
+                                                    outcome
+                                                }
+                                            }
+                                        }.awaitAll()
                                     }
-                                }
-                                onlinePending = pending
-                                onlineFailures = failures
-                                onlineBusy = false
-                                onlineProgress = ""
-                                if (pending.isEmpty() && failures.isEmpty()) {
-                                    onlineError = "没有可导入的脚本"
+                                    val pending = outcomes
+                                        .filterIsInstance<PendingOnlineScript>()
+                                    val failures = outcomes
+                                        .filterIsInstance<Pair<String, String>>()
+                                    onlinePending = pending
+                                    onlineFailures = failures
+                                    if (pending.isEmpty() && failures.isEmpty()) {
+                                        onlineError = "没有可导入的脚本"
+                                    }
+                                } finally {
+                                    onlineBusy = false
+                                    onlineProgress = ""
                                 }
                             }
                         },

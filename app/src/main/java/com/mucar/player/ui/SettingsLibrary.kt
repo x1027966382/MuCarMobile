@@ -373,13 +373,11 @@ internal fun JsSourceSection(cardColor: Color) {
                 outcomes.forEach { outcome ->
                     when (outcome) {
                         is Pair<*, *> -> {
-                            @Suppress("UNCHECKED_CAST")
                             val (triple, reason) = outcome as
                                 Pair<Triple<String, String?, *>, String>
                             failures += triple.first to reason
                         }
                         is Triple<*, *, *> -> {
-                            @Suppress("UNCHECKED_CAST")
                             val (name, content, init) = outcome as Triple<
                                 String, String,
                                 com.mucar.player.data.online.JsSourceHost.InitResult,

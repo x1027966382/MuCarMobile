@@ -72,7 +72,7 @@ object OnlinePlayback {
                 )
                 val url = extractUrl(r.text)
                 if (url != null) {
-                    AppLog.i(TAG, "命中 ${song.title} -> ${meta.name}[$sid] $url")
+                    AppLog.i(TAG, "命中 ${song.title} -> ${meta.name}[$sid] ${url.substringBefore('?')}")
                     return url
                 }
             }
@@ -88,7 +88,7 @@ object OnlinePlayback {
                 )
                 val url = extractUrl(r.text)
                 if (url != null) {
-                    AppLog.i(TAG, "兜底命中 ${song.title} -> ${meta.name}[$sid] $url")
+                    AppLog.i(TAG, "兜底命中 ${song.title} -> ${meta.name}[$sid] ${url.substringBefore('?')}")
                     return url
                 }
             }

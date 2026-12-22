@@ -308,6 +308,13 @@ object Changelog {
 
     val entries: List<ChangelogEntry> = listOf(
         ChangelogEntry(
+            "1.4.10", "在线播放修复",
+            listOf(
+                "修复在线歌曲能搜到却播不了：旧 JS 引擎不推进 Promise 任务，音源脚本解析必然超时，已换引擎",
+                "脚本请求日志脱敏，不再记录音源密钥等参数",
+            ),
+        ),
+        ChangelogEntry(
             "1.4.9", "JS 音源兼容修复",
             listOf(
                 "修复酷我在线歌曲给 JS 音源传错 ID（误传封面路径）导致解析失败",

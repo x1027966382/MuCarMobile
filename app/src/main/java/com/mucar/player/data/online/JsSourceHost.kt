@@ -3,24 +3,17 @@ package com.mucar.player.data.online
 import android.content.Context
 import com.mucar.player.data.AppLog
 import com.mucar.player.data.Prefs
-import com.quickjs.JavaCallback
-import com.quickjs.JavaVoidCallback
-import com.quickjs.JSArray
-import com.quickjs.JSContext
-import com.quickjs.JSFunction
-import com.quickjs.JSObject
-import com.quickjs.JSValue
-import com.quickjs.QuickJS
+import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.binding.function
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Base64
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
@@ -40,9 +33,13 @@ import javax.crypto.spec.SecretKeySpec
  * lx.request 拉远程配置，拿到后才 send('inited')。早期版本在导入校验
  * 阶段把 request 掐断，导致脚本永远拿不到配置、发不出 inited。
  *
- * 线程模型：QuickJS 引擎非线程安全，每次调用独立建 runtime/context，
- * 同步上下文执行完即释放；HTTP 在宿主线程同步执行再回调进 JS，用
- * CountDownLatch 等待 Promise 落定，全程有超时保护。
+ * 线程模型：每次调用独立建 QuickJs 实例，执行完即释放；HTTP 在宿主
+ * 绑定函数里同步执行并把响应返回 JS，回调由 JS 侧触发。
+ *
+ * 引擎选择（1.4.10 换）：旧 taoweiji quickjs-android 的 JNI 从不调用
+ * JS_ExecutePendingJob，脚本 async/await 的 Promise 续体永远不执行，
+ * musicUrl 必然超时——在线歌曲能搜到却播不了。dokar3 quickjs-kt 的
+ * evaluate 会推进并等待 Promise 落定，async 脚本才能真正跑完。
  */
 object JsSourceHost {
 
@@ -179,29 +176,30 @@ object JsSourceHost {
      * 远程配置，拿到后才 send('inited')，掐断请求会导致脚本永远不发 inited。
      */
     suspend fun initialize(content: String): InitResult = withContext(Dispatchers.IO) {
-        val rt = QuickJS.createRuntime() ?: return@withContext InitResult(
-            false, "", "", "", "", emptyList(), emptyList(), "无法创建 JS 引擎",
-        )
-        val ctx = rt.createContext()
+        val header = parseHeader(content)
         lastConsole.clear()
+        val inited = AtomicReference<String>()
+        val execErr = AtomicReference<String>()
+        val qjs = runCatching { QuickJs.create(Dispatchers.IO) }.getOrNull()
+            ?: return@withContext InitResult(
+                false, header.name, header.version, header.author, header.description,
+                emptyList(), emptyList(), "无法创建 JS 引擎",
+            )
         try {
-            val header = parseHeader(content)
-            val inited = AtomicReference<String>()
-            val initedLatch = CountDownLatch(1)
-            installHost(ctx, object : RequestSink {
+            installHost(qjs, object : RequestSink {
                 override fun onRequest(json: String): HttpResponse = httpRequest(json)
-                override fun onInited(sourcesJson: String) {
-                    inited.set(sourcesJson)
-                    initedLatch.countDown()
-                }
+                override fun onInited(sourcesJson: String) { inited.set(sourcesJson) }
             })
-            val execErr = AtomicReference<String>()
-            runCatching { ctx.executeVoidScript(content, "lx-source.js") }
-                .onFailure { t -> execErr.set(t.message ?: "未知错误") }
-            val ok = initedLatch.await(SCRIPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            if (!ok) {
+            qjs.evaluate<Any?>(BOOTSTRAP, "bootstrap.js")
+            val done = withTimeoutOrNull(SCRIPT_TIMEOUT_MS) {
+                runCatching { qjs.evaluate<Any?>(content, "lx-source.js") }
+                    .onFailure { t -> execErr.set(t.message ?: "未知错误") }
+                true
+            }
+            if (inited.get() == null) {
                 val detail = execErr.get()?.let { "脚本执行抛错：$it" }
-                    ?: consoleLog().joinToString(" | ").takeIf { it.isNotBlank() }?.take(200)
+                    ?: if (done == null) "脚本初始化超时(${SCRIPT_TIMEOUT_MS}ms)"
+                    else consoleLog().joinToString(" | ").takeIf { it.isNotBlank() }?.take(200)
                     ?: "脚本未调用 lx.send('inited')"
                 val hint = if (execErr.get() != null) {
                     "脚本在初始化阶段就抛异常，可能依赖宿主未提供的运行时。"
@@ -232,10 +230,10 @@ object JsSourceHost {
             InitResult(true, header.name, header.version, header.author, header.description, sources, actions.toList())
         } catch (t: Throwable) {
             AppLog.w(TAG, "初始化失败: ${t.message}")
-            InitResult(false, "", "", "", "", emptyList(), emptyList(), t.message ?: "未知错误")
+            InitResult(false, header.name, header.version, header.author, header.description,
+                emptyList(), emptyList(), t.message ?: "未知错误")
         } finally {
-            runCatching { ctx.close() }
-            runCatching { rt.close() }
+            runCatching { qjs.close() }
         }
     }
 
@@ -300,33 +298,20 @@ object JsSourceHost {
         action: String,
         musicInfo: Map<String, String>,
     ): FetchResult = withContext(Dispatchers.IO) {
-        val rt = QuickJS.createRuntime() ?: return@withContext FetchResult(null, "JS 引擎不可用")
-        val ctx = rt.createContext()
+        val qjs = runCatching { QuickJs.create(Dispatchers.IO) }.getOrNull()
+            ?: return@withContext FetchResult(null, "JS 引擎不可用")
         try {
-            val result = AtomicReference<String>()
-            val latch = CountDownLatch(1)
             val initedSeen = java.util.concurrent.atomic.AtomicBoolean(false)
-            installHost(ctx, object : RequestSink {
+            installHost(qjs, object : RequestSink {
                 override fun onRequest(json: String): HttpResponse = httpRequest(json)
-
-                override fun onInited(sourcesJson: String) {
-                    initedSeen.set(true)
-                }
+                override fun onInited(sourcesJson: String) { initedSeen.set(true) }
             })
-
-            ctx.set("__mucarResolve", JSFunction(ctx, JavaCallback { _, args ->
-                val v = args.getString(0)
-                result.set(v)
-                latch.countDown()
-                null
-            }))
-
-            ctx.executeVoidScript(content, "lx-source.js")
+            qjs.evaluate<Any?>(BOOTSTRAP, "bootstrap.js")
+            qjs.evaluate<Any?>(content, "lx-source.js")
             if (!initedSeen.get()) {
                 AppLog.w(TAG, "脚本未声明 inited，跳过调用")
                 return@withContext FetchResult(null, "脚本未初始化")
             }
-
             val infoObj = JSONObject()
             musicInfo.forEach { (k, v) -> infoObj.put(k, v) }
             // LX 协议：musicUrl 的 info.type 在 musicInfo 同级，不是在 musicInfo 里面
@@ -334,27 +319,26 @@ object JsSourceHost {
             if (action == "musicUrl") {
                 info.put("type", musicInfo["type"] ?: "320k")
             }
-            ctx.executeVoidScript(
-                "__mucarCall('$source', '$action', ${info.toString().toJsLiteral()})",
-                "call.js",
-            )
-
-            val done = latch.await(SCRIPT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            if (!done) {
+            // evaluate 会推进 Promise 任务并等待落定；脚本 reject 时抛 QuickJsException
+            val raw = withTimeoutOrNull(SCRIPT_TIMEOUT_MS) {
+                qjs.evaluate<String?>(
+                    "await __mucarCall(${JSONObject.quote(source)}, ${JSONObject.quote(action)}, ${JSONObject.quote(info.toString())})",
+                    "call.js",
+                )
+            } ?: run {
                 AppLog.w(TAG, "$action($source) 超时(${SCRIPT_TIMEOUT_MS}ms)")
                 return@withContext FetchResult(null, "JS 音源超时")
             }
-            val raw = result.get()
             if (raw.isNullOrBlank()) {
                 return@withContext FetchResult(null, "JS 音源无返回")
             }
             FetchResult(raw, "JS 音源")
         } catch (t: Throwable) {
-            AppLog.w(TAG, "$action($source) 异常: ${t.message}")
-            FetchResult(null, "JS 音源异常: ${t.message ?: "未知"}")
+            val msg = t.message?.take(160) ?: "未知"
+            AppLog.w(TAG, "$action($source) 异常: $msg")
+            FetchResult(null, "JS 音源异常: $msg")
         } finally {
-            runCatching { ctx.close() }
-            runCatching { rt.close() }
+            runCatching { qjs.close() }
         }
     }
 
@@ -367,51 +351,50 @@ object JsSourceHost {
     /**
      * 注入 globalThis.lx 与辅助函数，构成 LX 自定义源的完整宿主环境。
      * 对齐 lx-music-mobile 官方 preload：send/on 返回 Promise、utils 操作真实字节数组。
+     * 宿主函数只传字符串/数字值：request 同步返回响应 JSON，JS 侧再触发回调。
      */
-    private fun installHost(ctx: JSContext, sink: RequestSink) {
-        // lx.request(url, opts, cb) —— cb 三参 (err, resp, body)
-        ctx.set("__mucarRequest", JSFunction(ctx, JavaVoidCallback { _, args ->
-            val url = args.getString(0) ?: return@JavaVoidCallback
-            val opts = args.getString(1) ?: "{}"
-            val cb = args.getObject(2)
-            val httpResp = sink.onRequest(
-                JSONObject().put("url", url).put("options", opts).toString(),
-            )
-            val resp = JSONObject()
-                .put("body", httpResp.body)
-                .put("statusCode", httpResp.statusCode)
-            ctx.set("__mucarResp", resp.toString().toJsLiteral())
-            ctx.set("__mucarBody", httpResp.body.toJsLiteral())
-            if (cb != null) {
-                ctx.executeVoidScript(
-                    "__mucarCb && __mucarCb(null, JSON.parse(__mucarResp), __mucarBody)",
-                    "cb.js",
-                )
+    private fun installHost(qjs: QuickJs, sink: RequestSink) {
+        qjs.function("__mucarRequest") { args ->
+            val url = args.getOrNull(0) as? String ?: ""
+            val opts = args.getOrNull(1) as? String ?: "{}"
+            val resp = sink.onRequest(JSONObject().put("url", url).put("options", opts).toString())
+            JSONObject()
+                .put("statusCode", resp.statusCode)
+                .put("body", resp.body)
+                .apply { if (resp.statusCode == 0) put("error", "网络请求失败") }
+                .toString()
+        }
+        qjs.function("__mucarInited") { args ->
+            sink.onInited(args.getOrNull(0) as? String ?: "{}")
+            null
+        }
+        qjs.function("__mucarLog") { args ->
+            val line = args.getOrNull(0) as? String
+            if (line != null) {
+                while (lastConsole.size >= 20) lastConsole.poll()
+                lastConsole.offer(line)
             }
-        }))
-
+            null
+        }
         // 底层算法函数。JS 侧统一把 Uint8Array 先转成 base64 字符串再传入，
         // Java 侧统一返回「逗号分隔十进制字符串」供 JS bytesFromCsv 构造 Uint8Array。
-        ctx.set("__mucarMd5", JSFunction(ctx, JavaCallback { _, args ->
-            md5Encode(args.getString(0) ?: "")
-        }))
-        ctx.set("__mucarAes", JSFunction(ctx, JavaCallback { _, args ->
+        qjs.function("__mucarMd5") { args -> md5Encode(args.getOrNull(0) as? String ?: "") }
+        qjs.function("__mucarAes") { args ->
             aesEncrypt(
-                b64Decode(args.getString(0) ?: ""),
-                args.getString(1) ?: "",
-                b64Decode(args.getString(2) ?: ""),
-                b64Decode(args.getString(3) ?: ""),
+                b64Decode(args.getOrNull(0) as? String ?: ""),
+                args.getOrNull(1) as? String ?: "",
+                b64Decode(args.getOrNull(2) as? String ?: ""),
+                b64Decode(args.getOrNull(3) as? String ?: ""),
             )
-        }))
-        ctx.set("__mucarRandomBytes", JSFunction(ctx, JavaCallback { _, args ->
-            bytesToCsv(randomBytes(runCatching { args.getInteger(0) }.getOrDefault(16)))
-        }))
-        ctx.set("__mucarB64ToBytes", JSFunction(ctx, JavaCallback { _, args ->
-            b64ToBytesJson(args.getString(0) ?: "")
-        }))
+        }
+        qjs.function("__mucarRandomBytes") { args ->
+            bytesToCsv(randomBytes((args.getOrNull(0) as? Number)?.toInt() ?: 16))
+        }
+        qjs.function("__mucarB64ToBytes") { args -> b64ToBytesJson(args.getOrNull(0) as? String ?: "") }
+    }
 
-        // 宿主引导脚本：构造 lx 对象；能力委托 Java 函数，utils 用纯 JS 操作字节数组。
-        val bootstrap = """
+    /** 宿主引导脚本：构造 lx 对象；能力委托宿主函数，utils 用纯 JS 操作字节数组。 */
+    private val BOOTSTRAP = """
             (function(){
               var EVENT_NAMES = { inited:'inited', request:'request', updateAlert:'updateAlert' };
               var reqHandler = null;
@@ -478,8 +461,15 @@ object JsSourceHost {
                 },
                 request: function(url, opts, cb){
                   if (typeof opts === 'function'){ cb = opts; opts = {}; }
-                  __mucarCb = cb || null;
-                  __mucarRequest(url, JSON.stringify(opts || {}));
+                  // 宿主同步执行 HTTP 并返回响应 JSON，回调在 JS 侧触发，
+                  // 不需要把 JS 函数传进 Kotlin（新引擎绑定只传值）。
+                  var raw = __mucarRequest(url, JSON.stringify(opts || {}));
+                  var r;
+                  try { r = JSON.parse(raw); } catch(e){ r = { statusCode: 0, body: '', error: String(e && e.message || e) }; }
+                  if (cb) {
+                    if (r.error) cb(new Error(r.error), { statusCode: r.statusCode || 0, body: r.body || '', headers: {} }, r.body || '');
+                    else cb(null, { statusCode: r.statusCode || 0, body: r.body || '', headers: {} }, r.body || '');
+                  }
                 },
                 utils: {
                   buffer: {
@@ -528,31 +518,15 @@ object JsSourceHost {
               };
               globalThis.setTimeout = function(fn, ms){ try{ fn && fn(); }catch(e){ __mucarLog('[setTimeout err] '+(e&&e.message)); } return 0; };
               globalThis.clearTimeout = function(){};
-              globalThis.__mucarCall = function(source, action, infoJson){
-                if (!reqHandler) { __mucarResolve && __mucarResolve(''); return; }
+              globalThis.__mucarCall = async function(source, action, infoJson){
+                if (!reqHandler) return '';
                 var info = JSON.parse(infoJson);
-                var p;
-                try { p = reqHandler({ source: source, action: action, info: info }); }
-                catch(e){ __mucarResolve && __mucarResolve(''); return; }
-                Promise.resolve(p).then(function(r){
-                  __mucarResolve && __mucarResolve(r == null ? '' : (typeof r === 'string' ? r : JSON.stringify(r)));
-                }, function(e){
-                  __mucarResolve && __mucarResolve('');
-                });
+                var r = await reqHandler({ source: source, action: action, info: info });
+                return r == null ? '' : (typeof r === 'string' ? r : JSON.stringify(r));
               };
             })();
-        """.trimIndent()
 
-        ctx.set("__mucarInited", JSFunction(ctx, JavaVoidCallback { _, args ->
-            sink.onInited(args.getString(0) ?: "{}")
-        }))
-        ctx.set("__mucarLog", JSFunction(ctx, JavaVoidCallback { _, args ->
-            val line = args.getString(0) ?: return@JavaVoidCallback
-            while (lastConsole.size >= 20) lastConsole.poll()
-            lastConsole.offer(line)
-        }))
-        ctx.executeVoidScript(bootstrap, "bootstrap.js")
-    }
+    """.trimIndent()
 
     /** 取回本次/上次运行的脚本 console 日志（诊断用） */
     fun consoleLog(): List<String> = lastConsole.toList()
@@ -605,9 +579,14 @@ object JsSourceHost {
                 if (attempt == maxAttempts) break
             }
         }
+        // 日志脱敏：脚本请求 URL 常带 key/token 查询参数，调试日志会被复制外发
+        val safeUrl = url.replace(
+            Regex("(?i)([?&](?:key|token|secret|password|auth|sign|signature)=)[^&]*"),
+            "$1***",
+        )
         AppLog.w(
             TAG,
-            "脚本请求 $url -> HTTP $lastCode(${if (lastCode in 500..599) "服务端故障，已重试" else "正常"})",
+            "脚本请求 $safeUrl -> HTTP $lastCode(${if (lastCode in 500..599) "服务端故障，已重试" else "正常"})",
         )
         HttpResponse(lastCode, lastBody)
     }.getOrDefault(HttpResponse(0, ""))
@@ -655,6 +634,4 @@ object JsSourceHost {
         bytesToCsv(Base64.getDecoder().decode(s))
     }.getOrDefault("[]")
 
-    /** 把 Kotlin 字符串转成 JS 字符串字面量（JSON 转义即可） */
-    private fun String.toJsLiteral(): String = JSONObject.quote(this)
 }

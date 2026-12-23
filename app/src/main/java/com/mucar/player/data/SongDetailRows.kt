@@ -52,6 +52,8 @@ object SongDetailRows {
         genre: String,
         onlineYear: String?,
         onlineGenre: String?,
+        /** 在线解析估计的实际音质文案（PlayQuality.actualLabel）；空 = 不显示。 */
+        actualQualityLabel: String? = null,
     ): List<Pair<String, String>> {
         val out = mutableListOf<Pair<String, String>>()
         if (!remote) {
@@ -101,6 +103,9 @@ object SongDetailRows {
         if (bitrate != null) out += "码率" to "$bitrate kbps"
         detail?.fileSizeBytes?.takeIf { it > 0 }?.let {
             out += "文件大小" to formatSize(it)
+        }
+        actualQualityLabel?.takeIf { it.isNotBlank() }?.let {
+            out += "实际音质" to it
         }
         if (durationMs > 0) out += "时长" to formatDuration(durationMs)
         year.ifBlank { onlineYear.orEmpty() }.takeIf { it.isNotBlank() }?.let {

@@ -231,6 +231,9 @@ fun SongDetailSheet(
                     genre = extras.genre,
                     onlineYear = online?.year,
                     onlineGenre = online?.genre,
+                    // 在线曲目显示竞速探活估计的实际音质（请求档不等于实际返回）
+                    actualQualityLabel = com.mucar.player.data.online.OnlineUrlCache
+                        .peek(song.uri)?.actualQualityLabel(),
                 ).forEach { (label, value) -> DetailRow(label, value) }
                 if (remote) {
                     DetailRow(

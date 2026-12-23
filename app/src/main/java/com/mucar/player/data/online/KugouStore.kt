@@ -100,9 +100,8 @@ object KugouStore : OnlineSource {
         val rawTitle = queryTitle?.takeIf { it.isNotBlank() } ?: song.title
         val title = OnlineStore.cleanTitle(rawTitle, rawArtist)
         if (title.isBlank()) return SourceOutcome(note = "歌名为空")
-        val artist = OnlineStore.cleanArtist(rawArtist)
         val wantT = OnlineStore.normalize(title)
-        val wantA = OnlineStore.normalize(artist)
+        val wantArtists = OnlineStore.artistKeys(rawArtist)
 
         var best: JSONObject? = null
         var bestScore = Int.MIN_VALUE
@@ -122,7 +121,7 @@ object KugouStore : OnlineSource {
                 JSONObject(body).optJSONObject("data")?.optJSONArray("lists")
             }.getOrNull()
             if (arr == null || arr.length() == 0) continue
-            val (hit, score) = scoreCandidates(arr, wantT, wantA, song.durationMs)
+            val (hit, score) = scoreCandidates(arr, wantT, wantArtists, song.durationMs)
             if (score > bestScore) {
                 bestScore = score
                 best = hit
@@ -192,21 +191,19 @@ object KugouStore : OnlineSource {
     private fun scoreCandidates(
         arr: JSONArray,
         wantT: String,
-        wantA: String,
+        wantArtists: Set<String>,
         durationMs: Long,
     ): Pair<JSONObject?, Int> {
         var best: JSONObject? = null
         var bestScore = Int.MIN_VALUE
         for (i in 0 until minOf(arr.length(), 12)) {
             val o = arr.optJSONObject(i) ?: continue
-            val t = OnlineStore.normalize(o.optString("SongName"))
+            val t = OnlineStore.normalizedTitle(o.optString("SongName"))
             val ts = OnlineStore.scoreTitleMatch(wantT, t)
             if (ts == 0) continue
             var score = ts
-            val names = OnlineStore.normalize(o.optString("SingerName"))
-            if (wantA.isNotEmpty()) {
-                if (names.isEmpty()) continue
-                if (names != wantA && !names.contains(wantA) && !wantA.contains(names)) continue
+            if (wantArtists.isNotEmpty()) {
+                if (!OnlineStore.artistMatches(wantArtists, o.optString("SingerName"))) continue
                 score += 60
             }
             val d = o.optLong("Duration", 0L) * 1000L

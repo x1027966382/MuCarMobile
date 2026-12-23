@@ -31,6 +31,8 @@ data class ResolveAttempt(
     val priority: Int = 0,
     /** 候选序号（0=主候选），跨平台交错排序用。 */
     val candidateIndex: Int = 0,
+    /** 脚本为该平台声明的最高音质档；null = 未声明（旧脚本，按可能支持处理）。 */
+    val declaredMaxQuality: String? = null,
 ) {
     val key: String get() = "$scriptId|$lxSource|$songmid|${if (fallbackSearch) 1 else 0}"
 }
@@ -43,7 +45,19 @@ data class ResolvedOnline(
     val headers: Map<String, String> = emptyMap(),
     /** 解析时请求的音质档位（LX quality key） */
     val quality: String = DownloadQuality.DEFAULT,
-)
+    /** 探活估计的实际音质档位；null = 估不出（见 PlayQuality.estimate）。 */
+    val actualQuality: String? = null,
+    /** 探活估计的实际平均码率 kbps；0 = 未知。 */
+    val actualBitrateKbps: Int = 0,
+    /** 探活识别的实际格式（MP3/FLAC/AAC…）；空 = 未知。 */
+    val actualFormat: String = "",
+) {
+    /** 详情页/日志用的实际音质文案。 */
+    fun actualQualityLabel(): String = PlayQuality.actualLabel(
+        PlayQuality.Estimate(actualQuality, actualBitrateKbps, actualFormat),
+        quality,
+    )
+}
 
 object OnlineResolve {
     const val RACE_WINDOW = 4
@@ -164,6 +178,7 @@ object OnlineResolve {
                     platformLabel = labelOfLx(lx),
                     priority = meta.priority,
                     candidateIndex = candIndex,
+                    declaredMaxQuality = PlayQuality.declaredMax(meta.qualitys[lx]),
                 )
             }
         }
@@ -185,6 +200,7 @@ object OnlineResolve {
                     platformLabel = labelOfLx(lx),
                     fallbackSearch = true,
                     priority = meta.priority,
+                    declaredMaxQuality = PlayQuality.declaredMax(meta.qualitys[lx]),
                 )
             }
         }
@@ -265,6 +281,14 @@ object OnlineResolve {
      * 整轮再套 [budgetMs] 总预算硬上限，超时直接返回 null。
      * [onAttemptTimeout] 只在给足 [timeoutMs] 仍未完成时回调（预算截断
      * 的半截尝试不算脚本超时，不记健康）。
+     *
+     * 高音质短等（播放音质选择）：[holdWindowMs] > 0 时，首个成功结果
+     * 若 [shouldHold] 判定值得等更高档（入参为当前最佳结果与尚未完成/
+     * 未开始的尝试），不立即返回，而是从该时刻起最多再等
+     * [holdWindowMs]，期间收集到的成功结果按 [scoreOf] 取最高分
+     * （同分先到优先）；等到不再值得等的结果立即返回，窗口到点用已有
+     * 最佳——能播优先，等待有硬上限且不超总预算。短等截断的半截尝试
+     * 不记超时健康（没给足 [timeoutMs]）。
      */
     suspend fun <T> race(
         attempts: List<ResolveAttempt>,
@@ -273,17 +297,30 @@ object OnlineResolve {
         budgetMs: Long = RACE_BUDGET_MS,
         onAttemptTimeout: (ResolveAttempt) -> Unit = {},
         onBudgetExceeded: () -> Unit = {},
+        holdWindowMs: Long = 0L,
+        scoreOf: (T) -> Int = { 0 },
+        shouldHold: (T, List<ResolveAttempt>) -> Boolean = { _, _ -> false },
         attempt: suspend (ResolveAttempt) -> T?,
     ): Pair<ResolveAttempt, T>? {
         if (attempts.isEmpty()) return null
         val batchSize = window.coerceAtLeast(1)
+        val batches = attempts.chunked(batchSize)
         val deadlineNs = System.nanoTime() + budgetMs * 1_000_000L
         val winner = withTimeoutOrNull(budgetMs) {
-            var found: Pair<ResolveAttempt, T>? = null
-            for (batch in attempts.chunked(batchSize)) {
+            var best: Pair<ResolveAttempt, T>? = null
+            var holdDeadlineNs: Long? = null
+            for ((batchIndex, batch) in batches.withIndex()) {
+                val future = batches.drop(batchIndex + 1).flatten()
                 val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
                 if (remainingMs <= 0L) break
-                val batchTimeoutMs = minOf(timeoutMs, remainingMs)
+                // 已有可播结果且短等窗口到点：直接用已有，不再开新批
+                val holdLeftMs = holdDeadlineNs?.let {
+                    (it - System.nanoTime()) / 1_000_000L
+                }
+                if (best != null && holdLeftMs != null && holdLeftMs <= 0L) break
+                var batchTimeoutMs = minOf(timeoutMs, remainingMs)
+                if (holdLeftMs != null) batchTimeoutMs = minOf(batchTimeoutMs, holdLeftMs)
+                if (batchTimeoutMs <= 0L) break
                 // 独立作用域：阻塞的脚本线程不拖住竞速等待
                 val works = batch.map { a ->
                     a to CoroutineScope(SupervisorJob() + Dispatchers.IO).async {
@@ -298,33 +335,62 @@ object OnlineResolve {
                 }
                 try {
                     var remaining = works.toMutableList()
-                    val batchWinner = withTimeoutOrNull(batchTimeoutMs) {
-                        var w: Pair<ResolveAttempt, T>? = null
-                        while (remaining.isNotEmpty() && w == null) {
-                            val done = select {
+                    // 批次等待上限在等待中可能被短等窗口收紧（首个低档成功后），
+                    // 故不用 withTimeoutOrNull 固定封顶，改每轮 select 前算剩余。
+                    val batchStartNs = System.nanoTime()
+                    var settled = false
+                    while (remaining.isNotEmpty() && !settled) {
+                        val nowNs = System.nanoTime()
+                        var waitMs = batchTimeoutMs - (nowNs - batchStartNs) / 1_000_000L
+                        holdDeadlineNs?.let {
+                            waitMs = minOf(waitMs, (it - nowNs) / 1_000_000L)
+                        }
+                        if (waitMs <= 0L) break
+                        val done: Pair<ResolveAttempt, T?> = withTimeoutOrNull(waitMs) {
+                            select<Pair<ResolveAttempt, T?>> {
                                 remaining.forEach { (a, d) -> d.onAwait { a to it } }
                             }
-                            remaining.removeAll { it.first === done.first }
-                            val value = done.second
-                            if (value != null) w = done.first to value
+                        } ?: break
+                        remaining.removeAll { it.first === done.first }
+                        val value = done.second ?: continue
+                        if (best == null || scoreOf(value) > scoreOf(best!!.second)) {
+                            best = done.first to value
                         }
-                        w
+                        val pending = remaining.map { it.first } + future
+                        if (holdWindowMs <= 0L || !shouldHold(best!!.second, pending)) {
+                            settled = true
+                        } else if (holdDeadlineNs == null) {
+                            holdDeadlineNs = minOf(
+                                System.nanoTime() + holdWindowMs * 1_000_000L,
+                                deadlineNs,
+                            )
+                        }
                     }
-                    if (batchWinner != null) {
-                        found = batchWinner
-                        break
-                    }
-                    // 批次等待超时且还有未完成的路：给足 timeoutMs 的记硬超时失败
-                    if (remaining.isNotEmpty() && batchTimeoutMs >= timeoutMs) {
+                    if (settled) break
+                    if (best != null) {
+                        // 本批等完/窗口到点：未来批次不再值得等就收工，
+                        // 否则带着短等截止进下一批继续收集更高档。
+                        val leftMs = holdDeadlineNs?.let {
+                            (it - System.nanoTime()) / 1_000_000L
+                        } ?: 0L
+                        if (future.isEmpty() || leftMs <= 0L ||
+                            !shouldHold(best!!.second, future)
+                        ) break
+                    } else if (remaining.isNotEmpty() && batchTimeoutMs >= timeoutMs &&
+                        // -5ms 容差：毫秒截断会让等满 timeout 的 elapsed 差 1ms
+                        (System.nanoTime() - batchStartNs) / 1_000_000L >= timeoutMs - 5
+                    ) {
+                        // 批次等待超时且还有未完成的路：给足 timeoutMs 的记硬超时失败
                         remaining.forEach { (a, _) -> onAttemptTimeout(a) }
                     }
                 } finally {
                     works.forEach { (_, d) -> d.cancel() }
                 }
             }
-            found
+            best
         }
         if (winner == null && System.nanoTime() >= deadlineNs) onBudgetExceeded()
         return winner
     }
+
 }

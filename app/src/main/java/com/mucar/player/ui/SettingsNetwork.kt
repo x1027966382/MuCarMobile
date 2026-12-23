@@ -204,6 +204,7 @@ internal fun SettingsNetworkSection(state: SettingsState, events: SettingsEvents
     }
 
     DownloadSettingsSection(card)
+    LrcApiSettingsSection(card)
     CacheManagementSection(card, events)
 
 
@@ -252,7 +253,7 @@ if (showSubsonicDialog) {
 }
 
 
-/** 下载设置：默认音质 + 下载目录（SAF）。改目录只影响新下载，已下载不迁移、仍可播。 */
+/** 在线与下载设置：播放音质 + 下载默认音质 + 下载目录（SAF）。改目录只影响新下载。 */
 @Composable
 internal fun DownloadSettingsSection(card: Color) {
     val ctx = LocalContext.current
@@ -287,8 +288,43 @@ internal fun DownloadSettingsSection(card: Color) {
             Toast.makeText(ctx, "下载目录已改为 $name（新下载生效）", Toast.LENGTH_SHORT).show()
         }
     }
-    SectionHeader("下载")
+    var playQuality by remember {
+        mutableStateOf(
+            com.mucar.player.data.online.DownloadQuality.normalize(
+                com.mucar.player.data.Prefs.playQuality,
+            ),
+        )
+    }
+    SectionHeader("在线与下载")
     SettingsCard(cardColor = card) {
+        Column(
+            modifier = Modifier.fillMaxWidth().settingsAnchor("network.playQuality")
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Text(
+                "在线播放音质", style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                "竞速优先所选档，疑似低档会短等更高档；脚本不支持时自动降档，能播优先",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            SettingsChipRow {
+                com.mucar.player.data.online.DownloadQuality.TIERS.forEach { tier ->
+                    ModeChip(
+                        label = com.mucar.player.data.online.DownloadQuality.label(tier)
+                            .substringBefore("（"),
+                        selected = playQuality == tier,
+                    ) {
+                        playQuality = tier
+                        com.mucar.player.data.Prefs.playQuality = tier
+                    }
+                }
+            }
+        }
+        Divider()
         Column(
             modifier = Modifier.fillMaxWidth().settingsAnchor("network.downloadQuality")
                 .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -337,6 +373,80 @@ internal fun DownloadSettingsSection(card: Color) {
                 com.mucar.player.data.Prefs.downloadTreeUri = ""
                 com.mucar.player.data.Prefs.downloadTreeName = ""
                 treeName = ""
+            }
+        }
+    }
+}
+
+/** LrcAPI 自建歌词/封面服务：地址为空不启用；鉴权 key 加密存储、不进日志。 */
+@Composable
+internal fun LrcApiSettingsSection(card: Color) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var base by remember { mutableStateOf(com.mucar.player.data.Prefs.lrcApiBase) }
+    var auth by remember { mutableStateOf(com.mucar.player.data.Prefs.lrcApiAuth) }
+    var testing by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    SectionHeader("LrcAPI 歌词服务")
+    SettingsCard(cardColor = card) {
+        Column(
+            modifier = Modifier.fillMaxWidth().settingsAnchor("network.lrcapi")
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Text(
+                "自建 LrcAPI（NAS）优先补歌词/封面，失败回退在线四源。地址留空不启用。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                base, { base = it },
+                label = { Text("地址 http://192.168.1.5:28883") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                auth, { auth = it },
+                label = { Text("鉴权 key（服务端没设 --auth 就留空）") },
+                singleLine = true,
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    enabled = !testing,
+                    onClick = {
+                        com.mucar.player.data.Prefs.lrcApiBase = base
+                        com.mucar.player.data.Prefs.lrcApiAuth = auth
+                        Toast.makeText(
+                            ctx,
+                            if (base.isBlank()) "LrcAPI 已停用" else "LrcAPI 已保存",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                ) { Text("保存") }
+                Spacer(Modifier.width(8.dp))
+                TextButton(
+                    enabled = !testing && base.isNotBlank(),
+                    onClick = {
+                        testing = true
+                        result = null
+                        scope.launch {
+                            result = com.mucar.player.data.online.LrcApi
+                                .testConnection(base, auth)
+                            testing = false
+                        }
+                    },
+                ) { Text(if (testing) "测试中…" else "测试连接") }
+            }
+            result?.let { (ok, msg) ->
+                Text(
+                    (if (ok) "● " else "● ") + msg,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (ok) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.error,
+                )
             }
         }
     }

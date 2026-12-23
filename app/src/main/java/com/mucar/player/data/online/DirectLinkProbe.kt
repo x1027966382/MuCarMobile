@@ -23,6 +23,10 @@ object DirectLinkProbe {
         /** HTTP 状态码；0 = 网络错误/超时（无响应）。 */
         val statusCode: Int,
         val error: String = "",
+        /** 响应 Content-Type（估实际音质用）；空 = 未知。 */
+        val contentType: String = "",
+        /** 文件总字节数（Content-Range 总长或 200 的 Content-Length）；-1 = 未知。 */
+        val contentLength: Long = -1L,
     ) {
         /** 给日志/状态文案用的失败原因，如「直链不可用 HTTP 403」。 */
         fun failureReason(): String = when {
@@ -35,6 +39,20 @@ object DirectLinkProbe {
 
     /** 纯函数：状态码分类。200/206 可用，其余（含 403/404/5xx）不可用。 */
     fun isUsableStatus(statusCode: Int): Boolean = statusCode == 200 || statusCode == 206
+
+    /**
+     * 纯函数：从探活响应头解析文件总长。206 的 Content-Range
+     * （bytes 0-1/123456）优先；200 时 Content-Length 即总长；
+     * 206 的 Content-Length 只是分片长，不能用。解析不出返回 -1。
+     */
+    fun totalLength(statusCode: Int, contentRange: String?, contentLength: Long): Long {
+        val total = contentRange
+            ?.substringAfterLast('/', "")
+            ?.trim()
+            ?.toLongOrNull()
+        if (total != null && total > 0) return total
+        return if (statusCode == 200 && contentLength > 0) contentLength else -1L
+    }
 
     /**
      * 带脚本返回的 headers 发 Range: bytes=0-1 的 GET 探活，拿到状态码
@@ -57,7 +75,16 @@ object DirectLinkProbe {
                     setRequestProperty("Range", "bytes=0-1")
                 }
                 val code = conn.responseCode
-                Result(isUsableStatus(code), code)
+                Result(
+                    usable = isUsableStatus(code),
+                    statusCode = code,
+                    contentType = conn.contentType.orEmpty(),
+                    contentLength = totalLength(
+                        code,
+                        conn.getHeaderField("Content-Range"),
+                        conn.contentLengthLong,
+                    ),
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {

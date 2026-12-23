@@ -182,10 +182,45 @@ object OnlineSearch {
     var lastResolveFailure: String = ""
         private set
 
+    /**
+     * 解析直链。[quality] 为请求档位；[allowDowngrade] 为真时（在线播放）
+     * 所选档全失败自动逐档降档重试，能播优先于音质——选了 flac 也不会
+     * 因为脚本只给 320k 就播不了。下载链路自己逐档调用并记录实际档位，
+     * 传 false 保持单档语义。各档共享 45s 总预算（与直链缓存超时对齐）。
+     */
     suspend fun resolveDetailed(
         result: OnlineSearch.Result,
         excludedKeys: Set<String> = emptySet(),
         quality: String = DownloadQuality.DEFAULT,
+        allowDowngrade: Boolean = false,
+    ): ResolvedOnline? {
+        val selected = DownloadQuality.normalize(quality)
+        if (!allowDowngrade) {
+            return resolveAtQuality(result, excludedKeys, selected, OnlineResolve.RACE_BUDGET_MS)
+        }
+        val started = android.os.SystemClock.elapsedRealtime()
+        val totalBudgetMs = 45_000L
+        for (tier in DownloadQuality.fallbackChain(selected)) {
+            val elapsed = android.os.SystemClock.elapsedRealtime() - started
+            val remaining = totalBudgetMs - elapsed
+            if (remaining <= 0L) break
+            if (tier != selected) {
+                AppLog.i(TAG, "音质降档重试 ${result.title}：$selected -> $tier")
+            }
+            val resolved = resolveAtQuality(
+                result, excludedKeys, tier,
+                minOf(OnlineResolve.RACE_BUDGET_MS, remaining),
+            )
+            if (resolved != null) return resolved
+        }
+        return null
+    }
+
+    private suspend fun resolveAtQuality(
+        result: OnlineSearch.Result,
+        excludedKeys: Set<String>,
+        quality: String,
+        budgetMs: Long,
     ): ResolvedOnline? {
         if (!Prefs.jsSourceEnabled) {
             lastResolveFailure = "JS 音源未启用"
@@ -215,6 +250,22 @@ object OnlineSearch {
         val failures = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val winner = OnlineResolve.race(
             attempts,
+            budgetMs = budgetMs,
+            // 高音质短等：首个可播结果估计低于所选档、且还有尝试声明
+            // 支持更高档时，最多再等 1.5s 收集更高档（见 PlayQuality）。
+            holdWindowMs = if (PlayQuality.rank(quality) > PlayQuality.rank("128k")) {
+                PlayQuality.HOLD_WINDOW_MS
+            } else 0L,
+            scoreOf = { resolved: ResolvedOnline ->
+                PlayQuality.rank(resolved.actualQuality ?: quality)
+            },
+            shouldHold = { resolved: ResolvedOnline, pending ->
+                PlayQuality.shouldHold(
+                    quality,
+                    resolved.actualQuality,
+                    pending.map { it.declaredMaxQuality },
+                )
+            },
             onAttemptTimeout = { attempt ->
                 // 硬超时（1.4.14）：脚本阻塞打不断，超时即记失败进下一批
                 failures += "${attempt.lxSource}:超时"
@@ -280,10 +331,17 @@ object OnlineSearch {
                 return@race null
             }
             ScriptHealthStore.record(attempt.scriptName, attempt.lxSource, ScriptHealth.Outcome.SUCCESS)
+            // 实际音质估计：脚本声明/请求档不等于实际返回，探活的
+            // Content-Type/总长 + 时长估实际档位，日志与详情页都以此为准。
+            val estimate = PlayQuality.estimate(
+                url, probe.contentType, probe.contentLength, result.durationMs,
+            )
             AppLog.i(
                 TAG,
                 "竞速尝试成功 ${attempt.scriptName}[${attempt.lxSource}] " +
-                    "${elapsed()}ms 探活HTTP ${probe.statusCode}",
+                    "${elapsed()}ms 探活HTTP ${probe.statusCode} " +
+                    "请求音质=${DownloadQuality.normalize(quality)} " +
+                    "实际音质=${PlayQuality.actualLabel(estimate, quality)}",
             )
             ResolvedOnline(
                 url = url,
@@ -292,6 +350,9 @@ object OnlineSearch {
                 attemptKey = attempt.key,
                 headers = headers,
                 quality = DownloadQuality.normalize(quality),
+                actualQuality = estimate.tier,
+                actualBitrateKbps = estimate.bitrateKbps,
+                actualFormat = estimate.format,
             )
         }
         if (winner == null) {
@@ -303,7 +364,11 @@ object OnlineSearch {
         lastResolveFailure = ""
         val resolved = winner.second
         OnlineHeaders.put(resolved.url, resolved.headers)
-        AppLog.i(TAG, "竞速命中 ${result.title} -> ${resolved.scriptName}[${winner.first.lxSource}]")
+        AppLog.i(
+            TAG,
+            "竞速命中 ${result.title} -> ${resolved.scriptName}[${winner.first.lxSource}] " +
+                "实际音质=${resolved.actualQualityLabel()}",
+        )
         return resolved
     }
 

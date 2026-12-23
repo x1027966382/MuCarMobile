@@ -74,9 +74,8 @@ object QqStore {
         val rawTitle = queryTitle?.takeIf { it.isNotBlank() } ?: song.title
         val title = OnlineStore.cleanTitle(rawTitle, rawArtist)
         if (title.isBlank()) return SearchOutcome(null, "歌名为空")
-        val artist = OnlineStore.cleanArtist(rawArtist)
         val wantT = OnlineStore.normalize(title)
-        val wantA = OnlineStore.normalize(artist)
+        val wantArtists = OnlineStore.artistKeys(rawArtist)
 
         var best: SongHit? = null
         var bestScore = Int.MIN_VALUE
@@ -99,7 +98,7 @@ object QqStore {
                 lastNote = "QQ音乐没有这首歌"
                 continue
             }
-            val (hit, score) = scoreCandidates(arr, wantT, wantA, song.durationMs)
+            val (hit, score) = scoreCandidates(arr, wantT, wantArtists, song.durationMs)
             if (score > bestScore) {
                 bestScore = score
                 best = hit
@@ -208,7 +207,7 @@ object QqStore {
     private fun scoreCandidates(
         arr: org.json.JSONArray,
         wantT: String,
-        wantA: String,
+        wantArtists: Set<String>,
         durationMs: Long,
     ): Pair<SongHit?, Int> {
         var best: SongHit? = null
@@ -216,7 +215,7 @@ object QqStore {
         for (i in 0 until minOf(arr.length(), 12)) {
             val o = arr.optJSONObject(i) ?: continue
             var score = 0
-            val t = OnlineStore.normalize(o.optString("songname"))
+            val t = OnlineStore.normalizedTitle(o.optString("songname"))
             val ts = OnlineStore.scoreTitleMatch(wantT, t)
             if (ts == 0) continue
             score += ts
@@ -233,11 +232,9 @@ object QqStore {
                 }
                 names = sb.toString()
             }
-            val singersMatch = (0 until (singers?.length() ?: 0)).any { j ->
-                OnlineStore.normalize(singers?.optJSONObject(j)?.optString("name")) == wantA
-            }
-            if (wantA.isNotEmpty() && !singersMatch) continue
-            if (wantA.isNotEmpty()) score += 60
+            val singersMatch = OnlineStore.artistMatches(wantArtists, names)
+            if (wantArtists.isNotEmpty() && !singersMatch) continue
+            if (wantArtists.isNotEmpty()) score += 60
             val d = o.optLong("interval", 0L) * 1000L
             val diff = if (durationMs > 0 && d > 0) abs(d - durationMs) else -1L
             if (diff >= 0) {

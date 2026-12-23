@@ -59,6 +59,10 @@ object SettingsSearch {
         Entry("network.storage", "存储占用", "存储 占用 空间 下载 大小", SettingsPage.Network),
         Entry("network.downloads", "已下载歌曲", "下载 批量删除 已下载 download", SettingsPage.Network),
         Entry("network.pageSize", "Navidrome 每页条数", "每页 条数 分页 pagesize", SettingsPage.Network),
+        Entry("network.playQuality", "在线播放音质", "在线 播放 音质 320k flac 高音质 码率", SettingsPage.Network),
+        Entry("network.downloadQuality", "默认下载音质", "下载 音质 320k flac 高音质", SettingsPage.Network),
+        Entry("network.downloadDir", "下载目录", "下载 目录 文件夹 saf 路径", SettingsPage.Network),
+        Entry("network.lrcapi", "LrcAPI 歌词服务", "lrcapi 歌词 封面 nas 自建 鉴权 28883", SettingsPage.Network),
         // 数据与关于
         Entry("diagnostics.permissions", "权限总览", "权限 通知 所有文件 悬浮窗 定位 授权", SettingsPage.Data),
         Entry("diagnostics.playback", "播放诊断", "诊断 没声音 播不了", SettingsPage.Data),

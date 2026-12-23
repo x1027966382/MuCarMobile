@@ -75,9 +75,8 @@ object NeteaseStore {
         val rawTitle = queryTitle?.takeIf { it.isNotBlank() } ?: song.title
         val title = OnlineStore.cleanTitle(rawTitle, rawArtist)
         if (title.isBlank()) return SearchOutcome(null, "歌名为空")
-        val artist = OnlineStore.cleanArtist(rawArtist)
         val wantT = OnlineStore.normalize(title)
-        val wantA = OnlineStore.normalize(artist)
+        val wantArtists = OnlineStore.artistKeys(rawArtist)
         val wantDur = song.durationMs
 
         var best: SongHit? = null
@@ -95,7 +94,7 @@ object NeteaseStore {
                 lastNote = "网易云没有这首歌"
                 continue
             }
-            val (hit, score) = scoreCandidates(arr, wantT, wantA, wantDur)
+            val (hit, score) = scoreCandidates(arr, wantT, wantArtists, wantDur)
             if (score > bestScore) {
                 bestScore = score
                 best = hit
@@ -165,7 +164,7 @@ object NeteaseStore {
     private fun scoreCandidates(
         arr: org.json.JSONArray,
         wantT: String,
-        wantA: String,
+        wantArtists: Set<String>,
         wantDur: Long,
     ): Pair<SongHit?, Int> {
         var best: SongHit? = null
@@ -173,7 +172,7 @@ object NeteaseStore {
         for (i in 0 until minOf(arr.length(), 12)) {
             val o = arr.optJSONObject(i) ?: continue
             var score = 0
-            val t = OnlineStore.normalize(o.optString("name"))
+            val t = OnlineStore.normalizedTitle(o.optString("name"))
             val ts = OnlineStore.scoreTitleMatch(wantT, t)
             if (ts == 0) continue
             score += ts
@@ -187,11 +186,14 @@ object NeteaseStore {
                 }
             }
             val firstArtistId = artists?.optJSONObject(0)?.optLong("id", 0L) ?: 0L
-            val artistMatch = (0 until (artists?.length() ?: 0)).any { j ->
-                OnlineStore.normalize(artists?.optJSONObject(j)?.optString("name")) == wantA
-            }
-            if (wantA.isNotEmpty() && !artistMatch) continue
-            if (wantA.isNotEmpty()) score += 60
+            val artistMatch = OnlineStore.artistMatches(
+                wantArtists,
+                (0 until (artists?.length() ?: 0)).joinToString("、") {
+                    artists?.optJSONObject(it)?.optString("name").orEmpty()
+                },
+            )
+            if (wantArtists.isNotEmpty() && !artistMatch) continue
+            if (wantArtists.isNotEmpty()) score += 60
 
             val d = o.optLong("duration", 0L)
             val diff = if (wantDur > 0 && d > 0) kotlin.math.abs(d - wantDur) else -1L

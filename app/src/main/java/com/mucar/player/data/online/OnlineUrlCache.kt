@@ -58,7 +58,11 @@ object OnlineUrlCache {
                 self = scope.async {
                     try {
                         val excludedKeys = excluded[uri]?.toSet() ?: emptySet()
-                        val resolved = OnlineSearch.resolveDetailed(ref.toResult(), excludedKeys)
+                        val resolved = OnlineSearch.resolveDetailed(
+                            ref.toResult(), excludedKeys,
+                            quality = com.mucar.player.data.Prefs.playQuality,
+                            allowDowngrade = true,
+                        )
                         if (resolved != null) {
                             cache[uri] = Entry(resolved, System.currentTimeMillis())
                             OnlineHeaders.put(resolved.url, resolved.headers)

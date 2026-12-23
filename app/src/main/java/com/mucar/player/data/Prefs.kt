@@ -491,6 +491,11 @@ object Prefs {
         get() = if (ready) sp.getString("downloadQuality", "320k") ?: "320k" else "320k"
         set(value) { if (ready) sp.edit().putString("downloadQuality", value).apply() }
 
+    /** 在线播放音质（LX quality key，默认 320k；解析失败自动降档，能播优先） */
+    var playQuality: String
+        get() = if (ready) sp.getString("playQuality", "320k") ?: "320k" else "320k"
+        set(value) { if (ready) sp.edit().putString("playQuality", value).apply() }
+
     /** 下载目录 SAF tree Uri（空 = App 私有 downloads 目录）；改后只影响新下载 */
     var downloadTreeUri: String
         get() = if (ready) sp.getString("downloadTreeUri", "") ?: "" else ""
@@ -500,6 +505,18 @@ object Prefs {
     var downloadTreeName: String
         get() = if (ready) sp.getString("downloadTreeName", "") ?: "" else ""
         set(value) { if (ready) sp.edit().putString("downloadTreeName", value).apply() }
+
+    /** LrcAPI 自建歌词/封面服务地址（空 = 不启用，补全走四源） */
+    var lrcApiBase: String
+        get() = if (ready) sp.getString("lrcApiBase", "") ?: "" else ""
+        set(value) { if (ready) sp.edit().putString("lrcApiBase", value.trim()).apply() }
+
+    /** LrcAPI 鉴权 key：Keystore AES-GCM 加密落盘，明文只在内存与请求头里，不进日志 */
+    var lrcApiAuth: String
+        get() = if (ready) SecretBox.decrypt(sp.getString("lrcApiAuthEnc", "")) else ""
+        set(value) {
+            if (ready) sp.edit().putString("lrcApiAuthEnc", SecretBox.encrypt(value.trim())).apply()
+        }
 
     /** 脚本列表：JSON 数组，每项含 id/name/version/author/description/content/enabled */
     var jsSources: String

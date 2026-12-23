@@ -264,7 +264,48 @@ object OnlineStore {
         // 自动补全不为 id 单独联网，评论页打开时自会解析（CommentStore）。
         val needIds = force && ids.isEmpty()
 
-        if (needLyrics || needMeta || needIds) {
+        // LrcAPI 优先：用户 NAS 自建服务（快、能读本地目录歌词），取到就不跑四源；
+        // 没取到/只取到一半，缺的项继续四源补（不覆盖 LrcAPI 已给的，除非四源歌词质量更高）。
+        var lrcApiCoverDone = false
+        if ((needLyrics || needMeta) && LrcApi.enabled) {
+            if (needLyrics && lyricsLrc.isNullOrBlank()) {
+                val text = LrcApi.fetchLyrics(song)
+                val lines = text?.let { LrcParser.parse(it).orEmpty() }.orEmpty()
+                if (!text.isNullOrBlank() && lines.isNotEmpty()) {
+                    lyricsLrc = text
+                    synced = lines.any { it.timeMs > 0 }
+                    instrumental = false
+                    lyricSource = "LrcAPI"
+                    lyricNote = "歌词 ${lines.size} 行(${if (synced) "带时间轴" else "纯文本"} · LrcAPI)"
+                }
+            }
+            if (needMeta && coverUrl == null) {
+                val got = LrcApi.fetchCover(song)
+                if (got != null) {
+                    val (bytes, url) = got
+                    val dimensions = runCatching {
+                        com.mucar.player.data.BitmapDecode.dimensions(bytes)
+                    }.getOrNull()
+                    if (!isPlaceholder(dimensions)) {
+                        val f = coverFile(context, song.id)
+                        val written = runCatching {
+                            f.parentFile?.mkdirs(); f.writeBytes(bytes); true
+                        }.getOrDefault(false)
+                        if (written) {
+                            coverUrl = url
+                            metaSource = "LrcAPI"
+                            storefront = "LrcAPI"
+                            metaNote = "封面已找到(LrcAPI)"
+                            lrcApiCoverDone = true
+                        }
+                    }
+                }
+            }
+        }
+        val stillNeedLyrics = needLyrics && (lyricsLrc.isNullOrBlank() || force)
+        val stillNeedMeta = needMeta && !lrcApiCoverDone && coverUrl == null
+
+        if (stillNeedLyrics || stillNeedMeta || needIds) {
             val started = android.os.SystemClock.elapsedRealtime()
             // 1.4.4 竞速：四源并发搜索；任一源先给出合格命中（打分≥150，
             // 即歌名+歌手+时长基本吻合）后只再等 350ms 宽限收齐其余已完成结果，
@@ -321,7 +362,7 @@ object OnlineStore {
                     "冷却=${SourceRegistry.all.filter { SourceRegistry.isCooling(it.id) }.joinToString(",") { it.id }.ifBlank { "无" }}",
             )
 
-            if (needLyrics) {
+            if (stillNeedLyrics) {
                 val lrcMap: Map<String, String> = fetchFromSources<String>(hits) { src, h ->
                     guardedFetch<String>(src) { src.lyric(h) }
                 }
@@ -333,7 +374,9 @@ object OnlineStore {
                         compareBy<Map.Entry<String, String>> { lyricQuality(it.value) }
                             .thenBy { -LYRIC_ORDER.indexOf(it.key).let { i -> if (i < 0) 99 else i } }
                     )?.let { it.key to it.value }
-                if (picked != null) {
+                if (picked != null && (lyricsLrc.isNullOrBlank() ||
+                        lyricQuality(picked.second) > lyricQuality(lyricsLrc.orEmpty()))
+                ) {
                     val (sid, text) = picked
                     val lines = LrcParser.parse(text).orEmpty()
                     if (lines.isNotEmpty()) {
@@ -349,7 +392,7 @@ object OnlineStore {
                 }
             }
 
-            if (needMeta) {
+            if (stillNeedMeta) {
                 val coverMap: Map<String, String> = fetchFromSources<String>(hits) { src, h ->
                     guardedFetch<String>(src) { src.cover(h) }
                 }
@@ -897,6 +940,11 @@ object OnlineStore {
                     instanceFollowRedirects = true
                     setRequestProperty("User-Agent", UA)
                     setRequestProperty("Accept", "image/*,*/*")
+                    // LrcAPI 封面刷新下载要带鉴权头（key 不进 URL/日志）
+                    val lrcBase = LrcApi.normalizeBase(Prefs.lrcApiBase)
+                    if (lrcBase != null && url.startsWith(lrcBase) && Prefs.lrcApiAuth.isNotBlank()) {
+                        setRequestProperty("Authorization", Prefs.lrcApiAuth)
+                    }
                 }
                 val code = conn.responseCode
                 if (code !in 200..299) return@withContext null
@@ -966,6 +1014,15 @@ object OnlineStore {
         return n.isEmpty() || n in PLACEHOLDER_ARTISTS
     }
 
+    /** 裸后缀词表（长词优先，大小写不敏感，可带空格/破折号/下划线分隔也可直接粘连） */
+    private val BARE_SUFFIX = Regex(
+        """(?i)[\s\-_·.]*(演唱会版|录音室版|现场版|伴奏版|纯音乐版|完整版|原唱版|翻唱版|钢琴版|吉他版|慢摇版|加速版|合唱版|独唱版|重制版|母带版|无损版|高清版|试听版|剪辑版|女生版|男生版|live版|dj版|remix版|新版|旧版|伴奏|纯音乐|完整版|无损|高清|超清|高品质|现场|翻唱|live|remix|instrumental|acoustic|karaoke|explicit|deluxe|remaster(ed)?|hi-?res|hires|flac|320k|128k|sq|hq|dj|版)$"""
+    )
+
+    /** 常见繁体字→简体（歌名/歌手高频字，normalize 时统一，防 周杰倫≠周杰伦 硬拒） */
+    private val TRAD_TO_SIMP: Map<Char, Char> =
+        "倫傑華國愛夢風雲淚傷離別還這裡個們時來過為麼點開關門聽說話語誰認識讓給從後長樂歡雙飛鳥魚馬龍鳳蘭蓮櫻楓樹葉陽陰圓滿劉張陳楊黃趙吳鄭謝韓馮鄧蕭蘇盧蔣蔡賈閻餘鍾譚鄒陸顧邵萬錢湯賀賴龔龐樊顏嚴溫蘆魯韋畢聶叢邢齊莊塗穀時耿詹關凌費紀歐項遊衛鮑覃寧閔豐廖湯蔡蕭傅葉閻戀憂懷憶願歲歷歸遙遠邊鄉鎮島橋燈煙霧電靜聲響韻詩詞戲劇畫書寫讀記慮驚懼緣約誓諾誠虛實靈魂聖賢眾軍戰鬥勝敗榮耀輝燦爛絢麗豔嬌媚剛強堅韌輕緩閒鬧熱涼暖寒濕乾淨潔髒亂齊整聚會慶禮儀節".zip("伦杰华国爱梦风云泪伤离别还这里个们时来过为什么点开关门听说语谁认识让给从后长乐欢双飞鸟鱼马龙凤兰莲樱枫树叶阳阴圆满刘张陈杨黄赵吴郑谢韩冯邓萧苏卢蒋蔡贾阎余钟谭邹陆顾邵万钱汤贺赖龚庞樊颜严温芦鲁韦毕聂丛邢齐庄涂谷时耿詹关凌费纪欧项游卫鲍覃宁闵丰廖汤蔡萧傅叶阎恋忧怀忆愿岁历归遥远边乡镇岛桥灯烟雾电静声响韵诗词戏剧画书写读记虑惊惧缘约誓诺诚虚实灵魂圣贤众军战斗胜败荣耀辉灿烂绚丽艳娇媚刚强坚韧轻缓闲闹热凉暖寒湿干净洁脏乱齐整聚会庆礼仪节").toMap()
+
     fun cleanTitle(raw: String, artist: String = ""): String {
         var s = raw.trim()
         // 1) 扩展名（本地文件标题常把 .mp3/.flac 带进来）
@@ -976,11 +1033,22 @@ object OnlineStore {
         s = s.replace(Regex("""[\(\（\[【].*?[\)\）\]】]"""), " ")
         // 4) 破折号引出的版本后缀（含中文破折号）
         s = s.replace(
-            Regex("""(?i)\s*[-–—]\s*(remaster(ed)?|live|radio edit|explicit|deluxe|hi-?res|hires|cover|instrumental|伴奏|纯音乐|版).*$"""),
+            Regex("""(?i)\s*[-–—]\s*(remaster(ed)?|live|radio edit|explicit|deluxe|hi-?res|hires|cover|instrumental|acoustic|remix|dj|伴奏|纯音乐|现场|翻唱|完整|原唱|无损|高清|版).*$"""),
             " ",
         )
-        // 5) feat / ft / featuring：必须前面有空格 + 词边界，否则会吃掉 "Swift" 里的 ft
-        s = s.replace(Regex("""(?i)\s+(feat\.?|ft\.?|featuring)\b.*$"""), " ")
+        // 5) feat / ft / featuring：空格或汉字后都算（晴天feat.梁静茹），词边界防吃 "Swift"
+        s = s.replace(Regex("""(?i)(?<=\s|[\u4e00-\u9fff）】\]])(feat\.?|ft\.?|featuring)\b.*$"""), " ")
+        // 5b) 裸版本后缀（无括号无破折号，本地文件名最常见）：晴天Live版 / 晴天DJ / 晴天伴奏 /
+        //     晴天完整版 / 晴天无损。循环剥，剥完不能为空（歌名本身叫 Live 的不动）。
+        var stripped = true
+        while (stripped) {
+            stripped = false
+            val m = BARE_SUFFIX.find(s.trimEnd())
+            if (m != null && m.range.first >= 1) {
+                val rest = s.substring(0, m.range.first).trimEnd(' ', '-', '–', '—', '_', '.', '·')
+                if (rest.isNotBlank()) { s = rest; stripped = true }
+            }
+        }
         // 6) 下划线、全角破折号统一成空格/半角
         s = s.replace('_', ' ').replace('—', '-').replace('–', '-')
 
@@ -1030,8 +1098,33 @@ object OnlineStore {
 
     internal fun normalize(s: String?): String =
         (s ?: "").lowercase()
+            .map { TRAD_TO_SIMP[it] ?: it }.joinToString("")
             .replace(Regex("""[^\p{L}\p{N}]"""), "")
             .trim()
+
+    /** 候选标题归一：与本地同走 cleanTitle，平台返回的 (Live)/DJ版 后缀同样剥掉再比 */
+    internal fun normalizedTitle(raw: String?): String = normalize(cleanTitle(raw.orEmpty()))
+
+    /** 歌手名集合：多歌手拆分（&、,;/ feat），逐个 clean+normalize，占位歌手丢弃 */
+    internal fun artistKeys(raw: String?): Set<String> {
+        if (raw.isNullOrBlank() || isPlaceholderArtist(raw)) return emptySet()
+        val noFeat = raw.replace(Regex("""(?i)\s+(feat\.?|ft\.?|featuring)\b.*$"""), " ")
+        return Regex("""\s*[&、,;；/+]\s*""").split(noFeat)
+            .map { normalize(it) }
+            .filter { it.isNotEmpty() && it !in PLACEHOLDER_ARTISTS }
+            .toSet()
+    }
+
+    /**
+     * 歌手是否命中：任一本地歌手与任一候选歌手相等，或一方包含另一方且短边>=2
+     * （周杰伦 vs 周杰伦JayChou）。同名不同歌手（want 有值、候选全对不上）返回 false 拦串歌。
+     */
+    internal fun artistMatches(want: Set<String>, candidateRaw: String?): Boolean {
+        if (want.isEmpty()) return true
+        val got = artistKeys(candidateRaw)
+        if (got.isEmpty()) return false
+        return want.any { w -> got.any { g -> g == w || (minOf(g.length, w.length) >= 2 && (g.contains(w) || w.contains(g))) } }
+    }
 
     /**
      * 标题相似度（0..1）。normalize 后：
@@ -1048,7 +1141,11 @@ object OnlineStore {
         val (long, short) = if (a.length >= b.length) a to b else b to a
         if (long.contains(short)) {
             val ratio = short.length.toDouble() / long.length
-            return if (ratio >= 0.75) 0.75 + (ratio - 0.75) else 0.0
+            if (ratio >= 0.75) return 0.75 + (ratio - 0.75)
+            // 歌名后多几个字（未知后缀没被词表剥掉）：前缀相同且多出<=4字算模糊命中，
+            // 只给 65 分档，必须再靠歌手(+60)佐证才过线；精确候选在列表里时仍优先。
+            if (short.length >= 2 && long.startsWith(short) && long.length - short.length <= 4) return 0.82
+            return 0.0
         }
         // 长度差太大直接否，省得编辑距离误合
         if (long.length - short.length > maxOf(4, (long.length * 0.3).toInt())) return 0.0

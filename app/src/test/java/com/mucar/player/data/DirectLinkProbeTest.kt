@@ -34,6 +34,25 @@ class DirectLinkProbeTest {
     }
 
     @Test
+    fun sniffFormatByMagic() {
+        assertEquals("FLAC", DirectLinkProbe.sniffFormat("fLaC".toByteArray() + ByteArray(32)))
+        assertEquals("MP3", DirectLinkProbe.sniffFormat("ID3".toByteArray() + ByteArray(32)))
+        assertEquals("OGG", DirectLinkProbe.sniffFormat("OggS".toByteArray() + ByteArray(32)))
+        assertEquals(
+            "AAC",
+            DirectLinkProbe.sniffFormat(byteArrayOf(0, 0, 0, 24) + "ftypM4A ".toByteArray()),
+        )
+        assertEquals(
+            "MP3",
+            DirectLinkProbe.sniffFormat(byteArrayOf(0xFF.toByte(), 0xFB.toByte(), 0x90.toByte(), 0)),
+        )
+        // HTML 错误页/加密伪装：识别不出，探活判不可用（防 3003 赢竞速）
+        assertEquals("", DirectLinkProbe.sniffFormat("<html>error</html>".toByteArray()))
+        assertEquals("", DirectLinkProbe.sniffFormat(ByteArray(64) { 0x5A }))
+        assertEquals("", DirectLinkProbe.sniffFormat(ByteArray(0)))
+    }
+
+    @Test
     fun capAttemptsTruncatesTail() {
         val attempts = (1..100).map { i ->
             ResolveAttempt("s$i", "脚本$i", "//", "tx", "mid$i", "QQ音乐")

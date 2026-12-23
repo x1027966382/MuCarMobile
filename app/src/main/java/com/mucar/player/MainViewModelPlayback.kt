@@ -432,7 +432,11 @@ internal fun MainViewModel.ensureOnlineResolved(
         }
     }
     val job = viewModelScope.launch {
-        val resolved = com.mucar.player.data.online.OnlineUrlCache.resolve(ref)
+        val resolved = com.mucar.player.data.online.OnlineUrlCache.resolve(
+            ref,
+            // 预热降并发：当前曲目竞速/换源重试优先，预热不抢 JS 闸门
+            raceWindow = if (isCurrent) 4 else 2,
+        )
         if (_queue.value.getOrNull(_index.value)?.id != song.id) return@launch
         if (resolved == null) {
             val reason = com.mucar.player.data.online.OnlineSearch.lastResolveFailure
@@ -463,23 +467,27 @@ internal fun MainViewModel.ensureOnlineResolved(
 internal fun MainViewModel.preResolveOnlineAround(index: Int) {
     val next = _queue.value.getOrNull(index + 1) ?: return
     if (!com.mucar.player.data.online.OnlineTrack.isOnline(next)) return
-    val current = _queue.value.getOrNull(index)
-    val currentRef = current?.let {
-        com.mucar.player.data.online.OnlineTrack.refOf(it)
-    }
-    if (currentRef == null ||
-        com.mucar.player.data.online.OnlineUrlCache.isResolved(current.uri)
-    ) {
-        ensureOnlineResolved(index + 1, autoPlayAfter = false)
-        return
-    }
+    if (com.mucar.player.data.online.OnlineUrlCache.isResolved(next.uri)) return
+    val current = _queue.value.getOrNull(index) ?: return
+    val currentRef = com.mucar.player.data.online.OnlineTrack.refOf(current)
     onlinePrewarmWaitJob?.cancel()
     onlinePrewarmWaitJob = viewModelScope.launch {
-        // 与当前曲目的解析共用单飞，等它落定再预热下一首
-        com.mucar.player.data.online.OnlineUrlCache.resolve(currentRef)
-        if (_queue.value.getOrNull(index)?.id == current.id) {
-            ensureOnlineResolved(index + 1, autoPlayAfter = false)
+        // 防卡死（真机 19:02 日志）：当前曲目刚解析出直链就预热下一首，
+        // 当前随即 3003 换源重试时，预热 4 路与重试 4 路抢 JS 实例闸门
+        // （上限 6），重试的头部音源排队 5s 后「引擎繁忙」全失败，
+        // 后面几首同样被堵。预热延后 8s：当前真播起来（或已换源落定）
+        // 再预热，且预热竞速窗口降到 2（见 ensureOnlineResolved）。
+        if (currentRef != null &&
+            !com.mucar.player.data.online.OnlineUrlCache.isResolved(current.uri)
+        ) {
+            com.mucar.player.data.online.OnlineUrlCache.resolve(currentRef)
         }
+        delay(8_000L)
+        // 期间用户切歌/当前曲目已换，旧预热作废
+        if (_index.value != index) return@launch
+        if (_queue.value.getOrNull(index)?.id != current.id) return@launch
+        if (_queue.value.getOrNull(index + 1)?.id != next.id) return@launch
+        ensureOnlineResolved(index + 1, autoPlayAfter = false)
     }
 }
 
@@ -514,6 +522,14 @@ internal fun MainViewModel.retryOnlineAfterError(error: PlaybackException): Bool
     _onlineStatus.value = "直链失效，正在换源重试（$retries/3）..."
     record("在线直链失效换源: ${song.title} 第 $retries 次 code=${error.errorCode}")
     com.mucar.player.player.CrossfadeEngine.cancel()
+    // 换源重试优先于预热：撤掉预热等待/竞速，JS 闸门全给当前曲目
+    onlinePrewarmWaitJob?.cancel()
+    onlinePrewarmJob?.cancel()
+    onlinePrewarmUri?.let {
+        com.mucar.player.data.online.OnlineUrlCache.cancelResolve(it)
+    }
+    onlinePrewarmJob = null
+    onlinePrewarmUri = null
     ensureOnlineResolved(index, autoPlayAfter = true, startPositionMs = pos)
     player.seekTo(index, pos)
     player.prepare()

@@ -62,6 +62,20 @@ class PlayQualityTest {
     }
 
     @Test
+    fun `高码率无后缀判无损不标320k`() {
+        // 真机日志：842/1018/2427/2735kbps 曾误标 320k
+        fun tier(kbps: Int): String? {
+            val bytes = kbps * 1000L * 240 / 8
+            return PlayQuality.estimate("https://x.com/stream?id=1", null, bytes, 240_000).tier
+        }
+        assertEquals("flac", tier(842))
+        assertEquals("flac", tier(1018))
+        assertEquals("flac24bit", tier(2427))
+        assertEquals("flac24bit", tier(2735))
+        assertEquals("320k", tier(320))
+    }
+
+    @Test
     fun `估不出返回null不误判`() {
         assertNull(PlayQuality.estimate("https://x.com/a", null, -1, 240_000).tier)
         assertNull(PlayQuality.estimate("https://x.com/a.mp3", null, 9_600_000, 0).tier)

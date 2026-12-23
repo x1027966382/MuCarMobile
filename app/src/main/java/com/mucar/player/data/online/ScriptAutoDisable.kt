@@ -59,6 +59,8 @@ object ScriptAutoDisable {
         "unable to resolve host", "no address associated",
         "network is unreachable", "failed to connect", "connection reset",
         "sslhandshake", "certpathvalidator",
+        // JS 闸门繁忙是本机并发挤占，不是脚本后端坏，绝不能计数误关
+        "js 引擎繁忙", "js引擎繁忙",
     )
 
     /** 纯函数：按失败原因文本分类。超时单独一类（调用方也可直接传 TIMEOUT）。 */

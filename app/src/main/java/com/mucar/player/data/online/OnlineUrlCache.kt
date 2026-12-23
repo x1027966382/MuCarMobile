@@ -49,7 +49,7 @@ object OnlineUrlCache {
      * 单飞 Deferred 若已被取消（用户切歌取消旧竞速），清掉重建，
      * 不能让后续同歌拿到已取消的 Deferred 直接失败。
      */
-    suspend fun resolve(ref: OnlineTrackRef): ResolvedOnline? {
+    suspend fun resolve(ref: OnlineTrackRef, raceWindow: Int = OnlineResolve.RACE_WINDOW): ResolvedOnline? {
         val uri = OnlineTrack.encode(ref)
         peek(uri)?.let { return it }
         while (true) {
@@ -62,6 +62,7 @@ object OnlineUrlCache {
                             ref.toResult(), excludedKeys,
                             quality = com.mucar.player.data.Prefs.playQuality,
                             allowDowngrade = true,
+                            raceWindow = raceWindow,
                         )
                         if (resolved != null) {
                             cache[uri] = Entry(resolved, System.currentTimeMillis())

@@ -54,6 +54,11 @@ class ScriptAutoDisableTest {
             ScriptAutoDisable.FailKind.SCRIPT,
             ScriptAutoDisable.classify("直链不可用 HTTP 403"),
         )
+        // JS 闸门繁忙是本机并发挤占，不计数误关
+        assertEquals(
+            ScriptAutoDisable.FailKind.NETWORK,
+            ScriptAutoDisable.classify("JS 引擎繁忙"),
+        )
     }
 
     @Test

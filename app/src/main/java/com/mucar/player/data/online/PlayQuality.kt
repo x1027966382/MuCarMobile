@@ -51,12 +51,19 @@ object PlayQuality {
         contentType: String?,
         contentLength: Long,
         durationMs: Long,
+        sniffedFormat: String = "",
     ): Estimate {
-        val format = formatOf(url, contentType)
+        // 探活魔数最可信（直链常无后缀、Content-Type 乱写），其次 CT/后缀
+        val format = sniffedFormat.ifBlank { formatOf(url, contentType) }
         val bitrate = if (contentLength > 0 && durationMs > 0) {
             (contentLength * 8_000L / durationMs / 1000L).toInt()
         } else 0
         val tier = when {
+            // 真机日志：酷我直链无后缀/Content-Type 不识别，842-2735kbps
+            // 被旧阈值封顶标成 320k。平均码率本身已证明是无损量级，
+            // 先按码率判无损档，再看格式/有损落档。
+            bitrate > 1_500 -> "flac24bit"
+            bitrate > 500 -> "flac"
             format == "FLAC" -> "flac"
             format == "APE" -> "flac"
             bitrate >= 256 -> "320k"
@@ -113,6 +120,9 @@ object PlayQuality {
             ?: return "请求 ${DownloadQuality.label(DownloadQuality.normalize(requested))}，实际未知"
         val base = DownloadQuality.label(tier)
         return when {
+            (estimate.format == "FLAC" || estimate.format == "APE") &&
+                estimate.bitrateKbps > 0 ->
+                "$base · ${estimate.format} 约 ${estimate.bitrateKbps}kbps"
             estimate.format == "FLAC" || estimate.format == "APE" -> base
             estimate.bitrateKbps > 0 && estimate.format.isNotBlank() ->
                 "$base · ${estimate.format} 约 ${estimate.bitrateKbps}kbps"

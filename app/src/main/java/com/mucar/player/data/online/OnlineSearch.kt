@@ -194,10 +194,11 @@ object OnlineSearch {
         excludedKeys: Set<String> = emptySet(),
         quality: String = DownloadQuality.DEFAULT,
         allowDowngrade: Boolean = false,
+        raceWindow: Int = OnlineResolve.RACE_WINDOW,
     ): ResolvedOnline? {
         val selected = DownloadQuality.normalize(quality)
         if (!allowDowngrade) {
-            return resolveAtQuality(result, excludedKeys, selected, OnlineResolve.RACE_BUDGET_MS)
+            return resolveAtQuality(result, excludedKeys, selected, OnlineResolve.RACE_BUDGET_MS, raceWindow)
         }
         val started = android.os.SystemClock.elapsedRealtime()
         val totalBudgetMs = 45_000L
@@ -210,7 +211,7 @@ object OnlineSearch {
             }
             val resolved = resolveAtQuality(
                 result, excludedKeys, tier,
-                minOf(OnlineResolve.RACE_BUDGET_MS, remaining),
+                minOf(OnlineResolve.RACE_BUDGET_MS, remaining), raceWindow,
             )
             if (resolved != null) return resolved
         }
@@ -222,6 +223,7 @@ object OnlineSearch {
         excludedKeys: Set<String>,
         quality: String,
         budgetMs: Long,
+        raceWindow: Int = OnlineResolve.RACE_WINDOW,
     ): ResolvedOnline? {
         if (!Prefs.jsSourceEnabled) {
             lastResolveFailure = "JS 音源未启用"
@@ -255,6 +257,7 @@ object OnlineSearch {
             java.util.concurrent.ConcurrentLinkedQueue<ScriptAutoDisable.Failure>()
         val winner = OnlineResolve.race(
             attempts,
+            window = raceWindow,
             budgetMs = budgetMs,
             // 高音质短等：首个可播结果估计低于所选档、且还有尝试声明
             // 支持更高档时，最多再等 1.5s 收集更高档（见 PlayQuality）。
@@ -353,6 +356,7 @@ object OnlineSearch {
             // Content-Type/总长 + 时长估实际档位，日志与详情页都以此为准。
             val estimate = PlayQuality.estimate(
                 url, probe.contentType, probe.contentLength, result.durationMs,
+                sniffedFormat = probe.format,
             )
             AppLog.i(
                 TAG,

@@ -213,7 +213,7 @@ object JsSourceHost {
         if (!instanceGate.acquire(GATE_WAIT_MS)) {
             return@withContext InitResult(
                 false, header.name, header.version, header.author, header.description,
-                emptyList(), emptyList(), "JS 引擎繁忙，请稍后重试",
+                emptyList(), emptyList(), error = "JS 引擎繁忙，请稍后重试",
             )
         }
         val qjs = runCatching { QuickJs.create(Dispatchers.IO) }.getOrNull()
@@ -221,7 +221,7 @@ object JsSourceHost {
             instanceGate.release()
             return@withContext InitResult(
                 false, header.name, header.version, header.author, header.description,
-                emptyList(), emptyList(), "无法创建 JS 引擎",
+                emptyList(), emptyList(), error = "无法创建 JS 引擎",
             )
         }
         val evalStarted = java.util.concurrent.atomic.AtomicBoolean(false)

@@ -68,13 +68,13 @@ object TrackBeatAnalyzer {
             return null
         }
         val cacheFile = cacheFile(context, uri, durationMs, kind)
-        readCache(cacheFile)?.let {
+        readCache(cacheFile)?.grid?.let { grid ->
             AppLog.d(
                 LOG_TAG,
-                "节拍网格命中缓存($kind) bpm=${"%.1f".format(it.grid.bpm)} " +
-                    "conf=${"%.2f".format(it.grid.confidence)}",
+                "节拍网格命中缓存($kind) bpm=${"%.1f".format(grid.bpm)} " +
+                    "conf=${"%.2f".format(grid.confidence)}",
             )
-            return it.grid
+            return grid
         }
         if (cacheFile.exists()) {
             AppLog.d(LOG_TAG, "节拍分析负缓存命中($kind)：上次无稳定节拍，本次不重试")

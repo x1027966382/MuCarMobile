@@ -150,22 +150,7 @@ fun SearchScreen(
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
                 )
-                if (query.isNotBlank() && navResults.isNotEmpty()) {
-                item {
-                    Text(
-                        "Navidrome · ${navResults.size}",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp),
-                    )
-                }
-                itemsIndexed(navResults, key = { _, s -> "nav-${s.id}" }) { index, song ->
-                    LocalSearchRow(song = song, onClick = { onPlayLocal(navResults, index) })
-                }
-            }
-
-            if (netLoading) {
+                if (netLoading) {
                     Spacer(Modifier.width(8.dp))
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                 }
@@ -181,6 +166,21 @@ fun SearchScreen(
         }
 
         LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+            if (query.isNotBlank() && navResults.isNotEmpty()) {
+                item {
+                    Text(
+                        "Navidrome · ${navResults.size}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp),
+                    )
+                }
+                itemsIndexed(navResults, key = { _, s -> "nav-${s.id}" }) { index, song ->
+                    LocalSearchRow(song = song, onClick = { onPlayLocal(navResults, index) })
+                }
+            }
+
             if (query.isNotBlank() && localFiltered.isNotEmpty()) {
                 item {
                     Text(

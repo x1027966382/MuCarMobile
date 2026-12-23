@@ -195,10 +195,12 @@ object OnlineSearch {
         quality: String = DownloadQuality.DEFAULT,
         allowDowngrade: Boolean = false,
         raceWindow: Int = OnlineResolve.RACE_WINDOW,
+        /** true=当前曲目播放竞速，走 JS 闸门优先通道；预热/下载走后台。 */
+        priority: Boolean = false,
     ): ResolvedOnline? {
         val selected = DownloadQuality.normalize(quality)
         if (!allowDowngrade) {
-            return resolveAtQuality(result, excludedKeys, selected, OnlineResolve.RACE_BUDGET_MS, raceWindow)
+            return resolveAtQuality(result, excludedKeys, selected, OnlineResolve.RACE_BUDGET_MS, raceWindow, priority)
         }
         val started = android.os.SystemClock.elapsedRealtime()
         val totalBudgetMs = 45_000L
@@ -211,7 +213,7 @@ object OnlineSearch {
             }
             val resolved = resolveAtQuality(
                 result, excludedKeys, tier,
-                minOf(OnlineResolve.RACE_BUDGET_MS, remaining), raceWindow,
+                minOf(OnlineResolve.RACE_BUDGET_MS, remaining), raceWindow, priority,
             )
             if (resolved != null) return resolved
         }
@@ -224,6 +226,7 @@ object OnlineSearch {
         quality: String,
         budgetMs: Long,
         raceWindow: Int = OnlineResolve.RACE_WINDOW,
+        priority: Boolean = false,
     ): ResolvedOnline? {
         if (!Prefs.jsSourceEnabled) {
             lastResolveFailure = "JS 音源未启用"
@@ -294,12 +297,27 @@ object OnlineSearch {
         ) { attempt ->
             val started = android.os.SystemClock.elapsedRealtime()
             fun elapsed() = android.os.SystemClock.elapsedRealtime() - started
-            val r = try {
-                JsSourceHost.resolveMusicUrl(
+            // 优先通道遇闸门繁忙（被放弃的慢实例占位）等一等重试，
+            // 头部音源必须真正执行，不能排队超时就被判失败；后台快速跳过。
+            var busyRetries = 0
+            var r0: JsSourceHost.FetchResult? = null
+            while (r0 == null) {
+                val one = JsSourceHost.resolveMusicUrl(
                     attempt.scriptContent, attempt.lxSource, attempt.songmid,
                     result.title, result.artist, result.album,
-                    quality = quality,
+                    quality = quality, priority = priority,
                 )
+                if (priority && one.text == null && "引擎繁忙" in one.note &&
+                    busyRetries < 2 && elapsed() < 6_000L
+                ) {
+                    busyRetries++
+                    kotlinx.coroutines.delay(1_500L)
+                } else {
+                    r0 = one
+                }
+            }
+            val r = try {
+                r0!!
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // 同批已有赢家/用户切歌取消：记一行再抛出，不吞取消。
                 // 硬超时后后台线程晚到的取消不记（超时已记过，避免刷屏）。
@@ -322,7 +340,10 @@ object OnlineSearch {
                     attempt.scriptId, attempt.scriptName, attempt.lxSource,
                     ScriptAutoDisable.classify(reason),
                 )
-                ScriptHealthStore.record(attempt.scriptName, attempt.lxSource, ScriptHealth.Outcome.PARSE_FAIL)
+                // 闸门繁忙是本机挤占，不是脚本失败，不记健康降权
+                if ("引擎繁忙" !in reason) {
+                    ScriptHealthStore.record(attempt.scriptName, attempt.lxSource, ScriptHealth.Outcome.PARSE_FAIL)
+                }
                 AppLog.w(
                     TAG,
                     "竞速尝试失败 ${attempt.scriptName}[${attempt.lxSource}] " +
@@ -351,7 +372,7 @@ object OnlineSearch {
                 )
                 return@race null
             }
-            ScriptHealthStore.record(attempt.scriptName, attempt.lxSource, ScriptHealth.Outcome.SUCCESS)
+            ScriptHealthStore.record(attempt.scriptName, attempt.lxSource, ScriptHealth.Outcome.SUCCESS, elapsed())
             // 实际音质估计：脚本声明/请求档不等于实际返回，探活的
             // Content-Type/总长 + 时长估实际档位，日志与详情页都以此为准。
             val estimate = PlayQuality.estimate(

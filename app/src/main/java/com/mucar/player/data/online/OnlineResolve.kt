@@ -273,7 +273,7 @@ object OnlineResolve {
         sourceIdOfLx(lx)?.let { SourceRegistry.labelOf(it) }?.ifBlank { lx } ?: lx
 
     /**
-     * 分批竞速：每批 [window] 路并发，首个成功即返回并取消同批其余；
+     * 滑动窗口竞速：同时 [window] 路并发，一路结束立即补下一路，首个成功即返回并取消同批其余；
      * 单路 [timeoutMs] 硬超时视为失败。全部失败返回 null。
      * [attempt] 抛异常/返回 null 都算失败，不中断整批。
      *
@@ -307,26 +307,20 @@ object OnlineResolve {
     ): Pair<ResolveAttempt, T>? {
         if (attempts.isEmpty()) return null
         val batchSize = window.coerceAtLeast(1)
-        val batches = attempts.chunked(batchSize)
         val deadlineNs = System.nanoTime() + budgetMs * 1_000_000L
+        // 滑动窗口（替代分批）：一路结束/超时立即补下一路，窗口与 JS 闸门
+        // 预留名额对齐（4），头部音源先真正执行；旧分批要等整批最慢的
+        // 一路（12s）才开下一批，慢脚本占满窗口、预算耗在排队上。
         val winner = withTimeoutOrNull(budgetMs) {
             var best: Pair<ResolveAttempt, T>? = null
             var holdDeadlineNs: Long? = null
-            for ((batchIndex, batch) in batches.withIndex()) {
-                val future = batches.drop(batchIndex + 1).flatten()
-                val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
-                if (remainingMs <= 0L) break
-                // 已有可播结果且短等窗口到点：直接用已有，不再开新批
-                val holdLeftMs = holdDeadlineNs?.let {
-                    (it - System.nanoTime()) / 1_000_000L
-                }
-                if (best != null && holdLeftMs != null && holdLeftMs <= 0L) break
-                var batchTimeoutMs = minOf(timeoutMs, remainingMs)
-                if (holdLeftMs != null) batchTimeoutMs = minOf(batchTimeoutMs, holdLeftMs)
-                if (batchTimeoutMs <= 0L) break
-                // 独立作用域：阻塞的脚本线程不拖住竞速等待
-                val works = batch.map { a ->
-                    a to CoroutineScope(SupervisorJob() + Dispatchers.IO).async {
+            var nextIndex = 0
+            // attempt -> (deferred, startNs)
+            val active = LinkedHashMap<ResolveAttempt, Pair<kotlinx.coroutines.Deferred<T?>, Long>>()
+            fun launchNext() {
+                while (active.size < batchSize && nextIndex < attempts.size) {
+                    val a = attempts[nextIndex++]
+                    val d = CoroutineScope(SupervisorJob() + Dispatchers.IO).async {
                         try {
                             attempt(a)
                         } catch (_: CancellationException) {
@@ -335,33 +329,54 @@ object OnlineResolve {
                             null
                         }
                     }
+                    active[a] = d to System.nanoTime()
                 }
-                try {
-                    var remaining = works.toMutableList()
-                    // 批次等待上限在等待中可能被短等窗口收紧（首个低档成功后），
-                    // 故不用 withTimeoutOrNull 固定封顶，改每轮 select 前算剩余。
-                    val batchStartNs = System.nanoTime()
-                    var settled = false
-                    while (remaining.isNotEmpty() && !settled) {
-                        val nowNs = System.nanoTime()
-                        var waitMs = batchTimeoutMs - (nowNs - batchStartNs) / 1_000_000L
-                        holdDeadlineNs?.let {
-                            waitMs = minOf(waitMs, (it - nowNs) / 1_000_000L)
+            }
+            try {
+                launchNext()
+                while (active.isNotEmpty()) {
+                    val nowNs = System.nanoTime()
+                    if (nowNs >= deadlineNs) break
+                    val holdLeft = holdDeadlineNs?.let { it - nowNs }
+                    if (best != null && holdLeft != null && holdLeft <= 0L) break
+                    // 等待上限 = 最近一路的硬超时 / 短等截止 / 总预算，取最小
+                    var waitNs = deadlineNs - nowNs
+                    holdLeft?.let { waitNs = minOf(waitNs, it) }
+                    for ((_, v) in active) {
+                        waitNs = minOf(waitNs, v.second + timeoutMs * 1_000_000L - nowNs)
+                    }
+                    if (waitNs <= 0L) {
+                        // 有一路已到硬超时：记超时、移出窗口、补下一路
+                        val expired = active.entries.filter {
+                            it.value.second + timeoutMs * 1_000_000L <= nowNs
+                        }.map { it.key }
+                        if (expired.isEmpty()) break
+                        for (a in expired) {
+                            active.remove(a)?.first?.cancel()
+                            if (best == null) onAttemptTimeout(a)
                         }
-                        if (waitMs <= 0L) break
-                        val done: Pair<ResolveAttempt, T?> = withTimeoutOrNull(waitMs) {
-                            select<Pair<ResolveAttempt, T?>> {
-                                remaining.forEach { (a, d) -> d.onAwait { a to it } }
-                            }
-                        } ?: break
-                        remaining.removeAll { it.first === done.first }
-                        val value = done.second ?: continue
+                        launchNext()
+                        continue
+                    }
+                    val snapshot = active.entries.map { it.key to it.value.first }
+                    val done: Pair<ResolveAttempt, T?>? = withTimeoutOrNull(
+                        (waitNs / 1_000_000L).coerceAtLeast(1L),
+                    ) {
+                        select<Pair<ResolveAttempt, T?>> {
+                            snapshot.forEach { (a, d) -> d.onAwait { a to it } }
+                        }
+                    }
+                    if (done == null) continue // 到某个截止点，循环顶部处理
+                    active.remove(done.first)
+                    val value = done.second
+                    if (value != null) {
                         if (best == null || scoreOf(value) > scoreOf(best!!.second)) {
                             best = done.first to value
                         }
-                        val pending = remaining.map { it.first } + future
+                        val pending = active.keys.toList() +
+                            attempts.drop(nextIndex)
                         if (holdWindowMs <= 0L || !shouldHold(best!!.second, pending)) {
-                            settled = true
+                            break
                         } else if (holdDeadlineNs == null) {
                             holdDeadlineNs = minOf(
                                 System.nanoTime() + holdWindowMs * 1_000_000L,
@@ -369,26 +384,15 @@ object OnlineResolve {
                             )
                         }
                     }
-                    if (settled) break
-                    if (best != null) {
-                        // 本批等完/窗口到点：未来批次不再值得等就收工，
-                        // 否则带着短等截止进下一批继续收集更高档。
-                        val leftMs = holdDeadlineNs?.let {
-                            (it - System.nanoTime()) / 1_000_000L
-                        } ?: 0L
-                        if (future.isEmpty() || leftMs <= 0L ||
-                            !shouldHold(best!!.second, future)
-                        ) break
-                    } else if (remaining.isNotEmpty() && batchTimeoutMs >= timeoutMs &&
-                        // -5ms 容差：毫秒截断会让等满 timeout 的 elapsed 差 1ms
-                        (System.nanoTime() - batchStartNs) / 1_000_000L >= timeoutMs - 5
-                    ) {
-                        // 批次等待超时且还有未完成的路：给足 timeoutMs 的记硬超时失败
-                        remaining.forEach { (a, _) -> onAttemptTimeout(a) }
+                    // 已有最佳且未来不再值得等：收工
+                    if (best != null && holdDeadlineNs != null) {
+                        val pending = active.keys.toList() + attempts.drop(nextIndex)
+                        if (pending.isEmpty() || !shouldHold(best!!.second, pending)) break
                     }
-                } finally {
-                    works.forEach { (_, d) -> d.cancel() }
+                    launchNext()
                 }
+            } finally {
+                active.values.forEach { it.first.cancel() }
             }
             best
         }

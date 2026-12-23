@@ -63,6 +63,8 @@ object OnlineUrlCache {
                             quality = com.mucar.player.data.Prefs.playQuality,
                             allowDowngrade = true,
                             raceWindow = raceWindow,
+                            // 窗口 4=当前曲目走优先通道，预热窗口 2 走后台
+                            priority = raceWindow >= OnlineResolve.RACE_WINDOW,
                         )
                         if (resolved != null) {
                             cache[uri] = Entry(resolved, System.currentTimeMillis())

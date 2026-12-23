@@ -5,7 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -17,19 +17,94 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 继续占用名额，直到真正结束才释放——闸门保证被放弃实例无限堆积时新
  * 调用快速失败/排队，而不是无限新建 native 实例耗尽资源。
  */
-class JsInstanceGate(maxInstances: Int) {
-    private val semaphore = Semaphore(maxInstances)
+class JsInstanceGate(
+    private val maxInstances: Int,
+    /** 为优先通道（当前曲目竞速）预留的名额：后台最多占 max-reserved 个。 */
+    private val reservedForPriority: Int = 0,
+) {
+    private class Waiter(val priority: Boolean) {
+        val deferred = CompletableDeferred<Boolean>()
+        var granted = false
+    }
 
-    /** 排队等名额，超时返回 false（调用方快速失败）。取消会正常传播。 */
-    suspend fun acquire(timeoutMs: Long): Boolean =
-        withTimeoutOrNull(timeoutMs) {
-            semaphore.acquire()
-            true
-        } ?: false
+    private val lock = Any()
+    private var active = 0
+    private var activeBackground = 0
+    private val waiters = ArrayDeque<Waiter>()
 
-    fun release() = semaphore.release()
+    private fun canGrant(priority: Boolean): Boolean {
+        if (active >= maxInstances) return false
+        // 后台通道不得侵占优先预留名额：当前曲目头部音源永远有位可进，
+        // 不会被预热/补全/测试的慢脚本占满闸门后排队耗预算。
+        if (!priority && activeBackground >= maxInstances - reservedForPriority) return false
+        return true
+    }
 
-    val available: Int get() = semaphore.availablePermits
+    private fun grantLocked(w: Waiter) {
+        w.granted = true
+        active++
+        if (!w.priority) activeBackground++
+        w.deferred.complete(true)
+    }
+
+    /** 按优先优先、同级 FIFO 依次放行可放行者（调用方持锁）。 */
+    private fun pumpLocked() {
+        while (true) {
+            val next = waiters.firstOrNull { it.priority && canGrant(true) }
+                ?: waiters.firstOrNull { !it.priority && canGrant(false) }
+                ?: return
+            waiters.remove(next)
+            grantLocked(next)
+        }
+    }
+
+    private fun returnLocked(priority: Boolean) {
+        if (active > 0) active--
+        if (!priority && activeBackground > 0) activeBackground--
+        pumpLocked()
+    }
+
+    /**
+     * 排队等名额，超时返回 false（调用方快速失败）。取消正常传播。
+     * [priority]=true 走当前曲目优先通道：预留名额 + 排队插到后台前面。
+     */
+    suspend fun acquire(timeoutMs: Long, priority: Boolean = false): Boolean {
+        val waiter = Waiter(priority)
+        synchronized(lock) {
+            // 有优先等待者时后台不得越队直接占位
+            val priorityWaiting = waiters.any { it.priority }
+            if (canGrant(priority) && (priority || !priorityWaiting)) {
+                grantLocked(waiter)
+                return true
+            }
+            waiters.addLast(waiter)
+        }
+        val got = try {
+            withTimeoutOrNull(timeoutMs) { waiter.deferred.await() } ?: false
+        } catch (t: CancellationException) {
+            synchronized(lock) {
+                if (waiter.granted) returnLocked(waiter.priority)
+                else waiters.remove(waiter)
+            }
+            throw t
+        }
+        if (!got) {
+            synchronized(lock) {
+                if (waiter.granted) return true // 超时与放行竞态：已拿到就用
+                waiters.remove(waiter)
+            }
+        }
+        return got
+    }
+
+    /** 归还名额；[priority] 须与 acquire 时一致，后台计数才准确。 */
+    fun release(priority: Boolean = false) {
+        synchronized(lock) { returnLocked(priority) }
+    }
+
+    val available: Int get() = synchronized(lock) {
+        (maxInstances - active).coerceAtLeast(0)
+    }
 }
 
 /**

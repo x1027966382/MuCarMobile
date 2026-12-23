@@ -73,7 +73,7 @@ object SettingsSearch {
         Entry("diagnostics.clearLog", "清除调试日志", "清除 删除 日志 崩溃记录", SettingsPage.Data),
         Entry("about.version", "关于 MuMusic", "版本 关于", SettingsPage.Data),
         Entry("about.update", "检查更新", "检查更新 github release 新版本 升级", SettingsPage.Data),
-        Entry("about.changelog", "更新日志", "更新日志 changelog 本版更新", SettingsPage.Data),
+        Entry("about.project", "软件介绍", "软件介绍 项目地址 github MuMusic 关于", SettingsPage.Data),
         Entry("reset.all", "恢复全部默认设置", "恢复默认 重置 全部设置", SettingsPage.Data),
     )
 

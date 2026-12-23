@@ -82,7 +82,7 @@ object OnlinePlayback {
                 if (mid.isNullOrBlank()) continue
                 val r = JsSourceHost.resolveMusicUrl(
                     meta.content, sid, mid, song.title, song.artist, song.album,
-                    quality = Prefs.playQuality,
+                    quality = Prefs.playQuality, priority = true,
                 )
                 val url = extractUrl(r.text)
                 if (url != null) {
@@ -105,7 +105,7 @@ object OnlinePlayback {
                 if (sid in meta.disabledPlatforms) continue
                 val r = JsSourceHost.resolveMusicUrl(
                     meta.content, sid, "", song.title, song.artist, song.album,
-                    quality = Prefs.playQuality,
+                    quality = Prefs.playQuality, priority = true,
                 )
                 val url = extractUrl(r.text)
                 if (url != null) {

@@ -8,7 +8,7 @@ import org.junit.Test
 
 /**
  * 设置页纯逻辑：搜索当前值、默认值判定、
- * 版本比较/GitHub Release 解析、更新日志、下载批量选择。
+ * 版本比较/GitHub Release 解析、下载批量选择。
  */
 class SettingsPolishTest {
 
@@ -203,26 +203,6 @@ class SettingsPolishTest {
         assertNull(GithubReleaseParser.parseLatestRedirect("https://example.com/releases/tag/v1.0"))
         assertNull(GithubReleaseParser.parseLatestRedirect(
             "https://github.com/x1027966382/MuMusic/releases"))
-    }
-
-    // ---------- 更新日志 ----------
-
-    @Test
-    fun changelogIsNewestFirstAndNonEmpty() {
-        assertTrue(Changelog.entries.isNotEmpty())
-        assertEquals("1.4.8", Changelog.entries.first().version)
-        Changelog.entries.forEach { entry ->
-            assertTrue(entry.title.isNotBlank())
-            assertTrue(entry.bullets.isNotEmpty())
-            assertTrue(entry.bullets.all { it.isNotBlank() })
-        }
-        val versions = Changelog.entries.map { it.version }
-        for (i in 0 until versions.lastIndex) {
-            assertEquals(
-                "${versions[i]} 应高于 ${versions[i + 1]}",
-                1, VersionCompare.compare(versions[i], versions[i + 1]),
-            )
-        }
     }
 
     // ---------- 下载批量选择 ----------

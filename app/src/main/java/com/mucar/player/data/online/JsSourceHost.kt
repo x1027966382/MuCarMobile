@@ -62,8 +62,13 @@ object JsSourceHost {
      * 导入校验并发时，被硬超时放弃的实例仍在后台跑同步 HTTP，上限 6 个，
      * 超限排队 5s 后快速失败，避免 native 实例无限堆积。
      */
-    private val instanceGate = JsInstanceGate(6)
-    private const val GATE_WAIT_MS = 5_000L
+    // 预留 4 个名额给当前曲目竞速（=竞速窗口），后台（预热/补全/测试/
+    // 导入）最多占 2 个，慢脚本再多也占不满头部音源的位置。
+    private val instanceGate = JsInstanceGate(6, reservedForPriority = 4)
+    /** 后台排队上限：快速跳过，不占竞速/补全预算干等。 */
+    private const val GATE_WAIT_MS = 800L
+    /** 优先通道排队上限：等被放弃的慢实例释放，头部音源必须真正执行。 */
+    private const val GATE_WAIT_PRIORITY_MS = 4_000L
 
     /** 已导入的脚本元信息 */
     data class Meta(
@@ -368,6 +373,7 @@ object JsSourceHost {
         artist: String,
         album: String,
         quality: String = DownloadQuality.DEFAULT,
+        priority: Boolean = false,
     ): FetchResult = withContext(Dispatchers.IO) {
         callAction(content, source, "musicUrl", mapOf(
             "songmid" to songmid, "type" to DownloadQuality.normalize(quality), "id" to songmid,
@@ -376,7 +382,7 @@ object JsSourceHost {
             "hash" to songmid, "rid" to songmid, "copyrightId" to songmid,
             "name" to title, "singer" to artist, "artist" to artist,
             "album" to album, "title" to title,
-        ))
+        ), priority = priority)
     }
 
     /**
@@ -400,16 +406,19 @@ object JsSourceHost {
         source: String,
         action: String,
         musicInfo: Map<String, String>,
+        priority: Boolean = false,
     ): FetchResult = withContext(Dispatchers.IO) {
-        // 1.4.15 闪退修复：全局实例闸门。本地切歌时歌词/封面补全、在线
-        // 竞速、预热会并发建大量 QuickJS 实例；超限排队 5s 后快速失败。
-        if (!instanceGate.acquire(GATE_WAIT_MS)) {
+        // 全局实例闸门：当前曲目竞速走优先通道（预留名额+排队优先），
+        // 后台超限 800ms 快速跳过，不再排队 5s 耗竞速预算（真机日志：
+        // 脚本多时闸门被慢脚本占满，头部音源排队超时、40s 预算耗尽）。
+        val gateWait = if (priority) GATE_WAIT_PRIORITY_MS else GATE_WAIT_MS
+        if (!instanceGate.acquire(gateWait, priority)) {
             AppLog.w(TAG, "$action($source) JS 引擎繁忙，跳过")
             return@withContext FetchResult(null, "JS 引擎繁忙")
         }
         val qjs = runCatching { QuickJs.create(Dispatchers.IO) }.getOrNull()
         if (qjs == null) {
-            instanceGate.release()
+            instanceGate.release(priority)
             return@withContext FetchResult(null, "JS 引擎不可用")
         }
         // 1.4.15 闪退修复：整个 evaluate 序列（bootstrap+脚本+调用）放独立
@@ -421,7 +430,7 @@ object JsSourceHost {
             timeoutMs = SCRIPT_TIMEOUT_MS,
             cleanup = {
                 runCatching { qjs.close() }
-                instanceGate.release()
+                instanceGate.release(priority)
             },
         ) {
             val initedSeen = java.util.concurrent.atomic.AtomicBoolean(false)

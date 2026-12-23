@@ -256,4 +256,44 @@ class ScriptHealthTest {
         assertTrue(budgetHit)
         assertTrue("总预算应封顶 elapsed=${elapsed}ms", elapsed < 3_000)
     }
+
+    @Test
+    fun slowSuccessDemotedAndLatencyRoundTrips() {
+        val slow = ScriptHealth.updated(
+            null, ScriptHealth.Outcome.SUCCESS, now, latencyMs = 9_000,
+        )
+        assertEquals(9_000L, slow.avgLatencyMs)
+        // 近期成功但平均 9s：降到中性档，快音源先进窗口
+        assertEquals(1, ScriptHealth.tier(slow, now))
+        val fast = ScriptHealth.updated(slow, ScriptHealth.Outcome.SUCCESS, now, 300)
+        assertTrue(fast.avgLatencyMs < 9_000L)
+        val combo = mapOf("慢源|kw" to slow)
+        assertEquals(combo, ScriptHealth.decode(ScriptHealth.encode(combo)))
+        // 旧 6 字段格式兼容
+        val b64 = java.util.Base64.getEncoder()
+            .encodeToString("旧源|kw".toByteArray(Charsets.UTF_8))
+        val legacy = ScriptHealth.decode("$b64\t3\t1\t0\t$now\t$now")
+        assertEquals(0L, legacy["旧源|kw"]!!.avgLatencyMs)
+    }
+
+    @Test
+    fun raceSlidingWindowReplenishesOnFastFailure() = runBlocking {
+        fun attempt(id: String) = ResolveAttempt(id, id, "//", "tx", id, "QQ")
+        // window=2：一路慢阻塞、一路快失败，第三路应立即补位成功，
+        // 不等整批（旧分批要等慢路 12s 超时才开下一批）
+        val attempts = listOf(attempt("slow"), attempt("busy"), attempt("winner"))
+        val started = System.currentTimeMillis()
+        val winner = OnlineResolve.race(
+            attempts, window = 2, timeoutMs = 10_000, budgetMs = 20_000,
+        ) { a ->
+            when (a.scriptId) {
+                "slow" -> { Thread.sleep(5_000); null }
+                "busy" -> null // 闸门繁忙快速跳过
+                else -> ResolvedOnline("https://example.com/w.mp3", "QQ", "winner", a.key)
+            }
+        }
+        val elapsed = System.currentTimeMillis() - started
+        assertEquals("winner", winner?.first?.scriptId)
+        assertTrue("补位不应等慢路 elapsed=${elapsed}ms", elapsed < 3_000)
+    }
 }

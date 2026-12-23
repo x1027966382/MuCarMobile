@@ -37,7 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 设置 · 关于：版本当前值、检查 GitHub Release 更新、更新日志。
+ * 设置 · 关于：版本当前值、检查 GitHub Release 更新、软件介绍与项目地址。
  * 检查更新仅在用户点击时联网（GitHub releases/latest），不自动请求；
  * 版本比较/解析纯逻辑见 SettingsPolish（VersionCompare / GithubReleaseParser）。
  */
@@ -261,34 +261,63 @@ internal fun SettingsAboutSection() {
         }
     }
 
-    SectionHeader("更新日志")
+    SectionHeader("软件介绍")
     SettingsCard(cardColor = card) {
         Column(
-            modifier = Modifier.fillMaxWidth().settingsAnchor("about.changelog")
+            modifier = Modifier.fillMaxWidth().settingsAnchor("about.project")
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
-            Changelog.entries.forEachIndexed { i, entry ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "v${entry.version} · ${entry.title}",
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (entry.version == versionName) {
-                        SettingsValueText("本机版本")
+            Text(
+                "MuMusic",
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Spacer(Modifier.height(5.dp))
+            Text(
+                "安卓手机本地音乐播放器：本地曲库、在线搜索播放（JS 音源）、" +
+                    "Navidrome/Subsonic、歌词封面补全（四源 + 自建 LrcAPI）、" +
+                    "智能混音与音效。数据保存在本机，联网功能均可关闭。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .clickable {
+                        runCatching {
+                            ctx.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://github.com/x1027966382/MuMusic"),
+                                ),
+                            )
+                        }.onFailure {
+                            Toast.makeText(
+                                ctx, "没有可打开链接的应用", Toast.LENGTH_SHORT,
+                            ).show()
+                        }
                     }
+                    .padding(vertical = 6.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "项目地址",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        "github.com/x1027966382/MuMusic",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    entry.bullets.joinToString("\n") { "• $it" },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Spacer(Modifier.width(4.dp))
+                androidx.compose.material3.Icon(
+                    Icons.Rounded.ChevronRight, contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (i < Changelog.entries.lastIndex) {
-                    Spacer(Modifier.height(16.dp))
-                }
             }
         }
     }

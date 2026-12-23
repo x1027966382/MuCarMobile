@@ -106,4 +106,39 @@ class JsEvalGuardTest {
         assertTrue(CrashReporter.exitReasonName(6).contains("ANR"))
         assertEquals("REASON_99", CrashReporter.exitReasonName(99))
     }
+
+    @Test
+    fun gateReservesPrioritySlotsFromBackground() = runBlocking {
+        val gate = JsInstanceGate(6, reservedForPriority = 4)
+        // 后台最多占 2 个，第三个后台快速失败，优先通道仍可进 4 个
+        assertTrue(gate.acquire(100))
+        assertTrue(gate.acquire(100))
+        assertFalse(gate.acquire(150))
+        repeat(4) { assertTrue(gate.acquire(100, priority = true)) }
+        assertEquals(0, gate.available)
+        // 释放一个优先名额后，后台仍不能侵占预留，优先可再进
+        gate.release(priority = true)
+        assertFalse(gate.acquire(150))
+        assertTrue(gate.acquire(100, priority = true))
+    }
+
+    @Test
+    fun gatePriorityWaiterJumpsBackgroundQueue() = runBlocking {
+        val gate = JsInstanceGate(1)
+        assertTrue(gate.acquire(100))
+        val order = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val bg = launch {
+            if (gate.acquire(3_000)) { order += "bg"; gate.release() }
+        }
+        delay(100)
+        val pri = launch {
+            if (gate.acquire(3_000, priority = true)) {
+                order += "pri"; gate.release(priority = true)
+            }
+        }
+        delay(100)
+        gate.release()
+        bg.join(); pri.join()
+        assertEquals(listOf("pri", "bg"), order.toList())
+    }
 }

@@ -23,6 +23,8 @@ object ScriptHealth {
         val consecFail: Int = 0,
         val lastOkMs: Long = 0L,
         val lastFailMs: Long = 0L,
+        /** 成功平均耗时 ms（EMA）；0=未知。慢脚本降权用。 */
+        val avgLatencyMs: Long = 0L,
     ) {
         val lastActivityMs: Long get() = maxOf(lastOkMs, lastFailMs)
     }
@@ -33,11 +35,27 @@ object ScriptHealth {
     /** 连续失败达到此数降到最后档。 */
     const val CONSEC_FAIL_DEMOTE = 3
 
+    /** 成功平均耗时超过此值视为慢脚本，健康档降一级。 */
+    const val SLOW_LATENCY_MS = 6_000L
+
     /** 纯函数：一条结果并入记录。 */
-    fun updated(old: Record?, outcome: Outcome, nowMs: Long): Record {
+    fun updated(
+        old: Record?,
+        outcome: Outcome,
+        nowMs: Long,
+        latencyMs: Long = 0L,
+    ): Record {
         val r = old ?: Record()
         return if (outcome == Outcome.SUCCESS) {
-            r.copy(okCount = r.okCount + 1, consecFail = 0, lastOkMs = nowMs)
+            val avg = when {
+                latencyMs <= 0L -> r.avgLatencyMs
+                r.avgLatencyMs <= 0L -> latencyMs
+                else -> (r.avgLatencyMs * 2 + latencyMs) / 3
+            }
+            r.copy(
+                okCount = r.okCount + 1, consecFail = 0, lastOkMs = nowMs,
+                avgLatencyMs = avg,
+            )
         } else {
             r.copy(
                 failCount = r.failCount + 1,
@@ -59,7 +77,9 @@ object ScriptHealth {
         if (record.lastOkMs > 0L && nowMs - record.lastOkMs <= RECENT_OK_MS &&
             record.consecFail <= 1
         ) {
-            return 0
+            // 慢脚本降权：近期成功但平均 >6s 才出链，降到中性档，
+            // 让快音源先进窗口，慢的只作后备（占闸门最久的就是它们）
+            return if (record.avgLatencyMs > SLOW_LATENCY_MS) 1 else 0
         }
         if (record.lastOkMs == 0L && record.consecFail >= 2) return 2
         return 1
@@ -105,7 +125,7 @@ object ScriptHealth {
     fun encode(records: Map<String, Record>): String =
         records.entries.joinToString("\n") { (name, r) ->
             val b64 = Base64.getEncoder().encodeToString(name.toByteArray(Charsets.UTF_8))
-            "$b64\t${r.okCount}\t${r.failCount}\t${r.consecFail}\t${r.lastOkMs}\t${r.lastFailMs}"
+            "$b64\t${r.okCount}\t${r.failCount}\t${r.consecFail}\t${r.lastOkMs}\t${r.lastFailMs}\t${r.avgLatencyMs}"
         }
 
     fun decode(text: String?): Map<String, Record> {
@@ -113,11 +133,12 @@ object ScriptHealth {
         val out = LinkedHashMap<String, Record>()
         for (line in text.lineSequence()) {
             val parts = line.split("\t")
-            if (parts.size != 6) continue
+            if (parts.size != 6 && parts.size != 7) continue
             val name = runCatching {
                 String(Base64.getDecoder().decode(parts[0]), Charsets.UTF_8)
             }.getOrNull()?.takeIf { it.isNotBlank() } ?: continue
-            val nums = parts.drop(1).map { it.toLongOrNull() }
+            val nums = parts.drop(1).map { it.toLongOrNull() } +
+                if (parts.size == 6) listOf(0L) else emptyList()
             if (nums.any { it == null }) continue
             out[name] = Record(
                 okCount = nums[0]!!.toInt(),
@@ -125,6 +146,7 @@ object ScriptHealth {
                 consecFail = nums[2]!!.toInt(),
                 lastOkMs = nums[3]!!,
                 lastFailMs = nums[4]!!,
+                avgLatencyMs = nums[5]!!,
             )
         }
         return out
@@ -142,13 +164,18 @@ object ScriptHealthStore {
     fun records(): Map<String, ScriptHealth.Record> = load().toMap()
 
     @Synchronized
-    fun record(scriptName: String, lx: String, outcome: ScriptHealth.Outcome) {
+    fun record(
+        scriptName: String,
+        lx: String,
+        outcome: ScriptHealth.Outcome,
+        latencyMs: Long = 0L,
+    ) {
         if (scriptName.isBlank() || lx.isBlank()) return
         val map = load()
         val key = ScriptHealth.keyOf(scriptName, lx)
         // 首次写组合记录时以旧脚本级记录为底，历史计数不丢
         val base = map[key] ?: map[scriptName.trim()]
-        map[key] = ScriptHealth.updated(base, outcome, System.currentTimeMillis())
+        map[key] = ScriptHealth.updated(base, outcome, System.currentTimeMillis(), latencyMs)
         if (map.size > MAX_ENTRIES) {
             // 只保留最近活跃的 MAX_ENTRIES 条
             val keep = map.entries

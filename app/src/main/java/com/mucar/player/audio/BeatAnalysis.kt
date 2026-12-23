@@ -216,15 +216,39 @@ object BeatAnalysis {
         fadeMs: Long,
         leadMs: Long,
         minConfidence: Float = MIN_CONFIDENCE,
-    ): AutoMixPlan? {
-        if (current.confidence < minConfidence || next.confidence < minConfidence) return null
-        if (fadeMs < 800L || currentDurationMs < fadeMs + 2_000L) return null
+    ): AutoMixPlan? = planTransitionWithReason(
+        current, next, currentDurationMs, fadeMs, leadMs, minConfidence,
+    ).first
+
+    /**
+     * 同 [planTransition]，但无计划时给出具体原因（日志诊断用）：
+     * 以前只记「节拍不稳/在线流」，日志里分不清是置信度、时长还是窗口无解，
+     * 导致 AutoMix 是否真执行长期悬空。返回 (计划, 原因)，有计划时原因为空。
+     */
+    fun planTransitionWithReason(
+        current: BeatGrid,
+        next: BeatGrid,
+        currentDurationMs: Long,
+        fadeMs: Long,
+        leadMs: Long,
+        minConfidence: Float = MIN_CONFIDENCE,
+    ): Pair<AutoMixPlan?, String> {
+        if (current.confidence < minConfidence || next.confidence < minConfidence) {
+            return null to "置信度不足(当前${"%.2f".format(current.confidence)}/" +
+                "下一首${"%.2f".format(next.confidence)}<门槛${"%.2f".format(minConfidence)})"
+        }
+        if (fadeMs < 800L) return null to "衔接时长太短(fade=${fadeMs}ms<800)"
+        if (currentDurationMs < fadeMs + 2_000L) {
+            return null to "当前曲太短(dur=${currentDurationMs}ms fade=${fadeMs}ms)"
+        }
         val nominalStart = currentDurationMs - fadeMs
         // 对齐点理想位置：交叉开始后约 40% 处，下一首强拍砸进来时上一首已退到背景
         val idealAlign = nominalStart + (fadeMs * 0.30).toLong() // 强拍更早砸进来，果断
         val earliestStart = nominalStart - current.barIntervalMs.toLong()
         val latestStart = currentDurationMs - leadMs - 400L
-        if (latestStart <= earliestStart) return null
+        if (latestStart <= earliestStart) {
+            return null to "窗口无解(earliest=$earliestStart latest=$latestStart lead=${leadMs}ms)"
+        }
 
         // 候选小节边界：idealAlign 前后各两个小节
         var best: AutoMixPlan? = null
@@ -255,7 +279,9 @@ object BeatAnalysis {
                 )
             }
         }
-        return best
+        return if (best != null) best to ""
+        else null to "候选小节边界全被约束过滤(nominal=$nominalStart idealAlign=$idealAlign " +
+            "earliest=$earliestStart latest=$latestStart bar=${current.barIntervalMs.toLong()}ms)"
     }
 
     /** 网格上 >= [positionMs] 的第一个强拍（处理 downbeat 外推到负数的情况） */

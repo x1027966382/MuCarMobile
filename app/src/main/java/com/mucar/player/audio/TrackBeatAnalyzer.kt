@@ -37,14 +37,20 @@ object TrackBeatAnalyzer {
      * 返回 null = 不适合智能混音（在线流/解码失败/节拍不稳），回退普通交叉。
      */
     fun analyzeTail(context: Context, uri: Uri?, durationMs: Long): BeatGrid? {
-        if (uri == null || durationMs < 20_000L) return null
+        if (uri == null || durationMs < 20_000L) {
+            AppLog.d(LOG_TAG, "跳过尾部节拍分析(uri=${uri != null} dur=${durationMs}ms<20s 或无 uri)")
+            return null
+        }
         val startMs = max(0L, durationMs - TAIL_MS)
         return analyzeSegment(context, uri, durationMs, startMs, durationMs, "tail")
     }
 
     /** 分析下一曲头部网格 */
     fun analyzeHead(context: Context, uri: Uri?, durationMs: Long): BeatGrid? {
-        if (uri == null || durationMs < 20_000L) return null
+        if (uri == null || durationMs < 20_000L) {
+            AppLog.d(LOG_TAG, "跳过头部节拍分析(uri=${uri != null} dur=${durationMs}ms<20s 或无 uri)")
+            return null
+        }
         return analyzeSegment(context, uri, durationMs, 0L, min(durationMs, HEAD_MS), "head")
     }
 
@@ -62,8 +68,18 @@ object TrackBeatAnalyzer {
             return null
         }
         val cacheFile = cacheFile(context, uri, durationMs, kind)
-        readCache(cacheFile)?.let { return it.grid }
-        if (cacheFile.exists()) return null // 负缓存：上次分析失败
+        readCache(cacheFile)?.let {
+            AppLog.d(
+                LOG_TAG,
+                "节拍网格命中缓存($kind) bpm=${"%.1f".format(it.grid.bpm)} " +
+                    "conf=${"%.2f".format(it.grid.confidence)}",
+            )
+            return it.grid
+        }
+        if (cacheFile.exists()) {
+            AppLog.d(LOG_TAG, "节拍分析负缓存命中($kind)：上次无稳定节拍，本次不重试")
+            return null
+        }
 
         val t0 = SystemClock.elapsedRealtime()
         val samples = decodeMono(context, uri, startMs, endMs)
@@ -73,7 +89,7 @@ object TrackBeatAnalyzer {
         AppLog.i(
             LOG_TAG,
             "节拍分析($kind) uri=${uri.lastPathSegment} " +
-                if (grid == null) "无稳定节拍，回退普通交叉"
+                if (grid == null) "无稳定节拍(samples=${samples?.size ?: 0}，解码失败或节拍不稳)，回退普通交叉"
                 else "bpm=${"%.1f".format(grid.bpm)} conf=${"%.2f".format(grid.confidence)} " +
                     "downbeat=${grid.downbeatMs}ms",
             // 耗时单独拼，避免 format 嵌套

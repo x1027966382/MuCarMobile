@@ -26,6 +26,7 @@ fun Song.toMediaItem(onlineCover: java.io.File? = null): MediaItem = MediaItem.B
             .setArtworkUri(
                 onlineCover?.takeIf { it.isFile && it.length() > 1024L }
                     ?.let { Uri.fromFile(it) }
+                    ?: coverUrl?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
                     ?: albumArtUri(albumId)
             )
             .setIsBrowsable(false)

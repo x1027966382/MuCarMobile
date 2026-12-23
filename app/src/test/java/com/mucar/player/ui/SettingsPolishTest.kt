@@ -164,6 +164,47 @@ class SettingsPolishTest {
         assertNull(GithubReleaseParser.parse(""))
     }
 
+    @Test
+    fun githubReleaseApkUrlFromAssetsOrConvention() {
+        val withAsset = GithubReleaseParser.parse(
+            """{"tag_name":"v1.4.7-build32","assets":[
+              {"browser_download_url":"https://github.com/x1027966382/MuMusic/releases/download/v1.4.7-build32/MuMusic-v1.4.7-build32.apk"}]}""",
+        )!!
+        assertEquals(
+            "https://github.com/x1027966382/MuMusic/releases/download/v1.4.7-build32/MuMusic-v1.4.7-build32.apk",
+            withAsset.apkUrl,
+        )
+        val noAsset = GithubReleaseParser.parse("""{"tag_name":"v1.4.7-build32"}""")!!
+        assertEquals(withAsset.apkUrl, noAsset.apkUrl)
+        val evilAsset = GithubReleaseParser.parse(
+            """{"tag_name":"v1.4.7-build32","assets":[
+              {"browser_download_url":"https://example.com/evil.apk"}]}""",
+        )!!
+        assertEquals(withAsset.apkUrl, evilAsset.apkUrl)
+    }
+
+    @Test
+    fun parseLatestRedirectFor403Fallback() {
+        val r = GithubReleaseParser.parseLatestRedirect(
+            "https://github.com/x1027966382/MuMusic/releases/tag/v1.4.17-build42",
+        )!!
+        assertEquals("v1.4.17-build42", r.tag)
+        assertEquals(
+            "https://github.com/x1027966382/MuMusic/releases/download/v1.4.17-build42/MuMusic-v1.4.17-build42.apk",
+            r.apkUrl,
+        )
+        assertEquals(
+            "v1.4.17-build42",
+            GithubReleaseParser.parseLatestRedirect(
+                "/x1027966382/MuMusic/releases/tag/v1.4.17-build42?x=1",
+            )!!.tag,
+        )
+        assertNull(GithubReleaseParser.parseLatestRedirect(null))
+        assertNull(GithubReleaseParser.parseLatestRedirect("https://example.com/releases/tag/v1.0"))
+        assertNull(GithubReleaseParser.parseLatestRedirect(
+            "https://github.com/x1027966382/MuMusic/releases"))
+    }
+
     // ---------- 更新日志 ----------
 
     @Test

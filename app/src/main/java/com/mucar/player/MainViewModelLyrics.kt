@@ -58,6 +58,10 @@ import kotlinx.coroutines.launch
  */
 fun MainViewModel.loadLyrics(song: Song?) {
     if (song == null) {
+        // 停播/清空队列：旧补全与预热一并取消，不让请求在后台继续堆积
+        scrapeJob?.cancel(); scrapeJob = null
+        prewarmJob?.cancel(); prewarmJob = null
+        lyricsForId = -1L
         com.mucar.player.player.LyricHolder.clear()
         _lyrics.value = null
         _lyricOffset.value = 0L
@@ -85,16 +89,22 @@ fun MainViewModel.loadLyrics(song: Song?) {
     // 切歌先把上一首的歌词从通知栏 / 锁屏上撤掉，避免新歌配旧词
     com.mucar.player.player.SystemLyrics.clear(getApplication())
 
-    // 3.4.2：本地歌词不再等待在线补全。
-    // 以前整条 lookup（双源搜索 + 封面下载）跑完才提交 _lyrics，
-    // 用户侧表现为切歌后 1~3.7 秒才出歌词，而本地 .lrc 实际只要几十毫秒。
+    // 切歌取消上一首的补全与预热：快速连切时只有最后一首真正联网。
+    // 注意下方不能用 runCatching 包 suspend 调用——它会吞 CancellationException，
+    // 被取消的任务还会继续跑 JS 兜底/预热，取消等于没取消。
     scrapeJob?.cancel()
+    prewarmJob?.cancel(); prewarmJob = null
     scrapeJob = viewModelScope.launch {
         val app = getApplication<Application>()
         val started = android.os.SystemClock.elapsedRealtime()
 
         // 1) 本地歌词（内嵌 > 同名 .lrc），完全不联网 —— 读到就立刻上屏
-        val local = runCatching { LyricsProvider.loadLocal(app, song) }.getOrNull()
+        val local = try {
+            LyricsProvider.loadLocal(app, song)
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            null
+        }
         if (lyricsForId == song.id) {
             com.mucar.player.data.AppLog.i(
                 "歌词",
@@ -104,34 +114,83 @@ fun MainViewModel.loadLyrics(song: Song?) {
             if (local != null) _lyrics.value = local
         }
 
-        // 2) 一次在线补全（只为补齐本地缺口：歌词没有、封面、详情）
+        // 2) 按缺口决定要不要联网（FillNeeds）：本地歌词/封面已满足、
+        // 详情已缓存、或负缓存期内的项，一律不发四源搜索。
         val autoLyrics = Prefs.onlineEnabled && Prefs.onlineAutoLyrics
         val autoCover = Prefs.onlineAutoCover
         val wantsOnline = Prefs.onlineEnabled && (autoLyrics || autoCover)
-        val r = if (wantsOnline) {
-            _scrapeStatus.value = "正在补全歌词 / 封面 / 详情..."
-            runCatching {
-                com.mucar.player.data.online.OnlineStore.lookup(
-                    context = app,
-                    song = song,
-                    wantLyrics = local == null && autoLyrics,
-                    wantCover = autoCover,
-                    wantMeta = true,
-                )
-            }.getOrNull()
-        } else null
+        val cachedDetail = _onlineDetail.value
+        val hasLocalCover = withContext(Dispatchers.IO) {
+            com.mucar.player.data.online.OnlineStore.hasCachedCoverFile(app, song.id) ||
+                com.mucar.player.data.SongTagOverrides.coverFileOrNull(app, song) != null ||
+                song.coverUrl != null ||
+                cachedDetail?.coverUrl != null
+        }
+        val needs = if (wantsOnline) {
+            com.mucar.player.data.online.FillNeeds.decide(
+                autoLyrics = autoLyrics,
+                autoCover = autoCover,
+                wantMeta = true,
+                hasLocalLyrics = local != null,
+                hasLocalCover = hasLocalCover,
+                cached = cachedDetail?.let {
+                    com.mucar.player.data.online.FillNeeds.Cached(
+                        hasLyrics = it.hasLyrics,
+                        hasCoverUrl = it.coverUrl != null,
+                        hasStaleCoverUrl = it.hasStaleCoverUrl,
+                        metaChecked = it.metaChecked || it.checkedAt > 0L,
+                        invalidYear = it.invalidYear,
+                        lyricsCheckedAt = it.lyricsCheckedAt,
+                        metaCheckedAt = it.metaCheckedAt,
+                    )
+                },
+                now = System.currentTimeMillis(),
+            )
+        } else com.mucar.player.data.online.FillNeeds.Needs()
+        val r = when {
+            !wantsOnline -> null
+            !needs.any -> cachedDetail // 已满足：不联网，直接用缓存详情
+            else -> {
+                _scrapeStatus.value = "正在补全歌词 / 封面 / 详情..."
+                try {
+                    com.mucar.player.data.online.OnlineStore.lookup(
+                        context = app,
+                        song = song,
+                        wantLyrics = needs.lyrics,
+                        wantCover = needs.cover,
+                        wantMeta = needs.meta,
+                    )
+                } catch (t: Throwable) {
+                    if (t is kotlinx.coroutines.CancellationException) throw t
+                    null
+                }
+            }
+        }
+        if (wantsOnline && !needs.any) {
+            com.mucar.player.data.AppLog.d(
+                "在线补全",
+                "本地/缓存已满足，跳过联网 歌曲=${song.title}",
+            )
+        }
 
-        // 2.5) 3.4.15：JS 音源兜底。内置四平台没补齐的歌词/封面，交给用户导入的
-        // LX 自定义源脚本再试一次；默认关闭、超时短、异常全降级，不影响播放。
-        val jsFilled = if (wantsOnline && com.mucar.player.data.online.JsSourceFiller.isAvailable()) {
-            runCatching {
+        // 2.5) JS 音源兜底：只有仍有真实缺口时才调脚本，
+        // 已满足时不再对每个脚本发 lyric/pic 请求。
+        val jsNeedLyrics = needs.lyrics && r?.lyricsLrc.isNullOrBlank()
+        val jsNeedCover = needs.cover && r?.coverUrl.isNullOrBlank()
+        val jsFilled = if ((jsNeedLyrics || jsNeedCover) &&
+            com.mucar.player.data.online.JsSourceFiller.isAvailable()
+        ) {
+            try {
                 com.mucar.player.data.online.JsSourceFiller.fill(
                     context = app,
                     song = song,
-                    needLyrics = local == null && autoLyrics && r?.lyricsLrc.isNullOrBlank(),
-                    needCover = autoCover && r?.coverUrl.isNullOrBlank(),
+                    needLyrics = jsNeedLyrics,
+                    needCover = jsNeedCover,
                 )
-            }.getOrDefault(com.mucar.player.data.online.JsSourceFiller.Filled())
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                com.mucar.player.data.online.JsSourceFiller.Filled()
+            }
         } else com.mucar.player.data.online.JsSourceFiller.Filled()
         val finalLrc = r?.lyricsLrc?.takeIf { it.isNotBlank() } ?: jsFilled.lyricsLrc
         val finalCover = r?.coverUrl?.takeIf { it.isNotBlank() } ?: jsFilled.coverUrl
@@ -149,20 +208,17 @@ fun MainViewModel.loadLyrics(song: Song?) {
             if (local == null) _lyrics.value = result
         }
 
-        // 4) 详情 + 封面落定
-        // 3.4.14：补上 lyricsForId 检查。在线补全跑在网络线程，用户切歌后
-        // 旧歌的结果才回来时，不能把旧封面/详情写进新歌界面（竞态串台）。
+        // 4) 详情 + 封面落定（切歌后旧结果不写回新歌）
         if (r != null && lyricsForId == song.id &&
             _queue.value.getOrNull(_index.value)?.id == song.id &&
             onlineDetailSongId == song.id
         ) {
             _onlineDetail.value = r
-            // 只有真正发过网络请求才记日志；命中缓存时别刷屏
             if (r.fromNetwork && r.note.isNotBlank()) record("在线补全: ${r.note}")
             if (jsFilled.note.isNotBlank()) record("JS 音源补全: ${jsFilled.note}")
             if (autoCover && finalCover != null) {
+                // 封面文件已在本地时 ensureCover 直接返回，不发请求
                 com.mucar.player.data.online.OnlineStore.ensureCover(app, song.id, finalCover)
-                // 下好了立刻换到当前媒体项上，不然通知栏要等下一首歌才显示新封面
                 applyCoverToCurrentItem(song)
             }
         }
@@ -170,6 +226,7 @@ fun MainViewModel.loadLyrics(song: Song?) {
         _scrapeStatus.value = when {
             !Prefs.onlineEnabled -> "已关闭"
             r == null -> "无需补全"
+            !needs.any -> "已满足，本次未联网"
             !r.fromNetwork -> "已缓存，本次未联网"
             r.hasAny -> "补全完成 · " + when (r.storefront) {
                 "163" -> "网易云"
@@ -179,18 +236,50 @@ fun MainViewModel.loadLyrics(song: Song?) {
             }
             else -> "本次没有查到新内容"
         }
-        // 1.4.4 下一首预热：当前补全结束后，后台把队列下一首的歌词/封面/详情
-        // 提前补进缓存，切过去零等待。只查缓存未命中时才联网（lookup 内部判断），
-        // 失败静默；随机模式下下一首不确定，预热队列顺序的下一首仍大概率命中。
+        // 5) 下一首预热：纳入 prewarmJob 管理，切歌即取消；
+        // 先等 1.5s 确认用户没在快速连切，再按缺口查（缓存已满足直接跳过）。
         if (wantsOnline) {
             val next = _queue.value.getOrNull(_index.value + 1)
             if (next != null && next.id != song.id) {
-                viewModelScope.launch {
-                    runCatching {
+                prewarmJob = viewModelScope.launch {
+                    delay(1_500L)
+                    if (lyricsForId != song.id) return@launch
+                    val nextCached = runCatching {
+                        com.mucar.player.data.online.OnlineStore.cached(app, next.id)
+                    }.getOrNull()
+                    val nextNeeds = com.mucar.player.data.online.FillNeeds.decide(
+                        autoLyrics = autoLyrics,
+                        autoCover = autoCover,
+                        wantMeta = true,
+                        // 下一首本地歌词未知：缓存有歌词才算满足，
+                        // 否则 lookup 内部还会按负缓存再挡一层。
+                        hasLocalLyrics = false,
+                        hasLocalCover = com.mucar.player.data.online.OnlineStore
+                            .hasCachedCoverFile(app, next.id) || nextCached?.coverUrl != null,
+                        cached = nextCached?.let {
+                            com.mucar.player.data.online.FillNeeds.Cached(
+                                hasLyrics = it.hasLyrics,
+                                hasCoverUrl = it.coverUrl != null,
+                                hasStaleCoverUrl = it.hasStaleCoverUrl,
+                                metaChecked = it.metaChecked || it.checkedAt > 0L,
+                                invalidYear = it.invalidYear,
+                                lyricsCheckedAt = it.lyricsCheckedAt,
+                                metaCheckedAt = it.metaCheckedAt,
+                            )
+                        },
+                        now = System.currentTimeMillis(),
+                    )
+                    if (!nextNeeds.any) return@launch
+                    try {
                         com.mucar.player.data.online.OnlineStore.lookup(
                             context = app, song = next,
-                            wantLyrics = autoLyrics, wantCover = autoCover, wantMeta = true,
+                            wantLyrics = nextNeeds.lyrics,
+                            wantCover = nextNeeds.cover,
+                            wantMeta = nextNeeds.meta,
                         )
+                    } catch (t: Throwable) {
+                        if (t is kotlinx.coroutines.CancellationException) throw t
+                        // 预热失败静默，切过去时主链路会再查
                     }
                 }
             }

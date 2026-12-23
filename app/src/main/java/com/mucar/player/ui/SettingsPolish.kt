@@ -232,6 +232,7 @@ data class GithubRelease(
     val htmlUrl: String,
     val publishedAt: String,
     val body: String,
+    val apkUrl: String = "",
 )
 
 object GithubReleaseParser {
@@ -239,6 +240,7 @@ object GithubReleaseParser {
     const val REPO = "x1027966382/MuMusic"
     const val LATEST_API = "https://api.github.com/repos/$REPO/releases/latest"
     const val RELEASES_PAGE = "https://github.com/$REPO/releases"
+    const val LATEST_PAGE = "https://github.com/$REPO/releases/latest"
 
     /**
      * 从 GitHub releases/latest JSON 里抽字段（正则，不引 org.json 以便纯单测）。
@@ -256,6 +258,44 @@ object GithubReleaseParser {
             htmlUrl = url,
             publishedAt = stringField(json, "published_at").orEmpty(),
             body = stringField(json, "body").orEmpty(),
+            apkUrl = apkAssetUrl(json) ?: apkUrlForTag(tag),
+        )
+    }
+
+
+    /** CI 资产命名约定 MuMusic-<tag>.apk；API 拿不到资产时按约定构造直链。 */
+    fun apkUrlForTag(tag: String): String =
+        "https://github.com/$REPO/releases/download/$tag/MuMusic-$tag.apk"
+
+    /** 从 assets 里找本仓库 .apk 的 browser_download_url，其余一律不认。 */
+    private fun apkAssetUrl(json: String): String? =
+        Regex(""""browser_download_url"\s*:\s*"((?:\\.|[^"\\])*)"""")
+            .findAll(json)
+            .map { unescape(it.groupValues[1]) }
+            .firstOrNull {
+                it.startsWith("https://github.com/$REPO/releases/download/") &&
+                    it.endsWith(".apk")
+            }
+
+    /**
+     * 403 兜底：API 未认证限流时 releases/latest 重定向到 tag 页，
+     * 解析 Location 得 tag 并按命名约定构造 APK 直链（不走 API 不受限流）。
+     */
+    fun parseLatestRedirect(location: String?): GithubRelease? {
+        val loc = location?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val marker = "/releases/tag/"
+        val idx = loc.indexOf(marker)
+        if (idx < 0) return null
+        if (!loc.startsWith("/") &&
+            !loc.startsWith("https://github.com/$REPO/")
+        ) return null
+        val tag = loc.substring(idx + marker.length)
+            .substringBefore('/').substringBefore('?').substringBefore('#')
+            .takeIf { VersionCompare.parse(it) != null } ?: return null
+        return GithubRelease(
+            tag = tag, name = "",
+            htmlUrl = "https://github.com/$REPO/releases/tag/$tag",
+            publishedAt = "", body = "", apkUrl = apkUrlForTag(tag),
         )
     }
 

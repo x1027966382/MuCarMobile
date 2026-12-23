@@ -31,6 +31,12 @@ object AlbumArtStore {
         cache.get(key)?.let { return@withContext it }
 
         // 在线曲目：搜索结果封面 URL 先落到封面缓存，再统一读取
+        // Navidrome 服务端封面：与在线封面共用同一份文件缓存，下载一次后离线可看
+        song.coverUrl?.let { url ->
+            runCatching {
+                com.mucar.player.data.online.OnlineStore.ensureCover(context, song.id, url)
+            }
+        }
         com.mucar.player.data.online.OnlineTrack.refOf(song)?.coverUrl?.let { url ->
             runCatching {
                 com.mucar.player.data.online.OnlineStore.ensureCover(context, song.id, url)

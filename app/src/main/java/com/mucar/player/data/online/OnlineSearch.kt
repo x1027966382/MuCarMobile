@@ -185,6 +185,7 @@ object OnlineSearch {
     suspend fun resolveDetailed(
         result: OnlineSearch.Result,
         excludedKeys: Set<String> = emptySet(),
+        quality: String = DownloadQuality.DEFAULT,
     ): ResolvedOnline? {
         if (!Prefs.jsSourceEnabled) {
             lastResolveFailure = "JS 音源未启用"
@@ -234,6 +235,7 @@ object OnlineSearch {
                 JsSourceHost.resolveMusicUrl(
                     attempt.scriptContent, attempt.lxSource, attempt.songmid,
                     result.title, result.artist, result.album,
+                    quality = quality,
                 )
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // 同批已有赢家/用户切歌取消：记一行再抛出，不吞取消。
@@ -289,6 +291,7 @@ object OnlineSearch {
                 scriptName = attempt.scriptName,
                 attemptKey = attempt.key,
                 headers = headers,
+                quality = DownloadQuality.normalize(quality),
             )
         }
         if (winner == null) {

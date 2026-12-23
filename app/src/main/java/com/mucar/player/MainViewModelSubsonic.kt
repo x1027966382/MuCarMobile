@@ -30,6 +30,7 @@ import com.mucar.player.player.SessionState
 import com.mucar.player.widget.FloatingLyrics
 import com.mucar.player.widget.MuCarWidgetProvider
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -248,3 +249,106 @@ fun MainViewModel.playSubsonicSong(
 }
 
 // ---------- 上次播放的恢复 / 落盘 ----------
+
+/** 浏览器内搜索：search3 真查询（歌曲+专辑+艺术家），回调回主线程。 */
+fun MainViewModel.searchSubsonic(
+    serverId: Long,
+    query: String,
+    onDone: (entries: List<com.mucar.player.data.subsonic.SubsonicEntry>, error: String) -> Unit,
+) {
+    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        val srv = com.mucar.player.data.subsonic.SubsonicStore.byId(serverId)
+        val result = if (srv == null) {
+            emptyList<com.mucar.player.data.subsonic.SubsonicEntry>() to "服务器配置不存在"
+        } else runCatching {
+            com.mucar.player.data.subsonic.SubsonicClient.searchEntries(srv, query) to ""
+        }.getOrElse { emptyList<com.mucar.player.data.subsonic.SubsonicEntry>() to "搜索失败，请重试" }
+        withContext(kotlinx.coroutines.Dispatchers.Main) { onDone(result.first, result.second) }
+    }
+}
+
+/** 全局搜索并入 Navidrome：所有启用服务器并行 search3，只取歌曲。 */
+fun MainViewModel.searchNavidromeAll(query: String, onDone: (List<Song>) -> Unit) {
+    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        val servers = com.mucar.player.data.subsonic.SubsonicStore.enabledServers()
+        val songs = if (servers.isEmpty() || query.isBlank()) emptyList() else {
+            servers.map { srv ->
+                async {
+                    com.mucar.player.data.subsonic.SubsonicClient.searchSongs(srv, query)
+                }
+            }.flatMap { it.await() }.distinctBy { it.id }
+        }
+        withContext(kotlinx.coroutines.Dispatchers.Main) { onDone(songs) }
+    }
+}
+
+// ---------- Navidrome scrobble 回写 ----------
+
+/** 切歌：上一首若已过半先补报，再为新曲目报 nowPlaying（submission=false）。 */
+internal fun MainViewModel.onScrobbleTransition(song: Song?) {
+    val prev = scrobbleTarget
+    if (prev != null && !scrobbleSubmitted &&
+        com.mucar.player.data.subsonic.ScrobbleLogic.shouldSubmit(
+            scrobbleLastPosMs, scrobbleLastDurMs, ended = false,
+        )
+    ) submitScrobble(prev)
+    scrobbleTarget = song?.let {
+        com.mucar.player.data.subsonic.ScrobbleLogic.parsePath(it.path)
+    }?.let { (serverId, songId) -> Triple(serverId, songId, System.currentTimeMillis()) }
+    scrobbleSubmitted = false
+    scrobbleLastPosMs = 0L
+    scrobbleLastDurMs = song?.durationMs ?: 0L
+    scrobbleTarget?.let { target ->
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.mucar.player.data.subsonic.SubsonicStore.byId(target.first)?.let { srv ->
+                com.mucar.player.data.subsonic.SubsonicClient.scrobble(
+                    srv, target.second, submission = false, timeMs = target.third,
+                )
+            }
+        }
+    }
+}
+
+/** 播放中 tick：过半即上报一次；单曲循环回到开头则重置，下一遍再计。 */
+internal fun MainViewModel.onScrobbleTick(positionMs: Long, durationMs: Long) {
+    val target = scrobbleTarget ?: return
+    if (durationMs > 0L) scrobbleLastDurMs = durationMs
+    if (scrobbleSubmitted && scrobbleLastDurMs > 0L &&
+        scrobbleLastPosMs >= scrobbleLastDurMs - 5_000L && positionMs < 3_000L
+    ) {
+        // 单曲循环重播：新的一遍，开始时刻刷新
+        scrobbleTarget = Triple(target.first, target.second, System.currentTimeMillis())
+        scrobbleSubmitted = false
+    }
+    scrobbleLastPosMs = positionMs
+    if (!scrobbleSubmitted &&
+        com.mucar.player.data.subsonic.ScrobbleLogic.shouldSubmit(
+            positionMs, scrobbleLastDurMs, ended = false,
+        )
+    ) {
+        scrobbleSubmitted = true
+        submitScrobble(scrobbleTarget ?: return)
+    }
+}
+
+/** 队列播完：最后一首过半/接近结尾补报。 */
+internal fun MainViewModel.onScrobbleEnded() {
+    val target = scrobbleTarget ?: return
+    if (scrobbleSubmitted) return
+    val pos = maxOf(scrobbleLastPosMs, player.currentPosition)
+    val dur = maxOf(scrobbleLastDurMs, player.duration)
+    if (com.mucar.player.data.subsonic.ScrobbleLogic.shouldSubmit(pos, dur, ended = true)) {
+        scrobbleSubmitted = true
+        submitScrobble(target)
+    }
+}
+
+private fun MainViewModel.submitScrobble(target: Triple<Long, String, Long>) {
+    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        com.mucar.player.data.subsonic.SubsonicStore.byId(target.first)?.let { srv ->
+            com.mucar.player.data.subsonic.SubsonicClient.scrobble(
+                srv, target.second, submission = true, timeMs = target.third,
+            )
+        }
+    }
+}

@@ -149,6 +149,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     internal var lastTransitionMediaId: String = ""
     internal var artworkJob: Job? = null
     internal var artworkKey: String? = null
+    // Navidrome scrobble 状态：当前曲目 (serverId, songId, 开始时刻)，每首只上报一次
+    internal var scrobbleTarget: Triple<Long, String, Long>? = null
+    internal var scrobbleSubmitted: Boolean = false
+    internal var scrobbleLastPosMs: Long = 0L
+    internal var scrobbleLastDurMs: Long = 0L
     internal var lyricsForId: Long = -1
     /** 当前在线详情属于哪首歌，防止切歌后旧结果覆盖新歌（-1 = 无） */
     internal var onlineDetailSongId: Long = -1L
@@ -358,6 +363,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     internal val _scrapeStatus = MutableStateFlow("")
     val scrapeStatus: StateFlow<String> = _scrapeStatus.asStateFlow()
     internal var scrapeJob: Job? = null
+    /** 下一首补全预热任务：切歌时一并取消，不再裸 launch 堆积 */
+    internal var prewarmJob: Job? = null
 
     internal val _onlineEnabled = MutableStateFlow(Prefs.onlineEnabled)
     val onlineEnabled: StateFlow<Boolean> = _onlineEnabled.asStateFlow()
@@ -656,6 +663,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // 等音频换手完成再做；手动切歌不延后，界面即时响应。
                 val song = _queue.value.firstOrNull { it.id.toString() == id }
                     ?: _queue.value.getOrNull(idx)
+                onScrobbleTransition(song)
                 _isOnlinePlay.value = song?.let {
                     com.mucar.player.data.online.OnlineTrack.isOnline(it)
                 } == true
@@ -686,6 +694,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 _duration.value = player.duration.coerceAtLeast(0L)
+                if (playbackState == Player.STATE_ENDED) onScrobbleEnded()
             }
 
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -772,6 +781,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     _position.value = player.currentPosition
                     val d = player.duration
                     if (d > 0L) _duration.value = d
+                    onScrobbleTick(player.currentPosition, d)
                     // 本周听歌报告：实际出声时长累计（按倍速折算），
                     // 换歌手先落盘上一段；每 30 秒落盘一次，不逐帧写盘。
                     val artist = _queue.value.getOrNull(_index.value)?.artist.orEmpty()

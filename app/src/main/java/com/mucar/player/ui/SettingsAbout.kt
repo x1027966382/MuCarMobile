@@ -27,7 +27,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -60,6 +65,9 @@ internal fun SettingsAboutSection() {
 
     var checking by remember { mutableStateOf(false) }
     var checkResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
+    var downloadProgress by remember { mutableStateOf<Float?>(null) }
+    var downloadError by remember { mutableStateOf<String?>(null) }
 
     SectionHeader("关于")
     SettingsCard(cardColor = card) {
@@ -142,6 +150,76 @@ internal fun SettingsAboutSection() {
                 }
                 if (result.release != null) {
                     Spacer(Modifier.height(10.dp))
+                    val release = result.release
+                    if (downloadProgress != null) {
+                        LinearProgressIndicator(
+                            progress = { downloadProgress ?: 0f },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "正在下载 ${((downloadProgress ?: 0f) * 100).toInt()}%",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "取消",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.clickable { downloadJob?.cancel() }
+                                    .padding(6.dp),
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    downloadError = null
+                                    downloadProgress = 0f
+                                    downloadJob = scope.launch {
+                                        try {
+                                            val apk = downloadUpdateApk(ctx, release) { f ->
+                                                downloadProgress = f
+                                            }
+                                            downloadProgress = null
+                                            installApk(ctx, apk)
+                                        } catch (e: CancellationException) {
+                                            downloadProgress = null
+                                        } catch (e: Exception) {
+                                            downloadProgress = null
+                                            downloadError =
+                                                "APP 内下载失败（${e.message ?: e.javaClass.simpleName}），" +
+                                                    "可用下方浏览器下载。"
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "APP 内下载并安装",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            androidx.compose.material3.Icon(
+                                Icons.Rounded.ChevronRight, contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    downloadError?.let { err ->
+                        Text(
+                            err,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth()
                             .clickable {
@@ -233,12 +311,14 @@ private suspend fun fetchLatestRelease(currentVersion: String): UpdateCheckResul
             conn.setRequestProperty("Accept", "application/vnd.github+json")
             conn.setRequestProperty("User-Agent", "MuMusic/$currentVersion")
             val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("GitHub 返回 HTTP $code")
+            val release = if (code in 200..299) {
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                GithubReleaseParser.parse(body)
+                    ?: fetchLatestViaRedirect(currentVersion)
+            } else {
+                // 403 多为 API 未认证限流，走重定向兜底
+                fetchLatestViaRedirect(currentVersion)
             }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val release = GithubReleaseParser.parse(body)
-                ?: throw IllegalStateException("无法解析 GitHub 返回的版本信息")
             val published = release.publishedAt.take(10)
             when (VersionCompare.status(currentVersion, release.tag)) {
                 UpdateStatus.UPDATE_AVAILABLE -> UpdateCheckResult(
@@ -273,3 +353,97 @@ private suspend fun fetchLatestRelease(currentVersion: String): UpdateCheckResul
             )
         }
     }
+
+
+/** API 失败（403 限流等）兜底：releases/latest 重定向解析 tag，不走 API。 */
+private fun fetchLatestViaRedirect(currentVersion: String): GithubRelease {
+    val conn = java.net.URL(GithubReleaseParser.LATEST_PAGE)
+        .openConnection() as java.net.HttpURLConnection
+    conn.instanceFollowRedirects = false
+    conn.requestMethod = "HEAD"
+    conn.connectTimeout = 10_000
+    conn.readTimeout = 15_000
+    conn.setRequestProperty("User-Agent", "MuMusic/$currentVersion")
+    val location = conn.getHeaderField("Location")
+    conn.disconnect()
+    return GithubReleaseParser.parseLatestRedirect(location)
+        ?: throw IllegalStateException("无法解析最新版本")
+}
+
+/** APP 内下载 APK 到 cacheDir/update，进度回调 0..1，可取消，校验大小。 */
+private suspend fun downloadUpdateApk(
+    ctx: android.content.Context,
+    release: GithubRelease,
+    onProgress: (Float) -> Unit,
+): java.io.File = withContext(Dispatchers.IO) {
+    require(release.apkUrl.startsWith("https://github.com/")) { "下载地址异常" }
+    val dir = java.io.File(ctx.cacheDir, "update").apply { mkdirs() }
+    val target = java.io.File(dir, "MuMusic-${release.tag}.apk")
+    val part = java.io.File(dir, target.name + ".part")
+    val conn = java.net.URL(release.apkUrl).openConnection() as java.net.HttpURLConnection
+    conn.connectTimeout = 15_000
+    conn.readTimeout = 30_000
+    conn.setRequestProperty("User-Agent", "MuMusic")
+    val code = conn.responseCode
+    if (code !in 200..299) throw IllegalStateException("下载返回 HTTP $code")
+    val total = conn.contentLengthLong
+    var done = 0L
+    try {
+        conn.inputStream.use { input ->
+            part.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    ensureActive()
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    done += n
+                    if (total > 0) {
+                        val f = (done.toFloat() / total).coerceIn(0f, 1f)
+                        withContext(Dispatchers.Main) { onProgress(f) }
+                    }
+                }
+            }
+        }
+    } catch (e: Exception) {
+        part.delete()
+        throw e
+    }
+    if (total > 0 && done != total) {
+        part.delete()
+        throw IllegalStateException("下载不完整（$done/$total）")
+    }
+    if (done < 1_000_000) {
+        part.delete()
+        throw IllegalStateException("下载文件异常（${done}B）")
+    }
+    if (target.exists()) target.delete()
+    check(part.renameTo(target)) { "保存下载文件失败" }
+    target
+}
+
+/** 拉起系统覆盖安装；未授权未知来源时先引导授权页。 */
+private fun installApk(ctx: android.content.Context, apk: java.io.File) {
+    if (android.os.Build.VERSION.SDK_INT >= 26 &&
+        !ctx.packageManager.canRequestPackageInstalls()
+    ) {
+        Toast.makeText(ctx, "请先允许 MuMusic 安装未知应用，再点一次下载安装", Toast.LENGTH_LONG).show()
+        runCatching {
+            ctx.startActivity(
+                Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${ctx.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+        return
+    }
+    val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", apk)
+    ctx.startActivity(
+        Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        },
+    )
+}

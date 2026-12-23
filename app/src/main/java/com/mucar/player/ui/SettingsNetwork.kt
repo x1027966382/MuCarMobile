@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lan
@@ -202,6 +203,7 @@ internal fun SettingsNetworkSection(state: SettingsState, events: SettingsEvents
         }
     }
 
+    DownloadSettingsSection(card)
     CacheManagementSection(card, events)
 
 
@@ -247,6 +249,97 @@ if (showSubsonicDialog) {
     )
 }
 
+}
+
+
+/** 下载设置：默认音质 + 下载目录（SAF）。改目录只影响新下载，已下载不迁移、仍可播。 */
+@Composable
+internal fun DownloadSettingsSection(card: Color) {
+    val ctx = LocalContext.current
+    var quality by remember {
+        mutableStateOf(
+            com.mucar.player.data.online.DownloadQuality.normalize(
+                com.mucar.player.data.Prefs.downloadQuality,
+            ),
+        )
+    }
+    var treeName by remember { mutableStateOf(com.mucar.player.data.Prefs.downloadTreeName) }
+    val treeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            // 持久化读写授权，重启后仍能写该目录/播已下载歌曲
+            runCatching {
+                ctx.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            val name = runCatching {
+                val docId = android.provider.DocumentsContract.getTreeDocumentId(uri)
+                docId.substringAfterLast(':').substringAfterLast('/')
+                    .ifBlank { docId }
+            }.getOrDefault("所选目录")
+            com.mucar.player.data.Prefs.downloadTreeUri = uri.toString()
+            com.mucar.player.data.Prefs.downloadTreeName = name
+            treeName = name
+            Toast.makeText(ctx, "下载目录已改为 $name（新下载生效）", Toast.LENGTH_SHORT).show()
+        }
+    }
+    SectionHeader("下载")
+    SettingsCard(cardColor = card) {
+        Column(
+            modifier = Modifier.fillMaxWidth().settingsAnchor("network.downloadQuality")
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Text(
+                "默认下载音质", style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                "下载前可临时改这一首；脚本/平台不支持所选档时自动降档",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            SettingsChipRow {
+                com.mucar.player.data.online.DownloadQuality.TIERS.forEach { tier ->
+                    ModeChip(
+                        label = com.mucar.player.data.online.DownloadQuality.label(tier)
+                            .substringBefore("（"),
+                        selected = quality == tier,
+                    ) {
+                        quality = tier
+                        com.mucar.player.data.Prefs.downloadQuality = tier
+                    }
+                }
+            }
+        }
+        Divider()
+        NavRow(
+            icon = Icons.Rounded.Folder,
+            title = "下载目录",
+            subtitle = if (treeName.isBlank()) {
+                "App 私有目录；点选改到任意文件夹，新下载进新目录"
+            } else {
+                "已下载歌曲不迁移、仍可播放；新下载进此目录"
+            },
+            value = treeName.ifBlank { "默认" },
+            anchor = "network.downloadDir",
+        ) { treeLauncher.launch(null) }
+        if (treeName.isNotBlank()) {
+            NavRow(
+                icon = Icons.Rounded.Restore,
+                title = "恢复默认目录",
+                subtitle = "新下载回到 App 私有目录，已下载不受影响",
+            ) {
+                com.mucar.player.data.Prefs.downloadTreeUri = ""
+                com.mucar.player.data.Prefs.downloadTreeName = ""
+                treeName = ""
+            }
+        }
+    }
 }
 
 /**

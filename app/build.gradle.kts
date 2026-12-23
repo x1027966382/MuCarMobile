@@ -15,8 +15,8 @@ android {
         applicationId = "com.mucar.player.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = 41
-        versionName = "1.4.16"
+        versionCode = 42
+        versionName = "1.4.17"
     }
 
     // 固定签名：密钥文件由 CI 从 ci-keystore.p12.b64（加密的 PKCS12，可公开）
@@ -47,7 +47,12 @@ android {
                 System.getenv("CI") == "true" -> throw GradleException("CI signing keystore missing: ${ciKeystoreFile.absolutePath}")
                 else -> signingConfigs.getByName("debug")
             }
-            isMinifyEnabled = false
+            // R8 压缩+混淆+资源裁剪：material-icons-extended 未用图标靠这里裁掉，
+            // 故不单独换按需图标（65 种 Rounded 图标逐个替换改动面大、收益已被 R8 覆盖）。
+            // keep 规则见 proguard-rules.pro（QuickJS JNI / liquid / 枚举）。
+            // 真机回归重点：JS 音源解析、在线播放、通知/小部件、液态玻璃。
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

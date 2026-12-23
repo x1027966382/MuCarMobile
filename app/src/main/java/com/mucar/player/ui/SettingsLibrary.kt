@@ -289,7 +289,7 @@ internal fun JsSourceSection(cardColor: Color) {
             id = java.util.UUID.randomUUID().toString(),
             name = init.name, version = init.version, author = init.author,
             description = init.description, content = content, enabled = true,
-            sha256 = sha, priority = kept.size, sources = init.sources, actions = init.actions,
+            sha256 = sha, priority = kept.size, sources = init.sources, actions = init.actions, qualitys = init.qualitys,
         )
         return (kept + meta) to duplicate
     }
@@ -643,7 +643,7 @@ internal fun JsSourceSection(cardColor: Color) {
                                 id = java.util.UUID.randomUUID().toString(),
                                 name = init.name, version = init.version, author = init.author,
                                 description = init.description, content = importText, enabled = true,
-                                sha256 = sha, priority = scripts.size, sources = init.sources, actions = init.actions,
+                                sha256 = sha, priority = scripts.size, sources = init.sources, actions = init.actions, qualitys = init.qualitys,
                             )
                             val duplicate = scripts.any { it.sha256 == sha }
                             val next = scripts.filterNot { it.sha256 == sha } + meta.copy(

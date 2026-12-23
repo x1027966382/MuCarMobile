@@ -95,6 +95,40 @@ fun SongDetailSheet(
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { pendingCover = uri; removeCover = false; tagError = false }
     }
+    var playerFormat by remember(song.id) {
+        mutableStateOf<com.mucar.player.data.SongDetailRows.PlayerFormat?>(null)
+    }
+    LaunchedEffect(song.id) {
+        // 远程曲目编码/采样率/声道/码率取播放器当前 Format（仅正在播这首时有效），
+        // 刚打开详情可能还没解码出 Format，短暂轮询几次刷新。
+        repeat(6) {
+            playerFormat = runCatching {
+                val player = com.mucar.player.player.PlayerHolder.playerOrNull
+                if (player?.currentMediaItem?.mediaId != song.id.toString()) null
+                else {
+                    var found: com.mucar.player.data.SongDetailRows.PlayerFormat? = null
+                    for (g in player.currentTracks.groups) {
+                        if (g.type != androidx.media3.common.C.TRACK_TYPE_AUDIO) continue
+                        for (i in 0 until g.length) {
+                            if (!g.isTrackSelected(i)) continue
+                            val f = g.getTrackFormat(i)
+                            found = com.mucar.player.data.SongDetailRows.PlayerFormat(
+                                codec = com.mucar.player.data.SongDetailRows
+                                    .codecFromMime(f.sampleMimeType ?: f.codecs),
+                                sampleRateHz = f.sampleRate.takeIf { it > 0 } ?: 0,
+                                channels = f.channelCount.takeIf { it > 0 } ?: 0,
+                                bitrateKbps = (f.averageBitrate.takeIf { it > 0 }
+                                    ?: f.peakBitrate.takeIf { it > 0 } ?: 0) / 1000,
+                            )
+                        }
+                    }
+                    found
+                }
+            }.getOrNull()
+            if (playerFormat != null) return@LaunchedEffect
+            kotlinx.coroutines.delay(800L)
+        }
+    }
     LaunchedEffect(song.id) {
         detail = SongDetailStore.load(song)
         online = OnlineStore.cached(context, song.id)
@@ -176,7 +210,8 @@ fun SongDetailSheet(
             Spacer(Modifier.height(18.dp))
 
             val d = detail
-            if (d == null) {
+            val remote = com.mucar.player.data.SongDetailRows.isRemote(song.uri, song.path)
+            if (d == null && !remote) {
                 Box(Modifier.fillMaxWidth().height(80.dp), Alignment.Center) {
                     Text(
                         "读取中...",
@@ -185,35 +220,25 @@ fun SongDetailSheet(
                     )
                 }
             } else {
-                DetailRow("编码格式", "${d.codec}(.${d.format.lowercase()})")
-                DetailRow(
-                    "采样率",
-                    if (d.sampleRateHz > 0) "${"%.1f".format(d.sampleRateHz / 1000f)} kHz" else "未知",
-                )
-                DetailRow(
-                    "位深",
-                    if (d.bitsPerSample > 0) "${d.bitsPerSample} bit" else "未知(有损编码无位深)",
-                )
-                DetailRow(
-                    "声道",
-                    when (d.channels) {
-                        1 -> "单声道"
-                        2 -> "立体声"
-                        in 3..Int.MAX_VALUE -> "${d.channels} 声道"
-                        else -> "未知"
-                    },
-                )
-                DetailRow(
-                    "码率",
-                    if (d.bitrateKbps > 0) "${d.bitrateKbps} kbps" else "未知",
-                )
-                DetailRow("文件大小", formatFileSize(d.fileSizeBytes))
-                DetailRow("时长", formatDuration(song.durationMs))
-                DetailRow("文件路径", song.path)
+                // 远程：无数据行隐藏，编码等取播放器 Format，年份/流派与网络信息合并
+                com.mucar.player.data.SongDetailRows.rows(
+                    remote = remote,
+                    detail = d,
+                    player = playerFormat,
+                    durationMs = song.durationMs,
+                    path = song.path,
+                    year = extras.year,
+                    genre = extras.genre,
+                    onlineYear = online?.year,
+                    onlineGenre = online?.genre,
+                ).forEach { (label, value) -> DetailRow(label, value) }
+                if (remote) {
+                    DetailRow(
+                        "来源",
+                        if (song.path.startsWith("subsonic://")) "Navidrome" else "在线歌曲",
+                    )
+                }
             }
-
-            DetailRow("年份", extras.year.ifBlank { "未知" })
-            DetailRow("流派", extras.genre.ifBlank { "未知" })
 
             Spacer(Modifier.height(12.dp))
             Text(
@@ -231,12 +256,16 @@ fun SongDetailSheet(
                     modifier = Modifier.padding(top = 4.dp),
                 )
             } else {
-                DetailRow("网络歌名", net.hitTitle?.takeIf { it.isNotBlank() } ?: "—")
-                DetailRow("网络歌手", net.hitArtist?.takeIf { it.isNotBlank() } ?: "—")
-                DetailRow("网络专辑", net.album?.takeIf { it.isNotBlank() } ?: "—")
-                DetailRow("发行年份", net.year?.takeIf { it.isNotBlank() } ?: "—")
-                DetailRow("网络流派", net.genre?.takeIf { it.isNotBlank() } ?: "—")
-                if (net.durationMs > 0L) DetailRow("网络时长", formatDuration(net.durationMs))
+                // 与上方已显示相同的不重复；年份/流派已合并到上方，这里不再出现
+                net.hitTitle?.takeIf { it.isNotBlank() && it != displayedSong.title }
+                    ?.let { DetailRow("网络歌名", it) }
+                net.hitArtist?.takeIf { it.isNotBlank() && it != displayedSong.artist }
+                    ?.let { DetailRow("网络歌手", it) }
+                net.album?.takeIf { it.isNotBlank() && it != displayedSong.album }
+                    ?.let { DetailRow("网络专辑", it) }
+                if (net.durationMs > 0L &&
+                    kotlin.math.abs(net.durationMs - song.durationMs) > 2_000L
+                ) DetailRow("网络时长", formatDuration(net.durationMs))
                 if (net.hitIds.isNotEmpty()) {
                     DetailRow(
                         "命中平台",
@@ -269,38 +298,43 @@ fun SongDetailSheet(
                     )
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = "歌手 / 专辑信息",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            // 歌手/专辑信息：有数据或正在加载才显示整段，无匹配不占屏
             val ai = artistInfo
-            if (ai != null) {
-                DetailRow("歌手", ai.name)
-                if (!ai.picUrl.isNullOrBlank()) DetailRow("歌手头像", ai.picUrl)
-                if (ai.songCount > 0) DetailRow("歌曲数", ai.songCount.toString())
-                if (ai.albumCount > 0) DetailRow("专辑数", ai.albumCount.toString())
-            } else if (!online?.hitArtistId.isNullOrBlank()) {
-                Text("歌手信息加载中...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                Text("未匹配到平台歌手信息", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
             val al = albumInfo
-            if (al != null) {
-                DetailRow("专辑", al.name)
-                DetailRow("专辑歌手", al.artist)
-                if (!al.picUrl.isNullOrBlank()) DetailRow("专辑封面", al.picUrl)
-                if (al.publishTime > 0L) DetailRow("发行时间", runCatching {
-                    java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault())
-                        .format(java.util.Date(al.publishTime))
-                }.getOrDefault("—"))
-                if (al.songCount > 0) DetailRow("专辑歌曲数", al.songCount.toString())
-            } else if (!online?.hitAlbumId.isNullOrBlank()) {
-                Text("专辑信息加载中...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                Text("未匹配到平台专辑信息", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val artistLoading = ai == null && !online?.hitArtistId.isNullOrBlank()
+            val albumLoading = al == null && !online?.hitAlbumId.isNullOrBlank()
+            if (ai != null || al != null || artistLoading || albumLoading) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "歌手 / 专辑信息",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (ai != null) {
+                    if (ai.name.isNotBlank() && ai.name != displayedSong.artist) {
+                        DetailRow("歌手", ai.name)
+                    }
+                    if (ai.songCount > 0) DetailRow("歌曲数", ai.songCount.toString())
+                    if (ai.albumCount > 0) DetailRow("专辑数", ai.albumCount.toString())
+                } else if (artistLoading) {
+                    Text("歌手信息加载中...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (al != null) {
+                    if (al.name.isNotBlank() && al.name != displayedSong.album) {
+                        DetailRow("专辑", al.name)
+                    }
+                    if (al.artist.isNotBlank() && al.artist != displayedSong.artist) {
+                        DetailRow("专辑歌手", al.artist)
+                    }
+                    if (al.publishTime > 0L) DetailRow("发行时间", runCatching {
+                        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault())
+                            .format(java.util.Date(al.publishTime))
+                    }.getOrDefault("—"))
+                    if (al.songCount > 0) DetailRow("专辑歌曲数", al.songCount.toString())
+                } else if (albumLoading) {
+                    Text("专辑信息加载中...", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
             Spacer(Modifier.height(8.dp))
             if (!online?.hitAlbumId.isNullOrBlank() && Prefs.jsSourceEnabled) {

@@ -19,14 +19,24 @@ object CurrentArtwork {
         val choices = listOfNotNull(
             privateCover?.let { "私有覆盖" to Uri.fromFile(it) },
             online?.let { "在线缓存" to Uri.fromFile(it) },
+            // Navidrome 服务端封面（http 直链，通知/锁屏靠 artworkData 字节，不依赖系统拉 URL）
+            song.coverUrl?.takeIf { it.isNotBlank() }?.let { "Navidrome" to Uri.parse(it) },
             albumArtUri(song.albumId)?.let { "MediaStore" to it },
         )
         var failure = "无封面来源"
         for ((source, uri) in choices) {
             val outcome = runCatching {
-                fun decode(options: BitmapFactory.Options): Bitmap? = context.contentResolver.openInputStream(uri)?.use {
-                    BitmapFactory.decodeStream(it, null, options)
-                }
+                // http 封面只拉一次字节，bounds 与采样解码共用，避免两次请求
+                val httpBytes = if (uri.scheme == "http" || uri.scheme == "https") {
+                    (java.net.URL(uri.toString()).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 8_000; readTimeout = 15_000
+                    }.inputStream.use { it.readBytes() }
+                } else null
+                fun decode(options: BitmapFactory.Options): Bitmap? =
+                    if (httpBytes != null) BitmapFactory.decodeByteArray(httpBytes, 0, httpBytes.size, options)
+                    else context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it, null, options)
+                    }
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 decode(bounds)
                 if (bounds.outWidth <= 0 || bounds.outHeight <= 0) error("无有效图像尺寸")

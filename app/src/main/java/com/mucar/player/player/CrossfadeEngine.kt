@@ -14,6 +14,7 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.mucar.player.audio.AudioEffectEngine
 import com.mucar.player.audio.EffectPresets
 import com.mucar.player.audio.AutoMixPlan
+import com.mucar.player.audio.AutoMixTiming
 import com.mucar.player.audio.BeatAnalysis
 import com.mucar.player.audio.DownsampleAudioProcessor
 import com.mucar.player.audio.EqHandoverProcessor
@@ -173,6 +174,17 @@ object CrossfadeEngine {
     @Volatile
     private var autoMixPairKey: String = ""
     private var analysisJob: Job? = null
+
+    /** 无计划回退普通交叉的具体原因（衔接汇总与触发日志用） */
+    @Volatile
+    private var autoMixNoPlanReason: String = "尚未分析"
+    /** 无计划原因去重：同一对歌只记一次，避免 80ms 轮询刷屏 */
+    private var lastNoPlanLogKey: String = ""
+
+    /** 本次衔接计时汇总，startMix 时重置、handoff 各阶段回填 */
+    @Volatile
+    private var timing: AutoMixTiming = AutoMixTiming()
+    private var mixStartedAt: Long = 0L
 
     /** 次级播放器上的音效，参数跟主播放器同步，避免淡入那几秒音色突变 */
     private var secondaryEffects: AudioEffectEngine? = null
@@ -456,6 +468,20 @@ object CrossfadeEngine {
         val streamPair = isStreamItem(main.currentMediaItem) ||
             (main.nextMediaItemIndex >= 0 &&
                 isStreamItem(runCatching { main.getMediaItemAt(main.nextMediaItemIndex) }.getOrNull()))
+        if (mode == Prefs.TRANSITION_MIX && (!Prefs.autoMix || streamPair)) {
+            // 无计划原因也要留痕：以前智能混音关/在线流时日志一片空白，
+            // 分不清是没开、流媒体还是分析失败。同一对歌只记一次。
+            val ni0 = main.nextMediaItemIndex
+            val next0 = if (ni0 >= 0) runCatching { main.getMediaItemAt(ni0) }.getOrNull() else null
+            if (next0 != null) {
+                val k = pairKey(main, next0)
+                if (k != lastNoPlanLogKey) {
+                    lastNoPlanLogKey = k
+                    autoMixNoPlanReason = if (!Prefs.autoMix) "智能混音开关关" else "在线流不分析"
+                    AppLog.i(LOG_TAG, "智能混音无计划($autoMixNoPlanReason)，回退普通交叉")
+                }
+            }
+        }
         if (mode == Prefs.TRANSITION_MIX && Prefs.autoMix && !streamPair) {
             val ni = main.nextMediaItemIndex
             val nextItem = if (ni >= 0) runCatching { main.getMediaItemAt(ni) }.getOrNull() else null
@@ -541,30 +567,46 @@ object CrossfadeEngine {
         }.getOrDefault(C.TIME_UNSET)
         autoMixPairKey = key
         autoMixPlan = null
+        autoMixNoPlanReason = "分析中"
         val s = scope ?: return
         analysisJob = s.launch(Dispatchers.IO) {
+            val analysisStart = android.os.SystemClock.elapsedRealtime()
             val curGrid = TrackBeatAnalyzer.analyzeTail(ctx, curUri, durationMs)
             val nextGrid = if (nextDur > 0) {
                 TrackBeatAnalyzer.analyzeHead(ctx, nextUri, nextDur)
             } else null
-            val plan = if (curGrid != null && nextGrid != null) {
-                BeatAnalysis.planTransition(
+            val (plan, reason) = when {
+                curGrid == null && nextGrid == null ->
+                    null to "两首均无稳定节拍网格(解码失败/非本地/节拍不稳，详见 AutoMix 日志)"
+                curGrid == null ->
+                    null to "当前曲无稳定节拍网格(详见 AutoMix 日志)"
+                nextGrid == null ->
+                    null to if (nextDur <= 0) "下一首时长未知(nextDur=$nextDur)"
+                    else "下一首无稳定节拍网格(详见 AutoMix 日志)"
+                else -> BeatAnalysis.planTransitionWithReason(
                     curGrid, nextGrid, durationMs, fadeMs, leadMs,
                     minConfidence = com.mucar.player.audio.AutoMixStrength
                         .params(Prefs.autoMixStrength).minConfidence,
                 )
-            } else null
+            }
             if (autoMixPairKey == key) {
                 autoMixPlan = plan
+                autoMixNoPlanReason = reason
+                val cost = android.os.SystemClock.elapsedRealtime() - analysisStart
                 if (plan != null) {
                     AppLog.i(
                         LOG_TAG,
                         "智能混音计划：${"%.1f".format(plan.currentBpm)}->${"%.1f".format(plan.nextBpm)}BPM " +
                             "startAt=${plan.startAtPosMs} nextStart=${plan.nextStartPosMs} " +
-                            "alignAt=${plan.alignAtPosMs} fade=${plan.fadeMs}ms",
+                            "alignAt=${plan.alignAtPosMs} fade=${plan.fadeMs}ms 分析耗时=${cost}ms",
                     )
                 } else {
-                    AppLog.i(LOG_TAG, "智能混音无计划(节拍不稳/在线流)，回退普通交叉")
+                    AppLog.i(
+                        LOG_TAG,
+                        "智能混音无计划($reason)，回退普通交叉 分析耗时=${cost}ms " +
+                            "当前网格=${curGrid?.let { "bpm=${"%.1f".format(it.bpm)} conf=${"%.2f".format(it.confidence)}" } ?: "无"} " +
+                            "下一首网格=${nextGrid?.let { "bpm=${"%.1f".format(it.bpm)} conf=${"%.2f".format(it.confidence)}" } ?: "无"}",
+                    )
                 }
             }
         }
@@ -776,6 +818,13 @@ object CrossfadeEngine {
                 val sec = obtainSecondary() ?: return@launch
                 sg = secondaryGain ?: return@launch
                 framesAtStart = sg.statFrames.get()
+                mixStartedAt = android.os.SystemClock.elapsedRealtime()
+                timing = AutoMixTiming(
+                    hasPlan = plan != null,
+                    noPlanReason = if (plan != null) "" else autoMixNoPlanReason
+                        .takeIf { it.isNotBlank() && it != "尚未分析" }
+                        ?: "分析未赶上(进入衔接时无计划)",
+                )
                 val title = nextItem.mediaMetadata.title?.toString().orEmpty()
                 AppLog.i(
                     LOG_TAG,
@@ -845,9 +894,13 @@ object CrossfadeEngine {
                     "次级已出声：sid=${sec.audioSessionId} 增益fmt=${sg.lastConfig} " +
                         "配置次数=${sg.statConfigured.get()} frames=${sg.statFrames.get()}",
                 )
+                timing = timing.copy(
+                    warm = warm,
+                    secondaryAudibleMs = android.os.SystemClock.elapsedRealtime() - secStartAt,
+                )
                 AppLog.i(
                     TIMING_TAG,
-                    "次级出声耗时=${android.os.SystemClock.elapsedRealtime() - secStartAt}ms warm=$warm plan=${plan != null}",
+                    "次级出声耗时=${timing.secondaryAudibleMs}ms warm=$warm plan=${plan != null}",
                 )
 
                 isFading = true
@@ -938,6 +991,11 @@ object CrossfadeEngine {
                     delay(16)
                 }
 
+                timing = timing.copy(
+                    curveMs = android.os.SystemClock.elapsedRealtime() - secStartAt -
+                        timing.secondaryAudibleMs.coerceAtLeast(0L),
+                    stallRecoveries = stallRecoveries,
+                )
                 handoff(main, sec, nextIndex)
             } finally {
                 finishAttempt(sg)
@@ -974,6 +1032,11 @@ object CrossfadeEngine {
 
         /** 主长时间卡住或换手中重缓冲：保留次级作为唯一声源，绝不撤掉正在响的音轨 */
         suspend fun holdSecondary(reason: String) {
+            timing = timing.copy(
+                outcome = "保持次级($reason)",
+                totalMs = android.os.SystemClock.elapsedRealtime() - mixStartedAt,
+            )
+            AppLog.i(TIMING_TAG, timing.summary())
             keepSecondary = true
             emergencyHold = true
             retireJob?.cancel()
@@ -1045,6 +1108,7 @@ object CrossfadeEngine {
             return
         }
         val actualStartup = android.os.SystemClock.elapsedRealtime() - seekAt
+        timing = timing.copy(startupMs = actualStartup)
         val nextEstimate = ((startupDelayEstimateMs * 2L + actualStartup) / 3L)
             .coerceIn(0L, STARTUP_MAX_MS)
         startupDelayEstimateMs = nextEstimate
@@ -1065,6 +1129,7 @@ object CrossfadeEngine {
         // 位置纠偏：预测后通常已在 75ms 内，直接跳过二次 seek。
         // 真超了才纠一次，并要求主在纠偏位置之后继续前进，不再只看 STATE_READY。
         var drift = runCatching { sec.currentPosition - main.currentPosition }.getOrDefault(0L)
+        timing = timing.copy(driftBeforeMs = drift)
         if (abs(drift) > DRIFT_TOLERANCE_MS) {
             val postSeek = runCatching { sec.currentPosition }.getOrDefault(0L)
             val correctedAt = android.os.SystemClock.elapsedRealtime()
@@ -1076,6 +1141,9 @@ object CrossfadeEngine {
                 return
             }
             drift = runCatching { sec.currentPosition - main.currentPosition }.getOrDefault(0L)
+            timing = timing.copy(
+                correctionMs = android.os.SystemClock.elapsedRealtime() - correctedAt,
+            )
             AppLog.i(LOG_TAG, "交接阶段 纠偏完成 drift=${drift}ms")
         } else {
             AppLog.d(LOG_TAG, "交接阶段 漂移 ${drift}ms 在 75ms 容忍内，跳过二次 seek")
@@ -1153,11 +1221,13 @@ object CrossfadeEngine {
             LOG_TAG,
             "交接完成：总耗时 ${android.os.SystemClock.elapsedRealtime() - t0}ms $lastReport",
         )
-        AppLog.i(
-            TIMING_TAG,
-            "交接总耗时=${android.os.SystemClock.elapsedRealtime() - t0}ms drift=${drift}ms " +
-                "startup=${actualStartup}ms handover=${HANDOVER_MS}ms",
+        timing = timing.copy(
+            driftAfterMs = drift,
+            handoverRecoveries = recoveries,
+            totalMs = android.os.SystemClock.elapsedRealtime() - mixStartedAt,
+            outcome = "完成",
         )
+        AppLog.i(TIMING_TAG, timing.summary())
     }
 
     /**

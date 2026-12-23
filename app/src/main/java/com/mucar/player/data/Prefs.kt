@@ -486,6 +486,21 @@ object Prefs {
         get() = if (ready) sp.getBoolean("jsSourceEnabled", false) else false
         set(value) { if (ready) sp.edit().putBoolean("jsSourceEnabled", value).apply() }
 
+    /** 下载默认音质（LX quality key，见 DownloadQuality） */
+    var downloadQuality: String
+        get() = if (ready) sp.getString("downloadQuality", "320k") ?: "320k" else "320k"
+        set(value) { if (ready) sp.edit().putString("downloadQuality", value).apply() }
+
+    /** 下载目录 SAF tree Uri（空 = App 私有 downloads 目录）；改后只影响新下载 */
+    var downloadTreeUri: String
+        get() = if (ready) sp.getString("downloadTreeUri", "") ?: "" else ""
+        set(value) { if (ready) sp.edit().putString("downloadTreeUri", value).apply() }
+
+    /** 下载目录显示名（SAF 目录名，设置页展示用） */
+    var downloadTreeName: String
+        get() = if (ready) sp.getString("downloadTreeName", "") ?: "" else ""
+        set(value) { if (ready) sp.edit().putString("downloadTreeName", value).apply() }
+
     /** 脚本列表：JSON 数组，每项含 id/name/version/author/description/content/enabled */
     var jsSources: String
         get() = if (ready) sp.getString("jsSources", "[]") ?: "[]" else "[]"

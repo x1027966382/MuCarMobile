@@ -46,10 +46,15 @@ private fun randomSalt(): String {
  * Media3 直接拿它发带 Range 的 GET，无需注入请求头。
  *
  * 浏览层级（path 自包含，便于面包屑与返回）：
- *   "" / "/"                  根：艺术家入口 + 专辑列表
+ *   "" / "/"                  根：全部歌曲分页（顶部有分类入口）
+ *   "albums"                  所有专辑
  *   "artists"                 所有艺术家
  *   "artist/{id}/{name}"      某艺术家的专辑
  *   "album/{id}/{name}"       某专辑的曲目（点曲目=整专辑队列从该首播放）
+ *   "playlists"               服务端歌单列表（含 Navidrome 智能歌单）
+ *   "playlist/{id}/{name}"    某歌单的曲目
+ *   "starred"                 服务端收藏（getStarred2 的歌曲）
+ *   "random"                  随机歌曲（getRandomSongs，每次进入重新抽）
  */
 data class SubsonicServer(
     val id: Long,
@@ -78,6 +83,8 @@ data class SubsonicEntry(
     val subTitle: String = "", // 歌曲=歌手；专辑=艺术家；艺术家=专辑数
     val durationMs: Long = 0,
     val songCount: Int = 0,
+    /** getCoverArt 的 id（服务端 coverArt 字段），空=无封面 */
+    val coverArt: String = "",
 )
 
 /** 连接测试结果：是否连通 + 延迟(ms) + 可读说明 */
@@ -245,7 +252,15 @@ object SubsonicClient {
         val rootPage = if (isRoot) browseSongPage(server, offset, useSize) else null
         val entries: List<SubsonicEntry> = when {
             isRoot -> rootPage?.entries.orEmpty()
+            p == "albums" -> listAlbums(server)
             p == "artists" -> listArtists(server)
+            p == "playlists" -> listPlaylists(server)
+            p.startsWith("playlist/") -> {
+                val id = p.split("/", limit = 3).getOrNull(1).orEmpty()
+                listPlaylistSongs(server, id)
+            }
+            p == "starred" -> listStarred(server)
+            p == "random" -> listRandom(server)
             p.startsWith("artist/") -> {
                 val id = p.split("/", limit = 3).getOrNull(1).orEmpty()
                 listArtistAlbums(server, id)
@@ -268,19 +283,36 @@ object SubsonicClient {
         SubsonicBrowsePage(emptyList(), offset.coerceAtLeast(0), adaptivePageSize, false, friendlyError(it))
     }
 
-    /** 取某层级全部曲目，供整队列播放。当前仅专辑层支持。 */
+    /** 取某层级全部曲目，供整队列播放（专辑/歌单/收藏/随机）。 */
     fun songsForPath(server: SubsonicServer, path: String): List<Song> = runCatching {
         val p = path.trim()
         if (p.isBlank() || p == "/") return allSongs(server)
-        if (!p.startsWith("album/")) return emptyList()
-        val id = p.split("/", limit = 3).getOrNull(1).orEmpty()
-        val album = request(server, "getAlbum", "id=${enc(id)}").optJSONObject("album")
-            ?: return emptyList()
-        val arr = album.optJSONArray("song") ?: return emptyList()
-        val albumName = album.optString("name", "")
-        (0 until arr.length()).map { i ->
-            val o = arr.getJSONObject(i)
-            toSong(server, o, albumName)
+        when {
+            p.startsWith("album/") -> {
+                val id = p.split("/", limit = 3).getOrNull(1).orEmpty()
+                val album = request(server, "getAlbum", "id=${enc(id)}").optJSONObject("album")
+                    ?: return emptyList()
+                songsFromArray(server, album.optJSONArray("song"), album.optString("name", ""))
+            }
+            p.startsWith("playlist/") -> {
+                val id = p.split("/", limit = 3).getOrNull(1).orEmpty()
+                val pl = request(server, "getPlaylist", "id=${enc(id)}").optJSONObject("playlist")
+                    ?: return emptyList()
+                // getPlaylist 的条目数组名是 entry（不是 song）
+                songsFromArray(server, pl.optJSONArray("entry"), "")
+            }
+            p == "starred" -> songsFromArray(
+                server,
+                request(server, "getStarred2").optJSONObject("starred2")?.optJSONArray("song"),
+                "",
+            )
+            // 随机页点歌走当前页条目秒开；走到这里说明条目缺失，重新抽一批兜底
+            p == "random" -> songsFromArray(
+                server,
+                request(server, "getRandomSongs", "size=100").optJSONObject("randomSongs")?.optJSONArray("song"),
+                "",
+            )
+            else -> emptyList()
         }
     }.getOrElse {
         AppLog.w(TAG, "songsForPath $path 失败: ${it.javaClass.simpleName}")
@@ -311,6 +343,7 @@ object SubsonicClient {
                 isDir = false,
                 subTitle = o.optString("artist"),
                 durationMs = o.optLong("duration", 0) * 1000L,
+                coverArt = o.optString("coverArt"),
             )
         }
         tunePageSize(latency, entries.size, safeSize)
@@ -388,6 +421,58 @@ object SubsonicClient {
         emptyList()
     }
 
+    /**
+     * search3 真查询：歌曲 + 专辑 + 艺术家条目（浏览器内搜索用）。
+     * query 走 enc 编码；日志只记长度不记原文，避免把用户搜索词落盘。
+     */
+    fun searchEntries(server: SubsonicServer, query: String): List<SubsonicEntry> = runCatching {
+        val q = query.trim()
+        if (q.isBlank()) return emptyList()
+        val extra = "query=${enc(q)}&songCount=100&songOffset=0&albumCount=20&albumOffset=0&artistCount=20&artistOffset=0"
+        val resp = request(server, "search3", extra)
+        val root = resp.optJSONObject("searchResult3") ?: resp.optJSONObject("searchResult2")
+            ?: return emptyList()
+        val out = ArrayList<SubsonicEntry>()
+        out += songEntries(root.optJSONArray("song"))
+        val albums = root.optJSONArray("album")
+        if (albums != null) for (i in 0 until albums.length()) {
+            val o = albums.optJSONObject(i) ?: continue
+            val id = o.optString("id"); if (id.isBlank()) continue
+            out += SubsonicEntry(
+                name = o.optString("name", "未命名专辑"), id = id, kind = "album", isDir = true,
+                subTitle = listOf(o.optString("artist").takeIf { it.isNotBlank() }, "专辑")
+                    .filterNotNull().joinToString(" · "),
+                songCount = o.optInt("songCount", 0), coverArt = o.optString("coverArt"),
+            )
+        }
+        val artists = root.optJSONArray("artist")
+        if (artists != null) for (i in 0 until artists.length()) {
+            val o = artists.optJSONObject(i) ?: continue
+            val id = o.optString("id"); if (id.isBlank()) continue
+            out += SubsonicEntry(
+                name = o.optString("name", "未命名艺术家"), id = id, kind = "artist", isDir = true,
+                subTitle = "艺术家", coverArt = o.optString("coverArt"),
+            )
+        }
+        AppLog.i(TAG, "search3 qLen=${q.length} 结果=${out.size}")
+        out
+    }.getOrElse {
+        AppLog.w(TAG, "searchEntries 失败: ${it.javaClass.simpleName}")
+        throw it
+    }
+
+    /** search3 只取歌曲（全局搜索并入用），失败返回空不抛。 */
+    fun searchSongs(server: SubsonicServer, query: String, limit: Int = 50): List<Song> = runCatching {
+        val q = query.trim()
+        if (q.isBlank()) return emptyList()
+        val extra = "query=${enc(q)}&songCount=$limit&songOffset=0&albumCount=0&artistCount=0"
+        val resp = request(server, "search3", extra)
+        songsFromArray(server, songArray(resp), "")
+    }.getOrElse {
+        AppLog.w(TAG, "searchSongs 失败: ${it.javaClass.simpleName}")
+        emptyList()
+    }
+
     /** 全库曲目（并入曲库用）：优先 search3 一次拉全，失败降级逐专辑扫描 */
     fun collectAllSongs(server: SubsonicServer, maxAlbums: Int = 200, maxSongs: Int = 10_000): List<Song> =
         allSongs(server, maxSongs)
@@ -440,6 +525,7 @@ object SubsonicClient {
         albumId = server.id,
         durationMs = e.durationMs,
         path = "subsonic://${server.id}/${e.id}",
+        coverUrl = e.coverArt.takeIf { it.isNotBlank() }?.let { coverUrl(server, it) },
     )
 
     /**
@@ -454,10 +540,115 @@ object SubsonicClient {
         return "${connectBase(server.baseUrl)}/rest/stream.view?${server.authQuery()}&id=${enc(songId)}$q"
     }
 
+    /**
+     * 播放回写 scrobble：submission=false 报「正在播」，true 报「已播完/过半」计入播放计数
+     * （驱动 Navidrome 智能歌单与 Last.fm/ListenBrainz）。time 为开始播放的 epoch 毫秒。
+     * 失败只记日志不抛，绝不影响播放。日志不带 token/URL。
+     */
+    fun scrobble(server: SubsonicServer, songId: String, submission: Boolean, timeMs: Long) {
+        runCatching {
+            request(server, "scrobble", "id=${enc(songId)}&submission=$submission&time=$timeMs")
+            AppLog.i(TAG, "scrobble submission=$submission ok")
+        }.onFailure {
+            AppLog.w(TAG, "scrobble submission=$submission 失败: ${it.javaClass.simpleName}")
+        }
+    }
+
     fun coverUrl(server: SubsonicServer, coverId: String): String =
         "${connectBase(server.baseUrl)}/rest/getCoverArt.view?${server.authQuery()}&id=${enc(coverId)}&size=300"
 
     // ---------- 内部 ----------
+
+    private fun songsFromArray(server: SubsonicServer, arr: JSONArray?, albumName: String): List<Song> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            if (o.optString("id").isBlank()) null else toSong(server, o, albumName)
+        }
+    }
+
+    private fun songEntries(arr: JSONArray?): List<SubsonicEntry> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<SubsonicEntry>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id")
+            if (id.isBlank()) continue
+            out += SubsonicEntry(
+                name = o.optString("title", "未命名曲目"),
+                id = id,
+                kind = "song",
+                isDir = false,
+                subTitle = o.optString("artist", ""),
+                durationMs = o.optLong("duration", 0) * 1000L,
+                coverArt = o.optString("coverArt"),
+            )
+        }
+        return out
+    }
+
+    private fun listAlbums(server: SubsonicServer): List<SubsonicEntry> {
+        val out = ArrayList<SubsonicEntry>()
+        var offset = 0
+        while (offset < 2000) {
+            val resp = request(server, "getAlbumList2", "type=alphabeticalByName&size=500&offset=$offset")
+            val arr = resp.optJSONObject("albumList2")?.optJSONArray("album") ?: break
+            if (arr.length() == 0) break
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id")
+                if (id.isBlank()) continue
+                out += SubsonicEntry(
+                    name = o.optString("name", "未命名专辑"),
+                    id = id,
+                    kind = "album",
+                    isDir = true,
+                    subTitle = listOf(
+                        o.optString("artist").takeIf { it.isNotBlank() },
+                        "${o.optInt("songCount", 0)} 首",
+                    ).filterNotNull().joinToString(" · "),
+                    songCount = o.optInt("songCount", 0),
+                    coverArt = o.optString("coverArt"),
+                )
+            }
+            offset += arr.length()
+            if (arr.length() < 500) break
+        }
+        return out
+    }
+
+    private fun listPlaylists(server: SubsonicServer): List<SubsonicEntry> {
+        val arr = request(server, "getPlaylists").optJSONObject("playlists")?.optJSONArray("playlist")
+            ?: return emptyList()
+        val out = ArrayList<SubsonicEntry>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id")
+            if (id.isBlank()) continue
+            out += SubsonicEntry(
+                name = o.optString("name", "未命名歌单"),
+                id = id,
+                kind = "playlist",
+                isDir = true,
+                subTitle = "${o.optInt("songCount", 0)} 首",
+                songCount = o.optInt("songCount", 0),
+                coverArt = o.optString("coverArt"),
+            )
+        }
+        return out
+    }
+
+    private fun listPlaylistSongs(server: SubsonicServer, playlistId: String): List<SubsonicEntry> {
+        val pl = request(server, "getPlaylist", "id=${enc(playlistId)}").optJSONObject("playlist")
+            ?: return emptyList()
+        return songEntries(pl.optJSONArray("entry"))
+    }
+
+    private fun listStarred(server: SubsonicServer): List<SubsonicEntry> =
+        songEntries(request(server, "getStarred2").optJSONObject("starred2")?.optJSONArray("song"))
+
+    private fun listRandom(server: SubsonicServer): List<SubsonicEntry> =
+        songEntries(request(server, "getRandomSongs", "size=100").optJSONObject("randomSongs")?.optJSONArray("song"))
 
     private fun browseRoot(server: SubsonicServer): List<SubsonicEntry> {
         val out = ArrayList<SubsonicEntry>()
@@ -475,6 +666,7 @@ object SubsonicClient {
                 isDir = true,
                 subTitle = o.optString("artist", ""),
                 songCount = o.optInt("songCount", 0),
+                coverArt = o.optString("coverArt"),
             )
         }
         return out
@@ -496,6 +688,7 @@ object SubsonicClient {
                     kind = "artist",
                     isDir = true,
                     subTitle = "${o.optInt("albumCount", 0)} 张专辑",
+                    coverArt = o.optString("coverArt"),
                 )
             }
         }
@@ -518,6 +711,7 @@ object SubsonicClient {
                 subTitle = listOf(o.optString("year").takeIf { it.isNotBlank() }, "${o.optInt("songCount", 0)} 首")
                     .filterNotNull().joinToString(" · "),
                 songCount = o.optInt("songCount", 0),
+                coverArt = o.optString("coverArt"),
             )
         }
         return out
@@ -539,6 +733,7 @@ object SubsonicClient {
                 isDir = false,
                 subTitle = o.optString("artist", ""),
                 durationMs = o.optLong("duration", 0) * 1000L,
+                coverArt = o.optString("coverArt"),
             )
         }
         return out
@@ -553,6 +748,7 @@ object SubsonicClient {
         albumId = server.id,
         durationMs = o.optLong("duration", 0) * 1000L,
         path = "subsonic://${server.id}/${o.optString("id")}",
+        coverUrl = o.optString("coverArt").takeIf { it.isNotBlank() }?.let { coverUrl(server, it) },
     )
 
     /** 稳定负数 id，避开 MediaStore 正 id（Subsonic 与 WebDAV 用不同区段） */
@@ -620,4 +816,23 @@ object SubsonicClient {
         else -> "${t.javaClass.simpleName}: ${t.message ?: ""}"
     }
 
+}
+
+/** scrobble 上报判定（纯逻辑可单测）：过半或播完才计一次播放。 */
+object ScrobbleLogic {
+    fun shouldSubmit(positionMs: Long, durationMs: Long, ended: Boolean): Boolean {
+        if (durationMs <= 0L) return false
+        if (ended) return positionMs >= durationMs / 2 || positionMs >= durationMs - 5_000L
+        return positionMs * 2 >= durationMs
+    }
+
+    /** 解析 subsonic://{serverId}/{songId}，非 Navidrome 曲目返回 null。 */
+    fun parsePath(path: String): Pair<Long, String>? {
+        if (!path.startsWith("subsonic://")) return null
+        val rest = path.removePrefix("subsonic://")
+        val serverId = rest.substringBefore('/').toLongOrNull() ?: return null
+        val songId = rest.substringAfter('/', "")
+        if (songId.isBlank()) return null
+        return serverId to songId
+    }
 }

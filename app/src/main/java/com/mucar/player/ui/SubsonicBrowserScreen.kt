@@ -25,11 +25,20 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,11 +74,29 @@ fun SubsonicBrowserScreen(
     onManualPageSizeChange: (Int) -> Unit = {},
     onEnter: (SubsonicEntry) -> Unit,
     onJumpPath: (String) -> Unit,
-    onPlaySong: (songId: String, pageEntries: List<SubsonicEntry>) -> Unit,
+    onPlaySong: (songId: String, pageEntries: List<SubsonicEntry>, pathOverride: String?) -> Unit,
+    onSearch: (String, (List<SubsonicEntry>, String) -> Unit) -> Unit = { _, done -> done(emptyList(), "") },
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isRoot = path.isBlank() || path == "/"
+    var searchQuery by remember(server.id) { mutableStateOf("") }
+    var searchResults by remember(server.id) { mutableStateOf<List<SubsonicEntry>?>(null) }
+    var searchError by remember(server.id) { mutableStateOf("") }
+    var searchLoading by remember(server.id) { mutableStateOf(false) }
+    LaunchedEffect(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isBlank()) { searchResults = null; searchError = ""; searchLoading = false; return@LaunchedEffect }
+        kotlinx.coroutines.delay(400)
+        searchLoading = true
+        onSearch(q) { entries, err ->
+            if (searchQuery.trim() == q) {
+                searchResults = entries; searchError = err; searchLoading = false
+            }
+        }
+    }
+    val searching = searchQuery.isNotBlank()
+    val shownEntries = if (searching) searchResults.orEmpty() else entries
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -90,6 +117,15 @@ fun SubsonicBrowserScreen(
             }
         }
 
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            placeholder = { Text("搜索歌曲、专辑、艺术家") },
+            singleLine = true,
+            shape = RoundedCornerShape(MToken.RadiusLG),
+        )
+        if (isRoot && !searching) SubCategoryBar(onEnter = onEnter)
         SubBreadcrumb(path = path, onJump = onJumpPath)
         if (playLoading) {
             Text(
@@ -101,18 +137,28 @@ fun SubsonicBrowserScreen(
         }
         Spacer(Modifier.height(6.dp))
 
-        if (loading) {
+        if (loading || (searching && searchLoading)) {
             Box(Modifier.fillMaxWidth().height(120.dp), Alignment.Center) { CircularProgressIndicator() }
-        } else if (entries.isEmpty()) {
+        } else if (shownEntries.isEmpty()) {
             Box(Modifier.fillMaxWidth().height(160.dp), Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        if (error.isNotBlank()) "连接失败" else "音乐库没有歌曲",
+                        when {
+                            searching && searchError.isNotBlank() -> "搜索失败"
+                            searching -> "没有找到结果"
+                            error.isNotBlank() -> "连接失败"
+                            else -> "音乐库没有歌曲"
+                        },
                         style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        if (error.isNotBlank()) error else "请先在 Navidrome 网页端扫描音乐库，然后重新进入",
+                        when {
+                            searching && searchError.isNotBlank() -> searchError
+                            searching -> "换个关键词试试"
+                            error.isNotBlank() -> error
+                            else -> "请先在 Navidrome 网页端扫描音乐库，然后重新进入"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (error.isNotBlank()) MaterialTheme.colorScheme.error
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -127,24 +173,41 @@ fun SubsonicBrowserScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    itemsIndexed(entries) { _, e ->
+                    itemsIndexed(shownEntries) { _, e ->
+                        // 服务端封面：借 AlbumArt 的缓存/下载通道（coverUrl 带鉴权，不进日志）
+                        val coverSong = e.coverArt.takeIf { it.isNotBlank() }?.let {
+                            com.mucar.player.data.Song(
+                                id = com.mucar.player.data.subsonic.SubsonicClient.stableId(server.id, e.id),
+                                uri = "", title = e.name, artist = e.subTitle, album = "",
+                                albumId = server.id, durationMs = e.durationMs,
+                                path = "subsonic://${server.id}/${e.id}",
+                                coverUrl = com.mucar.player.data.subsonic.SubsonicClient.coverUrl(server, it),
+                            )
+                        }
                         when (e.kind) {
                             "allartists" -> SubDirRow(
                                 icon = Icons.Rounded.Person, title = e.name, subtitle = e.subTitle,
                             ) { onEnter(e) }
                             "artist" -> SubDirRow(
                                 icon = Icons.Rounded.Person, title = e.name, subtitle = e.subTitle,
+                                coverSong = coverSong,
                             ) { onEnter(e) }
                             "album" -> SubDirRow(
                                 icon = Icons.Rounded.Album, title = e.name, subtitle = e.subTitle,
+                                coverSong = coverSong,
+                            ) { onEnter(e) }
+                            "playlist" -> SubDirRow(
+                                icon = Icons.Rounded.QueueMusic, title = e.name, subtitle = e.subTitle,
+                                coverSong = coverSong,
                             ) { onEnter(e) }
                             else -> SubSongRow(
                                 title = e.name, subtitle = e.subTitle, durationMs = e.durationMs,
-                            ) { onPlaySong(e.id, entries) }
+                                coverSong = coverSong,
+                            ) { onPlaySong(e.id, shownEntries, if (searching) "search" else null) }
                         }
                     }
                 }
-                if (isRoot) {
+                if (isRoot && !searching) {
                     SubPageBar(
                         offset = offset,
                         pageSize = pageSize,
@@ -155,6 +218,37 @@ fun SubsonicBrowserScreen(
                         onManualPageSizeChange = onManualPageSizeChange,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubCategoryBar(onEnter: (SubsonicEntry) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val cats = listOf(
+        Triple("albums", "专辑", Icons.Rounded.Album),
+        Triple("allartists", "艺术家", Icons.Rounded.Person),
+        Triple("playlists", "歌单", Icons.Rounded.QueueMusic),
+        Triple("starred", "收藏", Icons.Rounded.Star),
+        Triple("random", "随机", Icons.Rounded.Shuffle),
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        cats.forEach { (kind, label, icon) ->
+            Row(
+                modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                    .background(cs.surfaceVariant.copy(alpha = 0.6f))
+                    .clickable { onEnter(SubsonicEntry(label, "", kind, true)) }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(icon, contentDescription = null, tint = cs.primary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -215,14 +309,26 @@ private fun SubBreadcrumb(path: String, onJump: (String) -> Unit) {
     // path: "" | "artists" | "artist/{id}/{name}" | "album/{id}/{name}"
     val crumbs = ArrayList<Pair<String, String>>()
     crumbs.add("全部歌曲" to "")
-    if (path == "artists") {
+    if (path == "albums") {
+        crumbs.add("专辑" to "albums")
+    } else if (path == "playlists") {
+        crumbs.add("歌单" to "playlists")
+    } else if (path.startsWith("playlist/")) {
+        crumbs.add("歌单" to "playlists")
+        val name = path.split("/", limit = 3).getOrNull(2).orEmpty()
+        if (name.isNotBlank()) crumbs.add(name to path)
+    } else if (path == "starred") {
+        crumbs.add("收藏" to "starred")
+    } else if (path == "random") {
+        crumbs.add("随机" to "random")
+    } else if (path == "artists") {
         crumbs.add("所有艺术家" to "artists")
     } else if (path.startsWith("artist/")) {
         crumbs.add("所有艺术家" to "artists")
         val name = path.split("/", limit = 3).getOrNull(2).orEmpty()
         if (name.isNotBlank()) crumbs.add(name to path)
     } else if (path.startsWith("album/")) {
-        crumbs.add("专辑" to "")
+        crumbs.add("专辑" to "albums")
         val name = path.split("/", limit = 3).getOrNull(2).orEmpty()
         if (name.isNotBlank()) crumbs.add(name to path)
     }
@@ -248,7 +354,7 @@ private fun SubBreadcrumb(path: String, onJump: (String) -> Unit) {
 }
 
 @Composable
-private fun SubDirRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+private fun SubDirRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, coverSong: com.mucar.player.data.Song? = null, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Row(
         modifier = Modifier.fillMaxWidth()
@@ -257,7 +363,8 @@ private fun SubDirRow(icon: androidx.compose.ui.graphics.vector.ImageVector, tit
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = cs.primary, modifier = Modifier.size(24.dp))
+        if (coverSong != null) AlbumArt(song = coverSong, modifier = Modifier.size(44.dp), corner = MToken.RadiusSM)
+        else Icon(icon, contentDescription = null, tint = cs.primary, modifier = Modifier.size(24.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
@@ -271,7 +378,7 @@ private fun SubDirRow(icon: androidx.compose.ui.graphics.vector.ImageVector, tit
 }
 
 @Composable
-private fun SubSongRow(title: String, subtitle: String, durationMs: Long, onPlay: () -> Unit) {
+private fun SubSongRow(title: String, subtitle: String, durationMs: Long, coverSong: com.mucar.player.data.Song? = null, onPlay: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Row(
         modifier = Modifier.fillMaxWidth()
@@ -280,7 +387,8 @@ private fun SubSongRow(title: String, subtitle: String, durationMs: Long, onPlay
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = cs.onSurfaceVariant,
+        if (coverSong != null) AlbumArt(song = coverSong, modifier = Modifier.size(44.dp), corner = MToken.RadiusSM)
+        else Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = cs.onSurfaceVariant,
             modifier = Modifier.size(22.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {

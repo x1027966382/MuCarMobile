@@ -31,6 +31,8 @@ object OnlineDownloader {
         val sourceLabel: String,
         val coverUrl: String?,
         val source: OnlineSearch.Result,
+        /** 所选音质档位（LX quality key）；解析失败自动降档 */
+        val quality: String = DownloadQuality.DEFAULT,
     )
 
     data class DownloadedSong(
@@ -47,27 +49,24 @@ object OnlineDownloader {
         migrateLegacyCacheDownloads(context)
         return manifest(context).mapNotNull { o ->
             val path = o.optString("path")
-            val file = File(path)
-            if (!file.isFile || file.length() <= 0L) return@mapNotNull null
-            val ref = OnlineTrack.decode(o.optString("onlineUri"))
+            if (path.isBlank() || !pathExists(context, path)) return@mapNotNull null
+            val isContent = path.startsWith("content://")
+            val file = if (isContent) null else File(path)
             Song(
                 id = o.optLong("localId").takeIf { it != 0L }
                     ?: downloadedId(path),
-                uri = android.net.Uri.fromFile(file).toString(),
-                title = o.optString("title").ifBlank { file.nameWithoutExtension },
+                uri = if (isContent) path
+                else android.net.Uri.fromFile(file!!).toString(),
+                title = o.optString("title").ifBlank {
+                    file?.nameWithoutExtension ?: "未知歌曲"
+                },
                 artist = o.optString("artist").ifBlank { "未知艺术家" },
                 album = o.optString("album").ifBlank { "未知专辑" },
                 albumId = downloadedId("album|" + o.optString("album") + "|" + o.optString("artist")),
                 durationMs = o.optLong("durationMs"),
                 path = path,
-                dateAdded = file.lastModified() / 1000L,
-            ).also { song ->
-                // 封面缓存键用下载曲目 id；清单里有封面 URL 时后台补齐由 UI 触发
-                if (ref?.coverUrl != null) {
-                    // 不在这里发网络请求（扫描路径），仅保留引用
-                }
-                song
-            }
+                dateAdded = (file?.lastModified() ?: o.optLong("downloadedAt")) / 1000L,
+            )
         }.distinctBy { it.id }
     }
 
@@ -88,30 +87,52 @@ object OnlineDownloader {
     ): DownloadedSong {
         val ref = OnlineTrackRef.fromResult(job.source)
         val onlineUri = OnlineTrack.encode(ref)
+        val wantedQuality = DownloadQuality.normalize(job.quality)
 
-        // 已下载过：直接复用（清单命中 + 文件还在）
+        // 已下载过：同档或更高档直接复用；选了更高档则重新下载升级。
         manifest(context).firstOrNull { it.optString("onlineUri") == onlineUri }?.let { o ->
-            val file = File(o.optString("path"))
-            if (file.isFile && file.length() > 0L) {
+            val path = o.optString("path")
+            val haveQuality = DownloadQuality.normalize(o.optString("quality"))
+            val haveRank = DownloadQuality.TIERS.indexOf(haveQuality)
+            val wantRank = DownloadQuality.TIERS.indexOf(wantedQuality)
+            if (pathExists(context, path) && haveRank <= wantRank) {
                 onProgress(1f)
+                val song = downloadedSongs(context).first { it.path == path }
                 return DownloadedSong(
-                    song = downloadedSongs(context).first { it.path == file.absolutePath },
-                    file = file,
+                    song = song,
+                    file = if (path.startsWith("content://")) File("") else File(path),
                     alreadyExisted = true,
                 )
             }
         }
 
-        val resolved = OnlineSearch.resolveDetailed(job.source)
-            ?: throw IllegalStateException("无法解析该歌曲的在线直链（未导入 JS 音源或全部源失败）")
-        val url = resolved.url
-        val headers = resolved.headers.ifEmpty { OnlineHeaders.get(url) }
+        // 音质降档：所选档解析失败（脚本不支持/平台无此档）依次降一档重试，
+        // 保证选 FLAC 也能下下来；实际档位记入清单并打日志。
+        var resolved: ResolvedOnline? = null
+        var lastFailure = ""
+        for (tier in DownloadQuality.fallbackChain(wantedQuality)) {
+            resolved = OnlineSearch.resolveDetailed(job.source, quality = tier)
+            if (resolved != null) {
+                if (tier != wantedQuality) {
+                    AppLog.w(TAG, "音质降档 ${job.title}: $wantedQuality -> $tier")
+                }
+                break
+            }
+            lastFailure = OnlineSearch.lastResolveFailure
+            AppLog.w(TAG, "音质 $tier 解析失败 ${job.title}: $lastFailure")
+        }
+        val res = resolved
+            ?: throw IllegalStateException(
+                "无法解析该歌曲的在线直链（未导入 JS 音源或全部源失败）$lastFailure"
+            )
+        val url = res.url
+        val headers = res.headers.ifEmpty { OnlineHeaders.get(url) }
 
         val dir = downloadDir(context)
         val safeBase = sanitize("${job.artist} - ${job.title}").take(90)
             .ifBlank { "online-${System.currentTimeMillis()}" }
         val tmpFile = File(dir, "$safeBase.part")
-        var finalFile: File? = null
+        var ext = "mp3"
         try {
             val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
             conn.connectTimeout = 15_000
@@ -124,8 +145,7 @@ object OnlineDownloader {
             val code = conn.responseCode
             if (code !in 200..299) throw IllegalStateException("HTTP $code")
             val total = conn.contentLengthLong
-            val ext = guessExt(url, conn.contentType)
-            finalFile = uniqueFile(dir, safeBase, ext)
+            ext = guessExt(url, conn.contentType)
             conn.inputStream.use { input ->
                 FileOutputStream(tmpFile).use { output ->
                     val buffer = ByteArray(64 * 1024)
@@ -142,18 +162,37 @@ object OnlineDownloader {
             if (tmpFile.length() < 50_000L) {
                 throw IllegalStateException("下载文件异常过小（${tmpFile.length()}B），可能直链已失效")
             }
-            if (!tmpFile.renameTo(finalFile)) {
-                tmpFile.copyTo(finalFile, overwrite = true)
-                tmpFile.delete()
-            }
         } catch (t: Throwable) {
             tmpFile.delete()
-            finalFile?.takeIf { it.length() == 0L }?.delete()
             throw t
         }
-        val file = finalFile ?: throw IllegalStateException("下载失败")
-        val localId = downloadedId(file.absolutePath)
-        recordManifest(context, job, file, onlineUri, localId)
+
+        // 落盘：用户选了 SAF 目录就写那里（新下载进新目录，已下载不迁移），
+        // 否则 App 私有 downloads。SAF 写失败回退私有目录，不让歌下不下来。
+        val treeUri = com.mucar.player.data.Prefs.downloadTreeUri
+        var finalPath: String? = null
+        var finalFile: File? = null
+        if (treeUri.isNotBlank()) {
+            finalPath = runCatching {
+                writeToTree(context, treeUri, "$safeBase.$ext", mimeOf(ext), tmpFile)
+            }.onFailure {
+                AppLog.w(TAG, "SAF 目录写入失败，回退私有目录: ${it.javaClass.simpleName} ${it.message}")
+            }.getOrNull()
+        }
+        if (finalPath == null) {
+            val dest = uniqueFile(dir, safeBase, ext)
+            if (!tmpFile.renameTo(dest)) {
+                tmpFile.copyTo(dest, overwrite = true)
+                tmpFile.delete()
+            }
+            finalFile = dest
+            finalPath = dest.absolutePath
+        } else {
+            tmpFile.delete()
+        }
+        val path = finalPath
+        val localId = downloadedId(path)
+        recordManifest(context, job, path, onlineUri, localId, res.quality)
 
         // 封面 + 歌词补齐（失败不影响下载本身）
         runCatching {
@@ -162,9 +201,11 @@ object OnlineDownloader {
                 OnlineStore.ensureCover(context, localId, coverUrl)
             }
             val probe = Song(
-                id = localId, uri = android.net.Uri.fromFile(file).toString(),
+                id = localId,
+                uri = if (path.startsWith("content://")) path
+                else android.net.Uri.fromFile(File(path)).toString(),
                 title = job.title, artist = job.artist, album = job.album,
-                albumId = 0L, durationMs = job.durationMs, path = file.absolutePath,
+                albumId = 0L, durationMs = job.durationMs, path = path,
             )
             val filled = OnlineStore.lookup(
                 context = context, song = probe,
@@ -179,7 +220,14 @@ object OnlineDownloader {
                 ).lyricsLrc
             }
             if (!lrc.isNullOrBlank()) {
-                File(dir, file.nameWithoutExtension + ".lrc").writeText(lrc)
+                val lrcPath = if (path.startsWith("content://") && treeUri.isNotBlank()) {
+                    runCatching {
+                        writeTextToTree(context, treeUri, "$safeBase.lrc", lrc)
+                    }.getOrNull()
+                } else {
+                    File(dir, "$safeBase.lrc").apply { writeText(lrc) }.absolutePath
+                }
+                if (lrcPath != null) updateManifestLrc(context, path, lrcPath)
             }
             val finalCover = filled.coverUrl ?: job.coverUrl
             if (!finalCover.isNullOrBlank()) {
@@ -190,15 +238,117 @@ object OnlineDownloader {
         }
 
         onProgress(1f)
-        AppLog.i(TAG, "下载完成 ${job.title} -> ${file.name} (${file.length()}B)")
-        val song = downloadedSongs(context).firstOrNull { it.path == file.absolutePath }
+        AppLog.i(
+            TAG,
+            "下载完成 ${job.title} 音质=${res.quality} -> $path",
+        )
+        val song = downloadedSongs(context).firstOrNull { it.path == path }
             ?: Song(
-                id = localId, uri = android.net.Uri.fromFile(file).toString(),
+                id = localId,
+                uri = if (path.startsWith("content://")) path
+                else android.net.Uri.fromFile(File(path)).toString(),
                 title = job.title, artist = job.artist, album = job.album,
-                albumId = 0L, durationMs = job.durationMs, path = file.absolutePath,
-                dateAdded = file.lastModified() / 1000L,
+                albumId = 0L, durationMs = job.durationMs, path = path,
+                dateAdded = System.currentTimeMillis() / 1000L,
             )
-        return DownloadedSong(song, file, alreadyExisted = false)
+        return DownloadedSong(song, finalFile ?: File(""), alreadyExisted = false)
+    }
+
+    // ---------- SAF 下载目录 ----------
+
+    private fun mimeOf(ext: String): String = when (ext) {
+        "flac" -> "audio/flac"
+        "m4a" -> "audio/mp4"
+        "ogg" -> "audio/ogg"
+        "wav" -> "audio/wav"
+        else -> "audio/mpeg"
+    }
+
+    /** 清单 path 是否仍存在（私有文件或 SAF 文档） */
+    fun pathExists(context: Context, path: String): Boolean {
+        if (path.isBlank()) return false
+        if (!path.startsWith("content://")) {
+            val f = File(path)
+            return f.isFile && f.length() > 0L
+        }
+        return runCatching {
+            context.contentResolver.openAssetFileDescriptor(
+                android.net.Uri.parse(path), "r",
+            )?.use { it.length > 0L } ?: false
+        }.getOrDefault(false)
+    }
+
+    private fun pathSize(context: Context, path: String): Long {
+        if (!path.startsWith("content://")) return File(path).length()
+        return runCatching {
+            context.contentResolver.query(
+                android.net.Uri.parse(path),
+                arrayOf(android.provider.OpenableColumns.SIZE), null, null, null,
+            )?.use { c -> if (c.moveToFirst()) c.getLong(0) else 0L } ?: 0L
+        }.getOrDefault(0L)
+    }
+
+    private fun writeToTree(
+        context: Context,
+        treeUri: String,
+        displayName: String,
+        mime: String,
+        src: File,
+    ): String {
+        val tree = android.net.Uri.parse(treeUri)
+        val parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+            tree, android.provider.DocumentsContract.getTreeDocumentId(tree),
+        )
+        val doc = android.provider.DocumentsContract.createDocument(
+            context.contentResolver, parent, mime, displayName,
+        ) ?: throw IllegalStateException("无法在所选目录创建文件")
+        context.contentResolver.openOutputStream(doc)?.use { out ->
+            src.inputStream().use { it.copyTo(out) }
+        } ?: throw IllegalStateException("无法打开所选目录文件写入")
+        return doc.toString()
+    }
+
+    private fun writeTextToTree(
+        context: Context,
+        treeUri: String,
+        displayName: String,
+        text: String,
+    ): String {
+        val tree = android.net.Uri.parse(treeUri)
+        val parent = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+            tree, android.provider.DocumentsContract.getTreeDocumentId(tree),
+        )
+        val doc = android.provider.DocumentsContract.createDocument(
+            context.contentResolver, parent, "text/plain", displayName,
+        ) ?: throw IllegalStateException("无法创建歌词文件")
+        context.contentResolver.openOutputStream(doc)?.use { out ->
+            out.write(text.toByteArray(Charsets.UTF_8))
+        } ?: throw IllegalStateException("无法写入歌词文件")
+        return doc.toString()
+    }
+
+    private fun deletePath(context: Context, path: String) {
+        if (path.isBlank()) return
+        runCatching {
+            if (path.startsWith("content://")) {
+                android.provider.DocumentsContract.deleteDocument(
+                    context.contentResolver, android.net.Uri.parse(path),
+                )
+            } else {
+                File(path).delete()
+            }
+        }
+    }
+
+    private fun updateManifestLrc(context: Context, path: String, lrcPath: String) {
+        synchronized(manifestLock) {
+            val entries = manifest(context).map { o ->
+                if (o.optString("path") == path) {
+                    org.json.JSONObject(o.toString()).put("lrcPath", lrcPath)
+                } else o
+            }
+            writeManifest(context, entries)
+        }
     }
 
     internal fun sanitize(name: String): String =
@@ -229,10 +379,15 @@ object OnlineDownloader {
     fun deleteDownloaded(context: Context, song: Song): Boolean = synchronized(manifestLock) {
         val entries = manifest(context)
         val target = entries.firstOrNull { it.optString("path") == song.path } ?: return false
-        val file = File(target.optString("path"))
-        val lrc = File(file.parentFile, file.nameWithoutExtension + ".lrc")
-        runCatching { file.delete() }
-        runCatching { lrc.delete() }
+        deletePath(context, target.optString("path"))
+        val lrcPath = target.optString("lrcPath")
+        if (lrcPath.isNotBlank()) deletePath(context, lrcPath)
+        else if (!song.path.startsWith("content://")) {
+            val file = File(song.path)
+            runCatching {
+                File(file.parentFile, file.nameWithoutExtension + ".lrc").delete()
+            }
+        }
         writeManifest(context, entries.filterNot { it.optString("path") == song.path })
         true
     }
@@ -252,15 +407,22 @@ object OnlineDownloader {
     fun downloadedEntries(context: Context): List<DownloadedEntry> =
         manifest(context).mapNotNull { o ->
             val path = o.optString("path")
-            val file = File(path)
-            if (path.isBlank() || !file.isFile) return@mapNotNull null
-            val lrc = File(file.parentFile, file.nameWithoutExtension + ".lrc")
+            if (path.isBlank() || !pathExists(context, path)) return@mapNotNull null
+            val lrcPath = o.optString("lrcPath").ifBlank {
+                if (path.startsWith("content://")) ""
+                else File(File(path).parentFile, File(path).nameWithoutExtension + ".lrc")
+                    .absolutePath
+            }
             DownloadedEntry(
-                title = o.optString("title").ifBlank { file.nameWithoutExtension },
+                title = o.optString("title").ifBlank {
+                    if (path.startsWith("content://")) "未知歌曲"
+                    else File(path).nameWithoutExtension
+                },
                 artist = o.optString("artist").ifBlank { "未知艺术家" },
                 album = o.optString("album"),
                 path = path,
-                bytes = file.length() + if (lrc.isFile) lrc.length() else 0L,
+                bytes = pathSize(context, path) +
+                    if (lrcPath.isNotBlank()) pathSize(context, lrcPath) else 0L,
                 downloadedAt = o.optLong("downloadedAt"),
             )
         }.distinctBy { it.path }
@@ -299,10 +461,14 @@ object OnlineDownloader {
             val targets = entries.filter { it.optString("path") in paths }
                 .distinctBy { it.optString("path") }
             targets.forEach { o ->
-                val file = File(o.optString("path"))
-                runCatching { file.delete() }
-                runCatching {
-                    File(file.parentFile, file.nameWithoutExtension + ".lrc").delete()
+                deletePath(context, o.optString("path"))
+                val lrcPath = o.optString("lrcPath")
+                if (lrcPath.isNotBlank()) deletePath(context, lrcPath)
+                else if (!o.optString("path").startsWith("content://")) {
+                    val file = File(o.optString("path"))
+                    runCatching {
+                        File(file.parentFile, file.nameWithoutExtension + ".lrc").delete()
+                    }
                 }
             }
             if (targets.isNotEmpty()) {
@@ -363,14 +529,15 @@ object OnlineDownloader {
     private fun recordManifest(
         context: Context,
         job: DownloadJob,
-        file: File,
+        path: String,
         onlineUri: String,
         localId: Long,
+        quality: String,
     ) {
         synchronized(manifestLock) {
         runCatching {
             val kept = manifest(context).filter {
-                it.optString("onlineUri") != onlineUri && it.optString("path") != file.absolutePath
+                it.optString("onlineUri") != onlineUri && it.optString("path") != path
             }.toMutableList()
             kept.add(
                 org.json.JSONObject()
@@ -382,7 +549,8 @@ object OnlineDownloader {
                     .put("coverUrl", job.coverUrl ?: "")
                     .put("onlineUri", onlineUri)
                     .put("localId", localId)
-                    .put("path", file.absolutePath)
+                    .put("path", path)
+                    .put("quality", quality)
                     .put("downloadedAt", System.currentTimeMillis())
             )
             writeManifest(context, kept)

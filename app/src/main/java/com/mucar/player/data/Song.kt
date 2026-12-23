@@ -10,6 +10,8 @@ data class Song(
     val durationMs: Long,
     val path: String = "",
     val dateAdded: Long = 0L,
+    /** 服务端封面直链（Navidrome getCoverArt，带鉴权参数；禁止进日志）。本地/在线曲目为空。 */
+    val coverUrl: String? = null,
 )
 
 data class AlbumGroup(

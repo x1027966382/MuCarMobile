@@ -28,6 +28,8 @@ import com.mucar.player.resumeLastSession
 import com.mucar.player.playNext
 import com.mucar.player.playOnlineResults
 import com.mucar.player.playSubsonicSong
+import com.mucar.player.searchSubsonic
+import com.mucar.player.searchNavidromeAll
 import com.mucar.player.previous
 import com.mucar.player.refreshComments
 import com.mucar.player.refreshLibrary
@@ -165,7 +167,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val context = LocalContext.current
     val dlScope = rememberCoroutineScope()
     val downloadingIds = remember { mutableStateOf<Set<String>>(emptySet()) }
-    fun downloadOnline(r: com.mucar.player.data.online.OnlineSearch.Result) {
+    fun startDownloadOnline(
+        r: com.mucar.player.data.online.OnlineSearch.Result,
+        quality: String,
+    ) {
         val key = r.source + "|" + r.songId
         if (key in downloadingIds.value) {
             android.widget.Toast.makeText(context, "正在下载: " + r.title, android.widget.Toast.LENGTH_SHORT).show()
@@ -180,7 +185,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                     com.mucar.player.data.online.OnlineDownloader.DownloadJob(
                         title = r.title, artist = r.artist, album = r.album,
                         durationMs = r.durationMs, sourceLabel = r.sourceLabel,
-                        coverUrl = r.coverUrl, source = r,
+                        coverUrl = r.coverUrl, source = r, quality = quality,
                     ),
                 )
             }.onSuccess { downloaded ->
@@ -201,6 +206,73 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                 }
             }
         }
+    }
+
+    // 下载前选音质：默认档来自设置，弹窗里可临时改这一首
+    var pendingDownload by remember {
+        mutableStateOf<com.mucar.player.data.online.OnlineSearch.Result?>(null)
+    }
+    fun downloadOnline(r: com.mucar.player.data.online.OnlineSearch.Result) {
+        pendingDownload = r
+    }
+    pendingDownload?.let { r ->
+        val declared = remember(r) {
+            com.mucar.player.data.online.JsSourceHost.all()
+                .filter { it.enabled }
+                .flatMap { it.qualitys.values }
+        }
+        val tiers = com.mucar.player.data.online.DownloadQuality.available(declared)
+        var selected by remember(r) {
+            mutableStateOf(
+                com.mucar.player.data.online.DownloadQuality.normalize(
+                    com.mucar.player.data.Prefs.downloadQuality,
+                ),
+            )
+        }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingDownload = null },
+            title = { Text("下载音质") },
+            text = {
+                androidx.compose.foundation.layout.Column {
+                    Text(
+                        r.title + " · 解析失败自动降档",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    tiers.forEach { tier ->
+                        androidx.compose.foundation.layout.Row(
+                            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                            modifier = androidx.compose.ui.Modifier
+                                .fillMaxWidth()
+                                .clickable { selected = tier }
+                                .padding(vertical = 6.dp),
+                        ) {
+                            androidx.compose.material3.RadioButton(
+                                selected = selected == tier,
+                                onClick = { selected = tier },
+                            )
+                            Text(
+                                com.mucar.player.data.online.DownloadQuality.label(tier) +
+                                    if (tier == com.mucar.player.data.online.DownloadQuality
+                                            .normalize(com.mucar.player.data.Prefs.downloadQuality)
+                                    ) "（默认）" else "",
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    pendingDownload = null
+                    startDownloadOnline(r, selected)
+                }) { Text("下载") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { pendingDownload = null }) {
+                    Text("取消")
+                }
+            },
+        )
     }
 
     var hasPermission by remember { mutableStateOf(hasAudioPermission(context)) }
@@ -539,6 +611,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                             downloadingKeys = downloadingIds.value,
                             favorites = favorites,
                             onToggleFavorite = { vm.toggleFavorite(it) },
+                            onSearchNavidrome = { q, done -> vm.searchNavidromeAll(q, done) },
                             modifier = Modifier.fillMaxSize(),
                         )
                         Route.Library -> Column(modifier = Modifier.fillMaxSize()) {
@@ -722,6 +795,11 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                             "allartists" -> "artists"
                                             "artist" -> "artist/${e.id}/${e.name}"
                                             "album" -> "album/${e.id}/${e.name}"
+                                            "albums" -> "albums"
+                                            "playlists" -> "playlists"
+                                            "playlist" -> "playlist/${e.id}/${e.name}"
+                                            "starred" -> "starred"
+                                            "random" -> "random"
                                             else -> sbBrowsePath
                                         }
                                         sbBrowseOffset = 0
@@ -742,9 +820,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                         sbBrowseReqId += 1
                                         sbBrowseLoading = true
                                     },
-                                    onPlaySong = { songId, pageEntries ->
-                                        vm.playSubsonicSong(sbServer.id, sbBrowsePath, songId, pageEntries)
+                                    onPlaySong = { songId, pageEntries, pathOverride ->
+                                        vm.playSubsonicSong(sbServer.id, pathOverride ?: sbBrowsePath, songId, pageEntries)
                                     },
+                                    onSearch = { q, done -> vm.searchSubsonic(sbServer.id, q, done) },
                                     onBack = {
                                         val parent = subParentPathOf(sbBrowsePath)
                                         if (parent == null) {
@@ -1172,6 +1251,8 @@ private fun subParentPathOf(path: String): String? = when {
     path.isBlank() || path == "/" -> null
     path == "artists" -> ""
     path.startsWith("artist/") -> "artists"
-    path.startsWith("album/") -> ""
+    path.startsWith("album/") -> "albums"
+    path.startsWith("playlist/") -> "playlists"
+    path in setOf("albums", "playlists", "starred", "random") -> ""
     else -> null
 }

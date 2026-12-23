@@ -82,6 +82,8 @@ object JsSourceHost {
         val sources: List<String> = emptyList(),
         /** 脚本 inited 声明的所有 actions（musicUrl/lyric/pic 等），用于能力路由 */
         val actions: List<String> = emptyList(),
+        /** 脚本 inited 按平台源声明的音质（qualitys），下载选档用；旧脚本为空 */
+        val qualitys: Map<String, List<String>> = emptyMap(),
     )
 
     /** 脚本初始化结果 */
@@ -94,6 +96,8 @@ object JsSourceHost {
         val sources: List<String>,
         /** 脚本 inited 声明的所有 actions（musicUrl/lyric/pic 等） */
         val actions: List<String> = emptyList(),
+        /** 脚本 inited 按平台源声明的音质（qualitys） */
+        val qualitys: Map<String, List<String>> = emptyMap(),
         val error: String = "",
     )
 
@@ -133,6 +137,13 @@ object JsSourceHost {
                     val arr = o.optJSONArray("actions") ?: JSONArray()
                     (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
                 }.getOrDefault(emptyList()),
+                qualitys = runCatching {
+                    val qo = o.optJSONObject("qualitys") ?: JSONObject()
+                    qo.keys().asSequence().associateWith { sid ->
+                        val arr = qo.optJSONArray(sid) ?: JSONArray()
+                        (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { q -> q.isNotBlank() } }
+                    }
+                }.getOrDefault(emptyMap()),
             )
         }
     }.getOrDefault(emptyList())
@@ -152,7 +163,10 @@ object JsSourceHost {
                     .put("sha256", it.sha256)
                     .put("priority", it.priority)
                     .put("sources", JSONArray(it.sources))
-                    .put("actions", JSONArray(it.actions)),
+                    .put("actions", JSONArray(it.actions))
+                    .put("qualitys", JSONObject().apply {
+                        it.qualitys.forEach { (sid, qs) -> put(sid, JSONArray(qs)) }
+                    }),
             )
         }
         Prefs.jsSources = arr.toString()
@@ -258,7 +272,7 @@ object JsSourceHost {
                 AppLog.w(TAG, "导入校验失败: $detail")
                 return@withContext InitResult(
                     false, header.name, header.version, header.author, header.description,
-                    emptyList(), emptyList(), "脚本未发送 inited 事件($detail)。$hint",
+                    emptyList(), emptyList(), error = "脚本未发送 inited 事件($detail)。$hint",
                 )
             }
             val initData = runCatching { JSONObject(inited.get() ?: "{}") }.getOrNull()
@@ -267,6 +281,7 @@ object JsSourceHost {
                 sourcesObj?.keys()?.asSequence()?.toList() ?: emptyList()
             }.getOrDefault(emptyList())
             val actions = mutableSetOf<String>()
+            val qualitys = mutableMapOf<String, List<String>>()
             runCatching {
                 sourcesObj?.keys()?.forEach { sid ->
                     val src = sourcesObj.optJSONObject(sid)
@@ -274,15 +289,24 @@ object JsSourceHost {
                     (0 until (arr?.length() ?: 0)).forEach { i ->
                         arr?.optString(i)?.takeIf { it.isNotBlank() }?.let { actions.add(it) }
                     }
+                    // LX 协议：sources.<id>.qualitys 声明该源支持的音质档位
+                    val qarr = src?.optJSONArray("qualitys")
+                    val qs = (0 until (qarr?.length() ?: 0)).mapNotNull { i ->
+                        qarr?.optString(i)?.takeIf { it.isNotBlank() }?.lowercase()
+                    }
+                    if (qs.isNotEmpty()) qualitys[sid] = qs
                 }
             }
-            InitResult(true, header.name, header.version, header.author, header.description, sources, actions.toList())
+            InitResult(
+                true, header.name, header.version, header.author, header.description,
+                sources, actions.toList(), qualitys,
+            )
         } catch (t: CancellationException) {
             throw t // 外层硬超时/取消要能打断等待，不要吞成普通失败
         } catch (t: Throwable) {
             AppLog.w(TAG, "初始化失败: ${t.message}")
             InitResult(false, header.name, header.version, header.author, header.description,
-                emptyList(), emptyList(), t.message ?: "未知错误")
+                emptyList(), emptyList(), error = t.message ?: "未知错误")
         } finally {
             // evaluate 已启动时 close 交给 invokeOnCompletion（等它自然结束），
             // 这里再 close 会与后台 evaluate 并发；未启动（bootstrap 抛错）才直接关。
@@ -322,9 +346,10 @@ object JsSourceHost {
         title: String,
         artist: String,
         album: String,
+        quality: String = DownloadQuality.DEFAULT,
     ): FetchResult = withContext(Dispatchers.IO) {
         callAction(content, source, "musicUrl", mapOf(
-            "songmid" to songmid, "type" to "320k", "id" to songmid,
+            "songmid" to songmid, "type" to DownloadQuality.normalize(quality), "id" to songmid,
             // LX 各平台惯用字段名一并给出：酷狗读 hash、酷我读 rid、咪咕读 copyrightId，
             // 只给 songmid/id 时按惯用字段取 ID 的脚本会拿到空值。
             "hash" to songmid, "rid" to songmid, "copyrightId" to songmid,

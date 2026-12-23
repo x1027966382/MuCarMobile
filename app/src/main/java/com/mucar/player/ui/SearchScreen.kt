@@ -67,6 +67,8 @@ fun SearchScreen(
     downloadingKeys: Set<String> = emptySet(),
     favorites: Set<Long> = emptySet(),
     onToggleFavorite: (Song) -> Unit = {},
+    /** 全局搜索并入 Navidrome（启用服务器并行 search3），回调歌曲列表 */
+    onSearchNavidrome: (String, (List<Song>) -> Unit) -> Unit = { _, done -> done(emptyList()) },
     modifier: Modifier = Modifier,
 ) {
     var netResults by remember { mutableStateOf<List<OnlineSearch.Result>>(emptyList()) }
@@ -75,12 +77,21 @@ fun SearchScreen(
     var netError by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     var netJob by remember { mutableStateOf<Job?>(null) }
+    var navResults by remember { mutableStateOf<List<Song>>(emptyList()) }
 
     LaunchedEffect(query) {
         val keyword = query.trim()
         netJob?.cancel()
         if (keyword.isBlank()) {
-            netResults = emptyList(); netSearched = false; return@LaunchedEffect
+            netResults = emptyList(); navResults = emptyList(); netSearched = false; return@LaunchedEffect
+        }
+        scope.launch {
+            kotlinx.coroutines.delay(400)
+            if (query.trim() == keyword) {
+                onSearchNavidrome(keyword) { songs ->
+                    if (query.trim() == keyword) navResults = songs
+                }
+            }
         }
         netJob = scope.launch {
             kotlinx.coroutines.delay(400) // 防抖：别每个字都打四平台
@@ -139,7 +150,22 @@ fun SearchScreen(
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
                 )
-                if (netLoading) {
+                if (query.isNotBlank() && navResults.isNotEmpty()) {
+                item {
+                    Text(
+                        "Navidrome · ${navResults.size}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp),
+                    )
+                }
+                itemsIndexed(navResults, key = { _, s -> "nav-${s.id}" }) { index, song ->
+                    LocalSearchRow(song = song, onClick = { onPlayLocal(navResults, index) })
+                }
+            }
+
+            if (netLoading) {
                     Spacer(Modifier.width(8.dp))
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                 }

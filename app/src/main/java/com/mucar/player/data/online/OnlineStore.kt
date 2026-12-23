@@ -90,6 +90,10 @@ object OnlineStore {
         val invalidYear: Boolean = false,
         /** 3.4.12：已尝试过元数据抓取。避免「有封面但无年份」的歌每次切过来都重搜。 */
         val metaChecked: Boolean = false,
+        /** 上次真正为歌词联网的时间（负缓存按项计时，见 FillNeeds） */
+        val lyricsCheckedAt: Long = 0L,
+        /** 上次真正为封面/详情联网的时间（负缓存按项计时，见 FillNeeds） */
+        val metaCheckedAt: Long = 0L,
     ) {
         val hasLyrics: Boolean get() = !lyricsLrc.isNullOrBlank()
         val hasMeta: Boolean get() = coverUrl != null || album != null || year != null || genre != null
@@ -110,8 +114,9 @@ object OnlineStore {
     private const val UA = "MuCar/3.4.17 (local music player; android)"
     private const val CONNECT_TIMEOUT = 6_000
     private const val READ_TIMEOUT = 8_000
-    private const val NEGATIVE_TTL_MS = 6 * 60 * 60 * 1000L
+    // 负缓存时长见 FillNeeds.NEGATIVE_TTL_MS（按歌词/封面分别计时）
     private const val INFLIGHT_WAIT_MS = 25_000L
+    private const val CANCELLED_NOTE = "__cancelled__"
     /** 竞速合格线：歌名(≤100)+歌手(60)+时长(≤50) 打分体系下 150≈三者基本吻合 */
     private const val QUALIFIED_SCORE = 150
     /** 首个合格命中后等其余源收尾的宽限，超时取消慢源 */
@@ -142,24 +147,23 @@ object OnlineStore {
         val now = System.currentTimeMillis()
         if (!force) {
             val old = cached(context, song.id)
-            if (old != null) {
-                val age = if (old.checkedAt > 0L) now - old.checkedAt else Long.MAX_VALUE
-                val needLyrics = wantLyrics && !old.hasLyrics
-                // 3.4.12：封面已取到、只是平台没给年份/流派时不再反复重搜。
-                // 旧缓存没有 mc 字段，但 checkedAt>0 视为已尝试过，完成平滑迁移。
-                val checked = old.metaChecked || old.checkedAt > 0L
-                // 3.4.14：旧失效 QQ 封面域名要强制重搜一次，否则新端点永远不会被采用。
-                val needMeta = (wantCover && ((old.coverUrl == null && !checked) || old.hasStaleCoverUrl)) ||
-                    (wantMeta && old.invalidYear)
-                // 3.2.1：本地歌词/封面都齐全、但缓存里还没有命中曲目 id 时不能短路。
-                // 3.4.7 改为判断通用 hitIds（旧缓存会从 qqid/neid 自动还原）。
-                val needIds = old.hitIds.isEmpty()
-                if (!needLyrics && !needMeta && !needIds) return@withContext old
-                if (!old.hasAny && age < NEGATIVE_TTL_MS) {
-                    return@withContext old.copy(
-                        note = old.note.ifBlank { "近期已查过，暂不重试" }
-                    )
-                }
+            // 按缺口判定（FillNeeds）：已满足/负缓存期内的项不联网。
+            // 命中 id 不再单独构成缺口——评论页打开时自会解析，
+            // 否则本地齐全但平台没命中的歌每次切过来都四源重搜。
+            val needs = FillNeeds.decide(
+                autoLyrics = wantLyrics,
+                autoCover = wantCover,
+                wantMeta = wantMeta,
+                hasLocalLyrics = false,
+                hasLocalCover = false,
+                cached = old?.toFillCached(),
+                now = now,
+            )
+            if (old != null && !needs.any) {
+                return@withContext old
+            }
+            if (old == null && !needs.any) {
+                return@withContext Result(note = "无需补全")
             }
         }
 
@@ -170,9 +174,16 @@ object OnlineStore {
             inFlight.putIfAbsent(song.id, mine)
         }
         if (existing != null && !force) {
-            return@withContext withTimeoutOrNull(INFLIGHT_WAIT_MS) { existing.await() }
-                ?: cached(context, song.id)
-                ?: Result(note = "在线查询超时，稍后再试")
+            // 重复搜索合并：同歌已有查询在跑就等它，不再发第二轮四源搜索。
+            val waited = withTimeoutOrNull(INFLIGHT_WAIT_MS) { existing.await() }
+            if (waited != null && waited.note != CANCELLED_NOTE) return@withContext waited
+            if (waited == null) {
+                return@withContext cached(context, song.id)
+                    ?: Result(note = "在线查询超时，稍后再试")
+            }
+            // 先行查询被切歌取消：等它收尾后自己接力查一次，
+            // 不能把「已取消」当结果返回（会误判为查不到并写负缓存观感）。
+            return@withContext lookup(context, song, wantLyrics, wantCover, wantMeta, force, queryTitle, queryArtist)
         }
         if (existing != null && force && !existing.isCompleted) {
             existing.complete(Result(note = "已被手动重新匹配取代"))
@@ -194,7 +205,10 @@ object OnlineStore {
             mine.complete(r)
             return@withContext r
         } catch (t: Throwable) {
-            mine.completeExceptionally(t)
+            // 切歌取消：用哨兵结果唤醒合并等待者让其接力，
+            // completeExceptionally(CancellationException) 会毒化等待者与紧随的新查询。
+            if (t is CancellationException) mine.complete(Result(note = CANCELLED_NOTE))
+            else mine.completeExceptionally(t)
             throw t
         } finally {
             inFlight.remove(song.id, mine)
@@ -231,17 +245,24 @@ object OnlineStore {
         var hitArtistId: String? = prev?.hitArtistId
         var hitAlbumId: String? = prev?.hitAlbumId
 
-        val needLyrics = wantLyrics && (force || lyricsLrc.isNullOrBlank())
         val prevChecked = prev?.metaChecked == true || (prev?.checkedAt ?: 0L) > 0L
-        // 3.4.14：旧失效 QQ 封面域名强制重搜（即使 metaChecked=true 也放行）。
-        val needMeta = (wantCover && (force || (coverUrl == null && !prevChecked) ||
-            prev?.hasStaleCoverUrl == true)) ||
-            (wantMeta && (force || prev?.invalidYear == true))
+        val needs = FillNeeds.decide(
+            autoLyrics = wantLyrics,
+            autoCover = wantCover,
+            wantMeta = wantMeta,
+            hasLocalLyrics = false,
+            hasLocalCover = false,
+            cached = prev?.toFillCached(),
+            now = now,
+        )
+        val needLyrics = force && wantLyrics || needs.lyrics
+        // 封面与详情共用一次搜索：任一有缺口就查，查完两项一起落盘。
+        val needMeta = force && (wantCover || wantMeta) || needs.cover || needs.meta
 
         val ids = LinkedHashMap(prev?.hitIds ?: emptyMap())
-        // 3.2.1：本地歌词/封面都齐全时，仍要搜一次把命中的曲目 id 落盘，供评论页取 topid。
-        // 3.4.7 改为通用 hitIds，任一来源命中即视为已解析。
-        val needIds = ids.isEmpty()
+        // 命中 id 只在手动 force（重新匹配/批量补全）时顺带解析；
+        // 自动补全不为 id 单独联网，评论页打开时自会解析（CommentStore）。
+        val needIds = force && ids.isEmpty()
 
         if (needLyrics || needMeta || needIds) {
             val started = android.os.SystemClock.elapsedRealtime()
@@ -383,6 +404,8 @@ object OnlineStore {
             checkedAt = now,
             fromNetwork = true,
             metaChecked = needMeta || prevChecked,
+            lyricsCheckedAt = if (needLyrics) now else prev?.lyricsCheckedAt ?: 0L,
+            metaCheckedAt = if (needMeta) now else prev?.metaCheckedAt ?: 0L,
             note = listOfNotNull(
                 lyricNote.takeIf { it.isNotBlank() },
                 metaNote.takeIf { it.isNotBlank() },
@@ -626,6 +649,8 @@ object OnlineStore {
                 invalidYear = o.optBoolean("invalidYear", false) ||
                     (cachedYear != null && !validYear(cachedYear)),
                 metaChecked = o.optBoolean("mc", o.optLong("ts", 0L) > 0L),
+                lyricsCheckedAt = o.optLong("lts", 0L),
+                metaCheckedAt = o.optLong("mts", 0L),
                 genre = o.optStringOrNull("genre"),
                 durationMs = o.optLong("dur", 0L),
                 lyricSource = o.optStringOrNull("lsrc"),
@@ -659,6 +684,8 @@ object OnlineStore {
                 put("year", r.year)
                 put("invalidYear", r.invalidYear)
                 put("mc", r.metaChecked)
+                put("lts", r.lyricsCheckedAt)
+                put("mts", r.metaCheckedAt)
                 put("genre", r.genre)
                 put("dur", r.durationMs)
                 put("lsrc", r.lyricSource)
@@ -762,6 +789,25 @@ object OnlineStore {
 
     fun coverFile(context: Context, songId: Long): File =
         File(File(context.filesDir, COVER_DIR), "$songId.jpg")
+
+    /** 本地已有可用在线封面文件（只看尺寸不解码，补全缺口判定用） */
+    fun hasCachedCoverFile(context: Context, songId: Long): Boolean {
+        val f = coverFile(context, songId)
+        if (!f.isFile || f.length() <= 1024) return false
+        return !isPlaceholder(runCatching {
+            com.mucar.player.data.BitmapDecode.dimensions(f)
+        }.getOrNull())
+    }
+
+    private fun Result.toFillCached(): FillNeeds.Cached = FillNeeds.Cached(
+        hasLyrics = hasLyrics,
+        hasCoverUrl = coverUrl != null,
+        hasStaleCoverUrl = hasStaleCoverUrl,
+        metaChecked = metaChecked || checkedAt > 0L,
+        invalidYear = invalidYear,
+        lyricsCheckedAt = lyricsCheckedAt,
+        metaCheckedAt = metaCheckedAt,
+    )
 
     /**
      * 3.4.14：判定是否为平台返回的「占位图 / 默认封面」。

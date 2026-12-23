@@ -41,6 +41,8 @@ data class ResolvedOnline(
     val scriptName: String,
     val attemptKey: String,
     val headers: Map<String, String> = emptyMap(),
+    /** 解析时请求的音质档位（LX quality key） */
+    val quality: String = DownloadQuality.DEFAULT,
 )
 
 object OnlineResolve {

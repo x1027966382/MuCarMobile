@@ -50,6 +50,18 @@ object OnlinePlayback {
         val scripts = JsSourceHost.all().filter { it.enabled && it.content.isNotBlank() }
         if (scripts.isEmpty()) return null
 
+        // 自动关闭落账收集（与竞速路径同一套分类/阈值，见 ScriptAutoDisable）
+        val autoFailures = mutableListOf<ScriptAutoDisable.Failure>()
+        fun settle(winner: JsSourceHost.Meta?, winnerLx: String?) {
+            ScriptAutoDisableStore.settle(
+                failures = autoFailures,
+                hasWinner = winner != null,
+                songKey = "${song.title}|${song.artist}",
+                winnerScriptId = winner?.id,
+                winnerLx = winnerLx,
+            )
+        }
+
         // 1) 优先用已缓存的平台 id 精确取链（命中率高）
         val cache = runCatching { OnlineStore.cached(context, song.id) }.getOrNull()
         val hitIds = cache?.hitIds ?: emptyMap()
@@ -59,6 +71,7 @@ object OnlinePlayback {
             if (declared.isEmpty()) continue
             // 对脚本声明的每个 source，看本地有没有对应平台 id
             for (sid in declared) {
+                if (sid in meta.disabledPlatforms) continue
                 val mid = when (sid) {
                     "tx" -> hitIds["qq"]
                     "wy" -> hitIds["ne"]
@@ -74,8 +87,13 @@ object OnlinePlayback {
                 val url = extractUrl(r.text)
                 if (url != null) {
                     AppLog.i(TAG, "命中 ${song.title} -> ${meta.name}[$sid] ${url.substringBefore('?')}")
+                    settle(meta, sid)
                     return url
                 }
+                autoFailures += ScriptAutoDisable.Failure(
+                    meta.id, meta.name, sid,
+                    ScriptAutoDisable.classify(r.note.ifBlank { "无直链" }),
+                )
             }
         }
 
@@ -84,6 +102,7 @@ object OnlinePlayback {
             val declared = meta.sources
             if (declared.isEmpty()) continue
             for (sid in declared) {
+                if (sid in meta.disabledPlatforms) continue
                 val r = JsSourceHost.resolveMusicUrl(
                     meta.content, sid, "", song.title, song.artist, song.album,
                     quality = Prefs.playQuality,
@@ -91,10 +110,16 @@ object OnlinePlayback {
                 val url = extractUrl(r.text)
                 if (url != null) {
                     AppLog.i(TAG, "兜底命中 ${song.title} -> ${meta.name}[$sid] ${url.substringBefore('?')}")
+                    settle(meta, sid)
                     return url
                 }
+                autoFailures += ScriptAutoDisable.Failure(
+                    meta.id, meta.name, sid,
+                    ScriptAutoDisable.classify(r.note.ifBlank { "无直链" }),
+                )
             }
         }
+        settle(null, null)
         return null
     }
 

@@ -131,7 +131,12 @@ fun MainViewModel.loadLyrics(song: Song?) {
                 autoLyrics = autoLyrics,
                 autoCover = autoCover,
                 wantMeta = true,
-                hasLocalLyrics = local != null,
+                // 本地歌词质量足够（带时间轴/逐字且行数完整）才算满足；
+                // 纯文本残句仍联网找带时间轴版升级
+                hasLocalLyrics = local != null &&
+                    com.mucar.player.data.online.FillNeeds.localLyricsGoodEnough(
+                        local.lines.size, local.synced, local.wordLevel,
+                    ),
                 hasLocalCover = hasLocalCover,
                 cached = cachedDetail?.let {
                     com.mucar.player.data.online.FillNeeds.Cached(
@@ -195,17 +200,28 @@ fun MainViewModel.loadLyrics(song: Song?) {
         val finalLrc = r?.lyricsLrc?.takeIf { it.isNotBlank() } ?: jsFilled.lyricsLrc
         val finalCover = r?.coverUrl?.takeIf { it.isNotBlank() } ?: jsFilled.coverUrl
 
-        // 3) 只有本地落空时才用在线歌词
-        val result = local ?: if (autoLyrics) {
+        // 3) 本地质量足够用本地；本地纯文本/残句且在线拿到带时间轴/逐字版则升级
+        val onlineLyrics = if (autoLyrics) {
             finalLrc?.let { lrc ->
                 val (lines, synced) =
                     com.mucar.player.data.online.OnlineStore.toLyricLines(lrc)
                 if (lines.isEmpty()) null
-                else Lyrics(lines = lines, synced = synced, source = "网络 · 在线音源")
+                else Lyrics(
+                    lines = lines, synced = synced,
+                    wordLevel = lines.any { it.words.isNotEmpty() },
+                    source = "网络 · 在线音源",
+                )
             }
         } else null
+        fun quality(l: Lyrics?): Int = when {
+            l == null -> 0
+            l.wordLevel -> 3
+            l.synced -> 2
+            else -> 1
+        }
+        val result = if (quality(onlineLyrics) > quality(local)) onlineLyrics else local
         if (lyricsForId == song.id && _queue.value.getOrNull(_index.value)?.id == song.id) {
-            if (local == null) _lyrics.value = result
+            if (result !== local) _lyrics.value = result
         }
 
         // 4) 详情 + 封面落定（切歌后旧结果不写回新歌）
@@ -247,15 +263,25 @@ fun MainViewModel.loadLyrics(song: Song?) {
                     val nextCached = runCatching {
                         com.mucar.player.data.online.OnlineStore.cached(app, next.id)
                     }.getOrNull()
+                    // 预热前先读下一首本地歌词：内嵌质量足够就不联网，
+                    // 否则每首带内嵌歌词的歌都会被预热白搜一轮四源。
+                    val nextLocal = try {
+                        LyricsProvider.loadLocal(app, next)
+                    } catch (t: Throwable) {
+                        if (t is kotlinx.coroutines.CancellationException) throw t
+                        null
+                    }
                     val nextNeeds = com.mucar.player.data.online.FillNeeds.decide(
                         autoLyrics = autoLyrics,
                         autoCover = autoCover,
                         wantMeta = true,
-                        // 下一首本地歌词未知：缓存有歌词才算满足，
-                        // 否则 lookup 内部还会按负缓存再挡一层。
-                        hasLocalLyrics = false,
+                        hasLocalLyrics = nextLocal != null &&
+                            com.mucar.player.data.online.FillNeeds.localLyricsGoodEnough(
+                                nextLocal.lines.size, nextLocal.synced, nextLocal.wordLevel,
+                            ),
                         hasLocalCover = com.mucar.player.data.online.OnlineStore
-                            .hasCachedCoverFile(app, next.id) || nextCached?.coverUrl != null,
+                            .hasCachedCoverFile(app, next.id) || nextCached?.coverUrl != null ||
+                            next.coverUrl != null,
                         cached = nextCached?.let {
                             com.mucar.player.data.online.FillNeeds.Cached(
                                 hasLyrics = it.hasLyrics,

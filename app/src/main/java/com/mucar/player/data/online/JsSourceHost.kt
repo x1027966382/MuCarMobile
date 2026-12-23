@@ -84,7 +84,16 @@ object JsSourceHost {
         val actions: List<String> = emptyList(),
         /** 脚本 inited 按平台源声明的音质（qualitys），下载选档用；旧脚本为空 */
         val qualitys: Map<String, List<String>> = emptyMap(),
-    )
+        /** 手动/自动关闭的平台（lx）；竞速与旧解析路径跳过这些平台 */
+        val disabledPlatforms: List<String> = emptyList(),
+        /** 其中被自动关闭的平台（连续解析失败达阈值），设置页标注区分 */
+        val autoDisabledPlatforms: List<String> = emptyList(),
+        /** true = 全部平台自动关闭后音源整体被自动关闭（手动开启恢复） */
+        val autoDisabled: Boolean = false,
+    ) {
+        /** 该平台当前是否可用（音源启用且平台未关）。 */
+        fun platformEnabled(lx: String): Boolean = enabled && lx !in disabledPlatforms
+    }
 
     /** 脚本初始化结果 */
     data class InitResult(
@@ -144,6 +153,15 @@ object JsSourceHost {
                         (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { q -> q.isNotBlank() } }
                     }
                 }.getOrDefault(emptyMap()),
+                disabledPlatforms = runCatching {
+                    val arr = o.optJSONArray("disabledPlatforms") ?: JSONArray()
+                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+                }.getOrDefault(emptyList()),
+                autoDisabledPlatforms = runCatching {
+                    val arr = o.optJSONArray("autoDisabledPlatforms") ?: JSONArray()
+                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+                }.getOrDefault(emptyList()),
+                autoDisabled = o.optBoolean("autoDisabled", false),
             )
         }
     }.getOrDefault(emptyList())
@@ -166,7 +184,10 @@ object JsSourceHost {
                     .put("actions", JSONArray(it.actions))
                     .put("qualitys", JSONObject().apply {
                         it.qualitys.forEach { (sid, qs) -> put(sid, JSONArray(qs)) }
-                    }),
+                    })
+                    .put("disabledPlatforms", JSONArray(it.disabledPlatforms))
+                    .put("autoDisabledPlatforms", JSONArray(it.autoDisabledPlatforms))
+                    .put("autoDisabled", it.autoDisabled),
             )
         }
         Prefs.jsSources = arr.toString()

@@ -104,19 +104,54 @@ class FillNeedsTest {
     }
 
     @Test
-    fun `详情从未查过算缺口 查过不算`() {
-        val first = FillNeeds.decide(
-            autoLyrics = false, autoCover = false,
+    fun `详情单独不构成联网理由 只搭便车`() {
+        // 本地歌词封面齐全、从未查过详情：不为年份/专辑跑四源
+        val alone = FillNeeds.decide(
+            autoLyrics = true, autoCover = true,
             hasLocalLyrics = true, hasLocalCover = true,
             cached = null, now = now,
         )
-        assertTrue(first.meta)
+        assertFalse(alone.any)
+        // 反正要补歌词时，详情顺带补
+        val piggyback = FillNeeds.decide(
+            autoLyrics = true, autoCover = true,
+            hasLocalLyrics = false, hasLocalCover = true,
+            cached = null, now = now,
+        )
+        assertTrue(piggyback.lyrics)
+        assertTrue(piggyback.meta)
+        // 详情查过后不再搭便车
         val done = FillNeeds.decide(
-            autoLyrics = false, autoCover = false,
-            hasLocalLyrics = true, hasLocalCover = true,
+            autoLyrics = true, autoCover = true,
+            hasLocalLyrics = false, hasLocalCover = true,
             cached = FillNeeds.Cached(metaChecked = true, metaCheckedAt = fresh),
             now = now,
         )
         assertEquals(false, done.meta)
+    }
+
+    @Test
+    fun `缓存歌词封面齐全直接命中不联网`() {
+        val n = FillNeeds.decide(
+            autoLyrics = true, autoCover = true,
+            hasLocalLyrics = false, hasLocalCover = false,
+            cached = FillNeeds.Cached(
+                hasLyrics = true, hasCoverUrl = true,
+                metaChecked = false, invalidYear = true,
+            ),
+            now = now,
+        )
+        assertFalse(n.any)
+    }
+
+    @Test
+    fun `本地歌词质量判定`() {
+        assertTrue(FillNeeds.localLyricsGoodEnough(95, synced = true, wordLevel = false))
+        assertTrue(FillNeeds.localLyricsGoodEnough(45, synced = false, wordLevel = true))
+        // 纯文本无时间轴：仍算缺口，可被在线带时间轴版升级
+        assertFalse(FillNeeds.localLyricsGoodEnough(95, synced = false, wordLevel = false))
+        // 只有几行残句不算满足
+        assertFalse(FillNeeds.localLyricsGoodEnough(3, synced = true, wordLevel = false))
+        assertFalse(FillNeeds.localLyricsGoodEnough(0, synced = false, wordLevel = false))
     }
 }

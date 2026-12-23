@@ -169,6 +169,8 @@ object OnlineResolve {
             }
             for (meta in enabled) {
                 if (lx !in meta.sources) continue
+                // 平台开关：手动/自动关闭的平台不参与竞速
+                if (lx in meta.disabledPlatforms) continue
                 exact += ResolveAttempt(
                     scriptId = meta.id,
                     scriptName = meta.name,
@@ -190,6 +192,7 @@ object OnlineResolve {
         val fallback = mutableListOf<ResolveAttempt>()
         for (meta in enabled) {
             for (lx in meta.sources) {
+                if (lx in meta.disabledPlatforms) continue
                 if ((meta.id to lx) in exactKeys) continue
                 fallback += ResolveAttempt(
                     scriptId = meta.id,

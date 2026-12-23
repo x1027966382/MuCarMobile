@@ -169,8 +169,9 @@ object OnlineSearch {
 
     /** 是否有可用于在线播放的 JS 音源（启用且声明了平台源）。UI 据此给导入引导。 */
     fun hasUsableScript(): Boolean =
-        Prefs.jsSourceEnabled && JsSourceHost.all().any {
-            it.enabled && it.content.isNotBlank() && it.sources.isNotEmpty()
+        Prefs.jsSourceEnabled && JsSourceHost.all().any { meta ->
+            meta.enabled && meta.content.isNotBlank() &&
+                meta.sources.any { it !in meta.disabledPlatforms }
         }
 
     /**
@@ -248,6 +249,10 @@ object OnlineSearch {
                 },
         )
         val failures = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        // 自动关闭落账：本轮各尝试失败分类收集，竞速结束统一判定计数
+        // （网络整体断开不批量误关，见 ScriptAutoDisable.countable）
+        val autoFailures =
+            java.util.concurrent.ConcurrentLinkedQueue<ScriptAutoDisable.Failure>()
         val winner = OnlineResolve.race(
             attempts,
             budgetMs = budgetMs,
@@ -269,6 +274,10 @@ object OnlineSearch {
             onAttemptTimeout = { attempt ->
                 // 硬超时（1.4.14）：脚本阻塞打不断，超时即记失败进下一批
                 failures += "${attempt.lxSource}:超时"
+                autoFailures += ScriptAutoDisable.Failure(
+                    attempt.scriptId, attempt.scriptName, attempt.lxSource,
+                    ScriptAutoDisable.FailKind.TIMEOUT,
+                )
                 ScriptHealthStore.record(attempt.scriptName, attempt.lxSource, ScriptHealth.Outcome.TIMEOUT)
                 AppLog.w(
                     TAG,
@@ -306,6 +315,10 @@ object OnlineSearch {
             if (url == null) {
                 val reason = r.note.ifBlank { "无直链" }.take(80)
                 failures += "${attempt.lxSource}:$reason"
+                autoFailures += ScriptAutoDisable.Failure(
+                    attempt.scriptId, attempt.scriptName, attempt.lxSource,
+                    ScriptAutoDisable.classify(reason),
+                )
                 ScriptHealthStore.record(attempt.scriptName, attempt.lxSource, ScriptHealth.Outcome.PARSE_FAIL)
                 AppLog.w(
                     TAG,
@@ -322,6 +335,11 @@ object OnlineSearch {
             if (!probe.usable) {
                 val reason = probe.failureReason()
                 failures += "${attempt.lxSource}:$reason"
+                // 探活被拒：脚本给的是死链，属脚本类失败（网络类探活错不计数）
+                autoFailures += ScriptAutoDisable.Failure(
+                    attempt.scriptId, attempt.scriptName, attempt.lxSource,
+                    ScriptAutoDisable.classify(reason),
+                )
                 ScriptHealthStore.record(attempt.scriptName, attempt.lxSource, ScriptHealth.Outcome.PROBE_FAIL)
                 AppLog.w(
                     TAG,
@@ -355,6 +373,15 @@ object OnlineSearch {
                 actualFormat = estimate.format,
             )
         }
+        // 自动关闭落账：成功组合清零；失败按分类计数，连续达阈值关平台/音源。
+        // songKey 防同一首歌降档/换源多轮重复计数。
+        ScriptAutoDisableStore.settle(
+            failures = autoFailures.toList(),
+            hasWinner = winner != null,
+            songKey = "${result.title}|${result.artist}",
+            winnerScriptId = winner?.first?.scriptId,
+            winnerLx = winner?.first?.lxSource,
+        )
         if (winner == null) {
             lastResolveFailure = failures.distinct().joinToString("；")
                 .ifBlank { "全部尝试超时" }.take(200)

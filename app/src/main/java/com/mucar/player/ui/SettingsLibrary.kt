@@ -423,13 +423,6 @@ internal fun JsSourceSection(cardColor: Color) {
         scripts.forEachIndexed { index, meta ->
             Row(
                 modifier = Modifier.fillMaxWidth()
-                    .clickable {
-                        val next = scripts.map {
-                            if (it.id == meta.id) it.copy(enabled = !it.enabled) else it
-                        }
-                        scripts = next
-                        com.mucar.player.data.online.JsSourceHost.save(next)
-                    }
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -442,7 +435,13 @@ internal fun JsSourceSection(cardColor: Color) {
                     val shaShort = if (meta.sha256.length >= 12) meta.sha256.take(12) else meta.sha256
                     Text(
                         text = buildString {
-                            append(if (meta.enabled) "已启用" else "已停用")
+                            append(
+                                when {
+                                    meta.enabled -> "已启用"
+                                    meta.autoDisabled -> "已自动关闭（平台全失败）"
+                                    else -> "已停用"
+                                },
+                            )
                             if (meta.author.isNotBlank()) append(" · ${meta.author}")
                             append(" · SHA $shaShort")
                         },
@@ -500,6 +499,91 @@ internal fun JsSourceSection(cardColor: Color) {
                     com.mucar.player.data.online.JsSourceHost.save(next)
                 }) {
                     Icon(Icons.Rounded.Delete, contentDescription = "删除脚本", tint = MaterialTheme.colorScheme.error)
+                }
+                // 音源整体开关：手动开启恢复自动关闭的平台并清失败计数
+                Switch(
+                    checked = meta.enabled,
+                    onCheckedChange = { on ->
+                        if (on) {
+                            com.mucar.player.data.online.ScriptAutoDisableStore
+                                .clearStreak(meta.id)
+                        }
+                        val next = scripts.map {
+                            if (it.id == meta.id) {
+                                com.mucar.player.data.online.ScriptAutoDisable
+                                    .setScriptEnabled(it, on)
+                            } else it
+                        }
+                        scripts = next
+                        com.mucar.player.data.online.JsSourceHost.save(next)
+                    },
+                )
+            }
+            // 平台开关：每个声明平台独立开关；连续解析失败达阈值自动关闭并标注，
+            // 手动重新开启清该平台失败计数
+            if (meta.sources.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    meta.sources.chunked(3).forEach { rowPlatforms ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rowPlatforms.forEach { lx ->
+                                val platformOn = lx !in meta.disabledPlatforms
+                                val autoOff = lx in meta.autoDisabledPlatforms
+                                val label = when (lx) {
+                                    "tx" -> "QQ"
+                                    "wy" -> "网易"
+                                    "kg" -> "酷狗"
+                                    "kw" -> "酷我"
+                                    "mg" -> "咪咕"
+                                    else -> lx
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (platformOn) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                    modifier = Modifier.clickable {
+                                        if (!platformOn) {
+                                            com.mucar.player.data.online
+                                                .ScriptAutoDisableStore
+                                                .clearStreak(meta.id, lx)
+                                        }
+                                        val next = scripts.map {
+                                            if (it.id == meta.id) {
+                                                com.mucar.player.data.online
+                                                    .ScriptAutoDisable
+                                                    .setPlatformEnabled(it, lx, !platformOn)
+                                            } else it
+                                        }
+                                        scripts = next
+                                        com.mucar.player.data.online.JsSourceHost.save(next)
+                                    },
+                                ) {
+                                    Text(
+                                        text = label + when {
+                                            autoOff -> " 已自动关闭"
+                                            !platformOn -> " 已关"
+                                            else -> ""
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (platformOn) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(
+                                            horizontal = 10.dp, vertical = 5.dp,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
                 }
             }
             if (testingScriptId == meta.id) {

@@ -1,6 +1,7 @@
 package com.mucar.player.data.online
 
 import com.mucar.player.data.AppLog
+import com.mucar.player.data.LrcParser
 import com.mucar.player.data.Prefs
 import com.mucar.player.data.Song
 import kotlinx.coroutines.CancellationException
@@ -28,6 +29,12 @@ object LrcApi {
     private const val CONNECT_TIMEOUT = 5_000
     private const val READ_TIMEOUT = 10_000
     private const val UA = "MuMusic (local music player; android)"
+
+    /** 少于 5 行视为残句/误匹配，不算命中，回退四源。 */
+    private const val MIN_LYRIC_LINES = 5
+
+    private val timestampTagRegex = Regex("\\[\\d{1,3}:\\d{1,2}(?:[.:]\\d{1,3})?]")
+    private val metadataTagRegex = Regex("\\[[A-Za-z#][^]]*]")
 
     val enabled: Boolean get() = normalizeBase(Prefs.lrcApiBase) != null
 
@@ -72,9 +79,14 @@ object LrcApi {
 
     /**
      * 解析歌词响应：纯文本直接用；JSON 取 lyrics/lrc/data 字段（兼容 /jsonapi）。
-     * 空/无时间轴也原样返回上层判定，这里只判空与明显错误页。
+     * 少于 [MIN_LYRIC_LINES] 行的残句判无效（返回 null），上层继续试另一端点、
+     * 最终回退四源，不把 1 行残句当命中。
      */
-    fun parseLyricsResponse(body: String?): String? {
+    fun parseLyricsResponse(body: String?): String? =
+        extractLyricsResponse(body)?.takeIf { lyricLineCount(it) >= MIN_LYRIC_LINES }
+
+    /** 只提取响应里的歌词文本，不判行数（fetchLyrics 用它区分残句与未命中打日志）。 */
+    private fun extractLyricsResponse(body: String?): String? {
         val text = body?.trim().orEmpty()
         if (text.isEmpty()) return null
         if (text.startsWith("{")) {
@@ -88,6 +100,19 @@ object LrcApi {
         // 服务端错误页/HTML 不是歌词
         if (text.startsWith("<")) return null
         return text
+    }
+
+    /**
+     * 实际歌词行数：带时间轴按 [LrcParser] 解析结果计（元数据/水印/空行不算，
+     * 一行多时间戳按展开行数算）；纯文本按非空、非元数据行计。
+     */
+    fun lyricLineCount(text: String): Int {
+        if (timestampTagRegex.containsMatchIn(text)) {
+            return LrcParser.parse(text)?.size ?: 0
+        }
+        return text.lineSequence().count { line ->
+            metadataTagRegex.replace(line, "").isNotBlank()
+        }
     }
 
     private fun enc(s: String): String =
@@ -109,10 +134,14 @@ object LrcApi {
         if (title.isBlank()) return null
         for (endpoint in listOf("jsonapi", "lyrics")) {
             val body = httpGetText(buildUrl(base, endpoint, title, artist, album, path))
-            val lrc = parseLyricsResponse(body)
-            if (!lrc.isNullOrBlank()) {
-                AppLog.i("LrcAPI", "歌词命中 endpoint=$endpoint 行数=${lrc.lineSequence().count()}")
-                return lrc
+            val candidate = extractLyricsResponse(body)
+            if (!candidate.isNullOrBlank()) {
+                val lines = lyricLineCount(candidate)
+                if (lines >= MIN_LYRIC_LINES) {
+                    AppLog.i("LrcAPI", "歌词命中 endpoint=$endpoint 行数=$lines")
+                    return candidate
+                }
+                AppLog.i("LrcAPI", "歌词残句无效 endpoint=$endpoint 行数=$lines，继续回退")
             }
         }
         AppLog.i("LrcAPI", "歌词未命中，回退四源")

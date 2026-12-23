@@ -121,6 +121,12 @@ object OnlineStore {
     private const val QUALIFIED_SCORE = 150
     /** 首个合格命中后等其余源收尾的宽限，超时取消慢源 */
     private const val RACE_GRACE_MS = 350L
+    /** LrcAPI 阶段总预算：NAS 正常应百毫秒级，超了就回退四源，不串行干等 */
+    private const val LRCAPI_BUDGET_MS = 3_000L
+    /** 四源搜索阶段上限（无合格命中也不等满单源 4.5s 超时） */
+    private const val SEARCH_BUDGET_MS = 3_500L
+    /** 四源搜索+取歌词/封面总预算，超了用已拿到的部分结果收尾 */
+    private const val TOTAL_BUDGET_MS = 6_000L
 
     private val inFlight = ConcurrentHashMap<Long, CompletableDeferred<Result>>()
 
@@ -256,33 +262,47 @@ object OnlineStore {
             now = now,
         )
         val needLyrics = force && wantLyrics || needs.lyrics
-        // 封面与详情共用一次搜索：任一有缺口就查，查完两项一起落盘。
-        val needMeta = force && (wantCover || wantMeta) || needs.cover || needs.meta
+        val needCover = force && wantCover || needs.cover
+        // 详情只搭便车（FillNeeds.meta）或手动 force 时才单独查；
+        // 自动补全不为年份/专辑单独跑四源。
+        val needMeta = needCover || (force && wantMeta)
 
         val ids = LinkedHashMap(prev?.hitIds ?: emptyMap())
         // 命中 id 只在手动 force（重新匹配/批量补全）时顺带解析；
         // 自动补全不为 id 单独联网，评论页打开时自会解析（CommentStore）。
         val needIds = force && ids.isEmpty()
 
-        // LrcAPI 优先：用户 NAS 自建服务（快、能读本地目录歌词），取到就不跑四源；
-        // 没取到/只取到一半，缺的项继续四源补（不覆盖 LrcAPI 已给的，除非四源歌词质量更高）。
+        // LrcAPI 优先：用户 NAS 自建服务（快、能读本地目录歌词），命中的项
+        // 不再跑四源；只剩真实缺口（歌词/封面）时才四源补那一项。
+        // 歌词与封面并发取、整段限时：NAS 不通时不串行干等两个超时。
         var lrcApiCoverDone = false
-        if ((needLyrics || needMeta) && LrcApi.enabled) {
-            if (needLyrics && lyricsLrc.isNullOrBlank()) {
-                val text = LrcApi.fetchLyrics(song)
+        val coverMissing = coverUrl == null || prev?.hasStaleCoverUrl == true
+        if ((needLyrics || needCover) && LrcApi.enabled) {
+            val wantLrcApiLyrics = needLyrics && lyricsLrc.isNullOrBlank()
+            val wantLrcApiCover = needCover && coverMissing
+            if (wantLrcApiLyrics || wantLrcApiCover) {
+                val (text, gotCover) = withTimeoutOrNull(LRCAPI_BUDGET_MS) {
+                    coroutineScope {
+                        val lyricJob = async {
+                            if (wantLrcApiLyrics) LrcApi.fetchLyrics(song) else null
+                        }
+                        val coverJob = async {
+                            if (wantLrcApiCover) LrcApi.fetchCover(song) else null
+                        }
+                        lyricJob.await() to coverJob.await()
+                    }
+                } ?: (null to null)
                 val lines = text?.let { LrcParser.parse(it).orEmpty() }.orEmpty()
-                if (!text.isNullOrBlank() && lines.isNotEmpty()) {
+                // 残句防线：少于 5 行不算命中，lyricsLrc 保持空，下面 stillNeedLyrics 回退四源
+                if (!text.isNullOrBlank() && lines.size >= 5) {
                     lyricsLrc = text
                     synced = lines.any { it.timeMs > 0 }
                     instrumental = false
                     lyricSource = "LrcAPI"
                     lyricNote = "歌词 ${lines.size} 行(${if (synced) "带时间轴" else "纯文本"} · LrcAPI)"
                 }
-            }
-            if (needMeta && coverUrl == null) {
-                val got = LrcApi.fetchCover(song)
-                if (got != null) {
-                    val (bytes, url) = got
+                if (gotCover != null) {
+                    val (bytes, url) = gotCover
                     val dimensions = runCatching {
                         com.mucar.player.data.BitmapDecode.dimensions(bytes)
                     }.getOrNull()
@@ -302,8 +322,12 @@ object OnlineStore {
                 }
             }
         }
-        val stillNeedLyrics = needLyrics && (lyricsLrc.isNullOrBlank() || force)
-        val stillNeedMeta = needMeta && !lrcApiCoverDone && coverUrl == null
+        // force 重新匹配时仍可四源升级歌词质量，但已是逐字(质量3)就不再跑
+        val stillNeedLyrics = needLyrics &&
+            (lyricsLrc.isNullOrBlank() || (force && lyricQuality(lyricsLrc.orEmpty()) < 3))
+        val stillNeedMeta = !lrcApiCoverDone &&
+            ((needCover && (coverUrl == null || prev?.hasStaleCoverUrl == true)) ||
+                (force && wantMeta && (year == null || genre == null)))
 
         if (stillNeedLyrics || stillNeedMeta || needIds) {
             val started = android.os.SystemClock.elapsedRealtime()
@@ -315,6 +339,7 @@ object OnlineStore {
                     src.id to async { guardedSearch(src, song) }
                 }
                 var graceDeadline = Long.MAX_VALUE
+                val searchDeadline = started + SEARCH_BUDGET_MS
                 while (jobs.any { !it.second.isCompleted }) {
                     var qualified = false
                     for ((_, job) in jobs) {
@@ -325,7 +350,8 @@ object OnlineStore {
                     if (qualified && graceDeadline == Long.MAX_VALUE) {
                         graceDeadline = android.os.SystemClock.elapsedRealtime() + RACE_GRACE_MS
                     }
-                    if (android.os.SystemClock.elapsedRealtime() >= graceDeadline) break
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    if (nowMs >= graceDeadline || nowMs >= searchDeadline) break
                     delay(25)
                 }
                 jobs.mapNotNull { (sid, job) ->
@@ -354,6 +380,13 @@ object OnlineStore {
                 hitArtist = primaryHit.artist.takeIf { it.isNotBlank() } ?: hitArtist
                 hitArtistId = primaryHit.artistId.takeIf { it.isNotBlank() } ?: hitArtistId
                 hitAlbumId = primaryHit.albumId.takeIf { it.isNotBlank() } ?: hitAlbumId
+                // 详情搭便车：反正搜了，年份/专辑顺手填，不为它单独联网
+                if (album == null) album = primaryHit.album
+                if (year == null) {
+                    year = publishYear(primaryHit.publishTime, seconds = false)
+                    if (year != null) invalidYear = false
+                }
+                if (durationMs <= 0L) durationMs = primaryHit.durationMs.takeIf { it > 0 } ?: 0L
             }
             com.mucar.player.data.AppLog.i(
                 "在线补全",
@@ -362,10 +395,33 @@ object OnlineStore {
                     "冷却=${SourceRegistry.all.filter { SourceRegistry.isCooling(it.id) }.joinToString(",") { it.id }.ifBlank { "无" }}",
             )
 
-            if (stillNeedLyrics) {
-                val lrcMap: Map<String, String> = fetchFromSources<String>(hits) { src, h ->
-                    guardedFetch<String>(src) { src.lyric(h) }
+            // 歌词与封面并发抓取（旧版串行两段，各等一轮慢源）；
+            // 两段共享总预算，剩余时间不够就用已拿到的部分结果收尾。
+            val fetchBudget = (started + TOTAL_BUDGET_MS -
+                android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            val (lrcMap, coverMap) = coroutineScope {
+                val lyricJob = async {
+                    if (stillNeedLyrics) {
+                        withTimeoutOrNull(fetchBudget) {
+                            fetchFromSources<String>(hits) { src, h ->
+                                guardedFetch<String>(src) { src.lyric(h) }
+                            }
+                        } ?: emptyMap()
+                    } else emptyMap()
                 }
+                val coverJob = async {
+                    if (stillNeedMeta && (coverUrl == null || prev?.hasStaleCoverUrl == true)) {
+                        withTimeoutOrNull(fetchBudget) {
+                            fetchFromSources<String>(hits) { src, h ->
+                                guardedFetch<String>(src) { src.cover(h) }
+                            }
+                        } ?: emptyMap()
+                    } else emptyMap()
+                }
+                lyricJob.await() to coverJob.await()
+            }
+
+            if (stillNeedLyrics) {
                 // 1.4.4 逐字优先：按歌词质量选（逐字 > 带时间轴 > 纯文本），
                 // 同质量按 LYRIC_ORDER 平台优先级，不再固定顺序先到先得。
                 val picked: Pair<String, String>? = lrcMap.entries
@@ -393,9 +449,6 @@ object OnlineStore {
             }
 
             if (stillNeedMeta) {
-                val coverMap: Map<String, String> = fetchFromSources<String>(hits) { src, h ->
-                    guardedFetch<String>(src) { src.cover(h) }
-                }
                 var picked: Pair<String, String>? = null
                 for (sid in COVER_ORDER) {
                     val v = coverMap[sid]
@@ -415,7 +468,7 @@ object OnlineStore {
                     metaSource = SourceRegistry.labelOf(sid)
                     storefront = SourceRegistry.labelOf(sid)
                     metaNote = "封面已找到($metaSource)" + (year?.let { "，$it 年" } ?: "")
-                } else {
+                } else if (coverUrl == null || prev?.hasStaleCoverUrl == true) {
                     metaNote = notes.take(2).joinToString("；").ifBlank { "四个平台都没有可用封面" }
                 }
             }
@@ -679,7 +732,7 @@ object OnlineStore {
 
     fun cached(context: Context, songId: Long): Result? {
         val raw = sp(context).getString("s$songId", null) ?: return null
-        return runCatching {
+        val result = runCatching {
             val o = JSONObject(raw)
             val cachedYear = o.optStringOrNull("year")
             Result(
@@ -713,7 +766,19 @@ object OnlineStore {
                 checkedAt = o.optLong("ts", 0L),
                 note = o.optString("note", "本地缓存"),
             )
-        }.getOrNull()
+        }.getOrNull() ?: return null
+        // 旧版把 LrcAPI 1 行残句当命中存进了缓存：读时清掉歌词项（封面等保留），
+        // 歌词检查时间归零，下次补全重新走 LrcAPI→四源回退，不再被残句挡住。
+        val lrc = result.lyricsLrc
+        return if (result.lyricSource == "LrcAPI" && !lrc.isNullOrBlank() &&
+            LrcApi.lyricLineCount(lrc) < 5
+        ) {
+            result.copy(
+                lyricsLrc = null, synced = false, lyricSource = null, lyricsCheckedAt = 0L,
+            )
+        } else {
+            result
+        }
     }
 
     private fun save(context: Context, songId: Long, r: Result) {

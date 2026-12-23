@@ -12,7 +12,10 @@ package com.mucar.player.data.online
  * - 歌词缺口 = 自动歌词开 && 本地无歌词 && 缓存无歌词 && 歌词负缓存过期
  * - 封面缺口 = 自动封面开 && 本地/缓存无可用封面 && 未查过或负缓存过期
  *   （失效的旧 QQ 封面域名例外：允许重查一次换新端点）
- * - 详情缺口 = 从未查过详情，或缓存年份无效（且负缓存过期）
+ * - 详情（年份/专辑）只是搭便车：仅当歌词/封面已有真实缺口、反正要联网
+ *   搜索时顺带补，**单独不构成联网理由**。否则每首本地歌词封面齐全的新歌
+ *   首播都要为年份跑一轮四源（真机日志补全总耗时 1.5–1.9s 的主因）。
+ *   手动「重新匹配」/批量补全走 force，不受此限。
  * - 命中 id 不再单独构成自动补全缺口：评论页打开时自会解析 id
  *   （CommentStore），手动「重新匹配」/批量补全走 force 仍会顺带拿 id。
  * - 负缓存按项计时：歌词查过没查到，6 小时内不重试歌词，但不挡
@@ -43,6 +46,14 @@ object FillNeeds {
         val metaCheckedAt: Long = 0L,
     )
 
+    /**
+     * 本地歌词质量是否足够、不用再联网找更好的：
+     * 逐字或带时间轴且行数像一首完整的歌（≥5 行）才算满足；
+     * 纯文本/只有几行残句仍算缺口，在线拿到带时间轴的会升级替换。
+     */
+    fun localLyricsGoodEnough(lineCount: Int, synced: Boolean, wordLevel: Boolean): Boolean =
+        lineCount >= 5 && (synced || wordLevel)
+
     private fun fresh(checkedAt: Long, now: Long): Boolean =
         checkedAt > 0L && now - checkedAt < NEGATIVE_TTL_MS
 
@@ -66,9 +77,11 @@ object FillNeeds {
             // 老缓存没有 metaCheckedAt（=0）但 metaChecked=true：视为已查过，
             // 无封面时不再自动重搜（与旧行为一致，手动重新匹配可 force）。
             !(c.metaChecked && c.metaCheckedAt == 0L && !c.hasStaleCoverUrl)
-        val meta = wantMeta && (cached == null || c.invalidYear) &&
+        val metaGap = wantMeta && (cached == null || c.invalidYear) &&
             !fresh(c.metaCheckedAt, now) &&
             !(c.metaChecked && c.metaCheckedAt == 0L && !c.invalidYear)
+        // 详情搭便车：没有歌词/封面真实缺口时不为年份/专辑单独联网
+        val meta = metaGap && (lyrics || cover)
         return Needs(lyrics = lyrics, cover = cover, meta = meta)
     }
 }

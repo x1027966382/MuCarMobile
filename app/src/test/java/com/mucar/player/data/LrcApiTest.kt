@@ -44,18 +44,39 @@ class LrcApiTest {
 
     @Test
     fun `歌词响应解析文本与JSON`() {
-        assertEquals("[00:01.00]你好", LrcApi.parseLyricsResponse("[00:01.00]你好"))
+        val lrc = (1..5).joinToString("\n") { "[00:0$it.00]第${it}行" }
+        assertEquals(lrc, LrcApi.parseLyricsResponse(lrc))
         assertEquals(
-            "[00:01.00]你好",
-            LrcApi.parseLyricsResponse("""{"lyrics":"[00:01.00]你好"}"""),
+            lrc,
+            LrcApi.parseLyricsResponse("""{"lyrics":"${lrc.replace("\n", "\\n")}"}"""),
         )
         assertEquals(
-            "[00:01.00]你好",
-            LrcApi.parseLyricsResponse("""{"lrc":"[00:01.00]你好"}"""),
+            lrc,
+            LrcApi.parseLyricsResponse("""{"lrc":"${lrc.replace("\n", "\\n")}"}"""),
         )
         assertNull(LrcApi.parseLyricsResponse(""))
         assertNull(LrcApi.parseLyricsResponse(null))
         assertNull(LrcApi.parseLyricsResponse("""{"lyrics":""}"""))
         assertNull(LrcApi.parseLyricsResponse("<html>404</html>"))
+    }
+
+    @Test
+    fun `少于5行残句判无效`() {
+        // 1 行残句（真机日志实况）：文本与 JSON 两种响应都不算命中
+        assertNull(LrcApi.parseLyricsResponse("[00:01.00]你好"))
+        assertNull(LrcApi.parseLyricsResponse("""{"lyrics":"[00:01.00]你好"}"""))
+        // 4 行也不够
+        val four = (1..4).joinToString("\n") { "[00:0$it.00]第${it}行" }
+        assertNull(LrcApi.parseLyricsResponse(four))
+        // 元数据行和空行不凑数：[ti:]/[ar:] + 4 行歌词仍是残句
+        assertNull(LrcApi.parseLyricsResponse("[ti:晴天]\n[ar:周杰伦]\n\n$four"))
+        // 纯文本同样按 5 行判
+        assertNull(LrcApi.parseLyricsResponse("一\n二\n三\n四"))
+        assertEquals("一\n二\n三\n四\n五", LrcApi.parseLyricsResponse("一\n二\n三\n四\n五"))
+        // 行数计数：一行多时间戳按展开算，元数据不算
+        assertEquals(1, LrcApi.lyricLineCount("[00:01.00]你好"))
+        assertEquals(5, LrcApi.lyricLineCount("[ti:晴天]\n" + (1..5).joinToString("\n") {
+            "[00:0$it.00]第${it}行"
+        }))
     }
 }

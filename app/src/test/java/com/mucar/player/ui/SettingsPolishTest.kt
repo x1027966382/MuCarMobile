@@ -109,7 +109,7 @@ class SettingsPolishTest {
         )
         listOf(
             "playback.effectPreset", "network.storage", "network.downloads",
-            "network.pageSize", "about.update", "about.changelog",
+            "network.pageSize", "about.update", "about.project",
         ).forEach { assertTrue(it, it in valid) }
     }
 
@@ -229,5 +229,18 @@ class SettingsPolishTest {
                 setOf("/dl/a.mp3", "/dl/b.mp3"), listOf("/dl/b.mp3", "/dl/c.mp3"),
             ),
         )
+    }
+
+    @Test
+    fun downloadSelectionPartialAndEmpty() {
+        val all = listOf("/dl/a.mp3", "/dl/b.mp3")
+        // 部分选中不算全选，toggleAll 补齐而不是清空
+        val partial = setOf("/dl/a.mp3")
+        assertFalse(DownloadSelection.isAllSelected(partial, all))
+        assertEquals(all.toSet(), DownloadSelection.toggleAll(partial, all))
+        // 空清单：不算全选，toggleAll 不改变选择
+        assertEquals(partial, DownloadSelection.toggleAll(partial, emptyList()))
+        // 清单清空后 retainExisting 清掉全部已选
+        assertTrue(DownloadSelection.retainExisting(partial, emptyList()).isEmpty())
     }
 }

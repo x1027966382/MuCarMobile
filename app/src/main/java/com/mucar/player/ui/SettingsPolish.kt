@@ -334,3 +334,29 @@ object GithubReleaseParser {
         return out.toString()
     }
 }
+
+// ---------- 下载批量选择 ----------
+
+/**
+ * 已下载歌曲批量删除的选择状态（纯逻辑）。
+ * selected 是已选 path 集合，allPaths 是当前清单全部 path。
+ */
+object DownloadSelection {
+
+    /** 点一行/勾选框：已选则取消，未选则选中。 */
+    fun toggle(selected: Set<String>, path: String): Set<String> =
+        if (path in selected) selected - path else selected + path
+
+    /** 是否已全选；清单为空时不算全选（全选框不勾）。 */
+    fun isAllSelected(selected: Set<String>, allPaths: List<String>): Boolean =
+        allPaths.isNotEmpty() && selected.containsAll(allPaths)
+
+    /** 全选框：已全选则取消全选，否则选中全部（部分选中时补齐）。 */
+    fun toggleAll(selected: Set<String>, allPaths: List<String>): Set<String> =
+        if (isAllSelected(selected, allPaths)) selected - allPaths.toSet()
+        else selected + allPaths
+
+    /** 清单刷新/删除后剔除已不存在的 path，避免选中计数虚高。 */
+    fun retainExisting(selected: Set<String>, existingPaths: List<String>): Set<String> =
+        selected.intersect(existingPaths.toSet())
+}

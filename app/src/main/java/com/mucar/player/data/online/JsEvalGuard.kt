@@ -12,7 +12,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * JS 实例并发闸门（1.4.15 闪退修复）：全局限制同时存在的 QuickJS 实例数。
  *
  * 背景：竞速硬超时放弃 attempt 后，被放弃的 evaluate 仍在后台跑同步 HTTP
- * （脚本内部重试可达 90s+），实例不能提前 close（与 native 执行并发关闭
+ * （插件内部重试可达 90s+），实例不能提前 close（与 native 执行并发关闭
  * 是 use-after-free 风险，疑似 1.4.14 native 闪退根因）。放弃等待但实例
  * 继续占用名额，直到真正结束才释放——闸门保证被放弃实例无限堆积时新
  * 调用快速失败/排队，而不是无限新建 native 实例耗尽资源。
@@ -34,8 +34,8 @@ class JsInstanceGate(
 
     private fun canGrant(priority: Boolean): Boolean {
         if (active >= maxInstances) return false
-        // 后台通道不得侵占优先预留名额：当前曲目头部音源永远有位可进，
-        // 不会被预热/补全/测试的慢脚本占满闸门后排队耗预算。
+        // 后台通道不得侵占优先预留名额：当前曲目头部插件永远有位可进，
+        // 不会被预热/补全/测试的慢插件占满闸门后排队耗预算。
         if (!priority && activeBackground >= maxInstances - reservedForPriority) return false
         return true
     }

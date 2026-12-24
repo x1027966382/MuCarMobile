@@ -1,5 +1,6 @@
 package com.mucar.player.ui
 
+import com.mucar.player.addOnlineResultsToPlaylist
 import com.mucar.player.addSubsonicServer
 import com.mucar.player.addToPlaylist
 import com.mucar.player.browseSubsonic
@@ -92,6 +93,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Search
@@ -150,7 +152,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import com.mucar.player.ui.theme.LocalDeviceProfile
 import com.mucar.player.ui.theme.rememberDeviceProfile
 
-private enum class Route { Home, Search, Library, Player, Effects, Settings, SubsonicBrowse }
+private enum class Route { Home, Search, Library, Player, Effects, Settings, SubsonicBrowse, Discover }
 
 private fun audioPermission(): String =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -217,7 +219,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     }
     pendingDownload?.let { r ->
         val declared = remember(r) {
-            com.mucar.player.data.online.JsSourceHost.all()
+            com.mucar.player.data.online.PluginStore.all()
                 .filter { it.enabled }
                 .flatMap { it.qualitys.values }
         }
@@ -278,6 +280,9 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     var hasPermission by remember { mutableStateOf(hasAudioPermission(context)) }
     var query by remember { mutableStateOf("") }
     var route by remember { mutableStateOf(Route.Home) }
+    var discoverInitialEntry by remember {
+        mutableStateOf<com.mucar.player.data.online.PluginCatalog.Entry?>(null)
+    }
     // iOS 26+：滚动时标签栏收起，迷你条与搜索合并成一行；回滚/到顶展开
     var dockCollapsed by remember { mutableStateOf(false) }
     val dockScrollConnection = remember {
@@ -461,6 +466,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                 route = if (mainTab == Route.Library) Route.Library else Route.Home
             }
             Route.Player -> route = playerReturn
+            Route.Discover -> route = Route.Home
             Route.SubsonicBrowse -> {
                 val parent = subParentPathOf(sbBrowsePath)
                 sbBrowseReqId += 1 // 让正在飞行的 browse 回调失效
@@ -497,7 +503,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
             modifier = Modifier.fillMaxSize(),
             color = Color.Transparent,
         ) {
-        val inMainTabs = route == Route.Home || route == Route.Search || route == Route.Library || route == Route.Settings || route == Route.SubsonicBrowse
+        val inMainTabs = route == Route.Home || route == Route.Search || route == Route.Library || route == Route.Settings || route == Route.SubsonicBrowse || route == Route.Discover
         Crossfade(targetState = inMainTabs, label = "root") { main ->
         if (main) {
             // 只有内容区占剩余高度；播放器和 Dock 必须在屏幕底部保留独立空间。
@@ -578,6 +584,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 overlayReturn = route
                                 route = Route.SubsonicBrowse
                             },
+                            onOpenDiscover = { entry ->
+                                discoverInitialEntry = entry
+                                route = Route.Discover
+                            },
                             favorites = favorites,
                             onPlayNext = { song -> vm.playNext(song) },
                             onToggleFavorite = { song -> vm.toggleFavorite(song) },
@@ -612,6 +622,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                             favorites = favorites,
                             onToggleFavorite = { vm.toggleFavorite(it) },
                             onSearchNavidrome = { q, done -> vm.searchNavidromeAll(q, done) },
+                            onOpenCatalogEntry = { entry ->
+                                discoverInitialEntry = entry
+                                route = Route.Discover
+                            },
                             modifier = Modifier.fillMaxSize(),
                         )
                         Route.Library -> Column(modifier = Modifier.fillMaxSize()) {
@@ -755,6 +769,23 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                     mainTab = overlayReturn
                                 }
                             },
+                        )
+                        Route.Discover -> DiscoverScreen(
+                            onBack = { route = Route.Home },
+                            initialEntry = discoverInitialEntry,
+                            onConsumeInitial = { discoverInitialEntry = null },
+                            favorites = favorites,
+                            onToggleFavorite = { vm.toggleFavorite(it) },
+                            onPlayOnlineResults = { results, index ->
+                                requestNotificationPermission(context) { perm ->
+                                    notificationLauncher.launch(perm)
+                                }
+                                vm.playOnlineResults(results, index)
+                            },
+                            onSavePlaylist = { name, results ->
+                                vm.addOnlineResultsToPlaylist(name, results)
+                            },
+                            modifier = Modifier.fillMaxSize(),
                         )
                         Route.SubsonicBrowse -> {
                             val sbServer = subsonicServers.firstOrNull { it.id == sbBrowseServerId }
@@ -909,9 +940,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                             onHome = { mainTab = Route.Home; route = Route.Home },
                             onSearch = { route = Route.Search },
                             onLibrary = { mainTab = Route.Library; route = Route.Library },
+                            onDiscover = { mainTab = Route.Discover; route = Route.Discover },
                             onSettings = {
                                 overlayReturn = when (route) {
-                                    Route.Home, Route.Library, Route.Search -> route
+                                    Route.Home, Route.Library, Route.Search, Route.Discover -> route
                                     else -> mainTab
                                 }
                                 route = Route.Settings
@@ -1073,13 +1105,14 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     }
 }
 
-/** iOS 26 标签栏：悬浮液态玻璃胶囊（首页/曲库/设置）+ 独立搜索玻璃圆钮，脱离屏幕边缘。 */
+/** iOS 26 标签栏：悬浮液态玻璃胶囊（首页/曲库/发现/设置）+ 独立搜索玻璃圆钮，脱离屏幕边缘。 */
 @Composable
 private fun AppBottomBar(
     current: Route,
     onHome: () -> Unit,
     onSearch: () -> Unit,
     onLibrary: () -> Unit,
+    onDiscover: () -> Unit,
     onSettings: () -> Unit,
 ) {
     // iOS 27.2：选中标签蓝色（品牌其余单色）
@@ -1088,14 +1121,15 @@ private fun AppBottomBar(
     // 搜索是独立圆钮，不占胶囊格位；-1 表示胶囊内无选中
     val selectedIndex = when (current) {
         Route.Library -> 1
-        Route.Settings -> 2
+        Route.Discover -> 2
+        Route.Settings -> 3
         Route.Search -> -1
         else -> 0
     }
     var trackWidth by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val sliderWidth = with(density) { 64.dp.roundToPx() }
-    val cellWidth = trackWidth / 3f
+    val cellWidth = trackWidth / 4f
     val targetOffset = IntOffset(x = (cellWidth * (selectedIndex + 0.5f) - sliderWidth / 2f).roundToInt(), y = 0)
     var dragX by remember { mutableStateOf<Float?>(null) }
     var dragOriginX by remember { mutableStateOf(0f) }
@@ -1126,7 +1160,7 @@ private fun AppBottomBar(
             .onSizeChanged { trackWidth = it.width }
             .pointerInput(trackWidth, selectedIndex) {
                 if (trackWidth <= 0) return@pointerInput
-                val segment = trackWidth / 3f
+                val segment = trackWidth / 4f
                 detectHorizontalDragGestures(
                     onDragStart = {
                         dragOriginX = it.x
@@ -1134,11 +1168,12 @@ private fun AppBottomBar(
                     },
                     onDragEnd = {
                         val destination = ((dragX ?: (selectedIndex.coerceAtLeast(0) + 0.5f) * segment) / segment)
-                        .toInt().coerceIn(0, 2)
+                        .toInt().coerceIn(0, 3)
                         dragX = null
                         when (destination) {
                             0 -> onHome()
                             1 -> onLibrary()
+                            2 -> onDiscover()
                             else -> onSettings()
                         }
                     },
@@ -1165,7 +1200,8 @@ private fun AppBottomBar(
         Row(modifier = Modifier.fillMaxWidth()) {
             BottomTab(Icons.Outlined.Home, "首页", selectedIndex == 0, accent, Modifier.weight(1f), onHome)
             BottomTab(Icons.Outlined.LibraryMusic, "曲库", selectedIndex == 1, accent, Modifier.weight(1f), onLibrary)
-            BottomTab(Icons.Outlined.Settings, "设置", selectedIndex == 2, accent, Modifier.weight(1f), onSettings)
+            BottomTab(Icons.Outlined.Explore, "发现", selectedIndex == 2, accent, Modifier.weight(1f), onDiscover)
+            BottomTab(Icons.Outlined.Settings, "设置", selectedIndex == 3, accent, Modifier.weight(1f), onSettings)
         }
     }
     Spacer(Modifier.width(10.dp))

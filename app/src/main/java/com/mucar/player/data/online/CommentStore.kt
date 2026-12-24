@@ -14,7 +14,7 @@ import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 歌曲评论（QQ音乐 + 网易云 + 酷狗音乐，3.4.7 起按 [SourceRegistry] 可插拔）。
+ * 歌曲评论（MusicFree 插件 getMusicComments 优先，其余 QQ音乐 + 网易云 + 酷狗音乐）。
  *
  * ## 3.4.7 为什么重写
  * 3.4.6 把评论写死成 QQ + 网易云两路；加酷狗后如果继续堆分支会很脆。现在：
@@ -77,6 +77,39 @@ object CommentStore {
     ): Outcome = withContext(Dispatchers.IO) {
         if (!Prefs.onlineEnabled) {
             return@withContext Outcome(song.id, page, note = "在线补全已关闭，评论需要联网")
+        }
+
+        // MusicFree 在线曲目且来源插件声明 getMusicComments：优先走插件评论
+        // （原曲目评论最准）；用户手动改词时走四源匹配。插件无评论时回落四源。
+        val editedEarly = !queryTitle.isNullOrBlank() || !queryArtist.isNullOrBlank()
+        if (!editedEarly && Prefs.pluginEnabled) {
+            val ref = OnlineTrack.refOf(song)
+            val meta = ref?.mfScriptId?.takeIf { it.isNotBlank() }
+                ?.let { PluginCatalog.pluginById(it) }
+            if (ref != null && meta != null && "getMusicComments" in meta.actions &&
+                ref.mfItemJson.isNotBlank()
+            ) {
+                val cp = runCatching {
+                    PluginCatalog.comments(meta, ref.mfItemJson, page + 1)
+                }.getOrNull()
+                if (cp != null && cp.comments.isNotEmpty()) {
+                    return@withContext Outcome(
+                        songId = song.id,
+                        page = page,
+                        latest = cp.comments,
+                        total = cp.comments.size,
+                        hasMore = !cp.isEnd,
+                        fromNetwork = true,
+                        ok = true,
+                        hitTitle = song.title,
+                        hitArtist = song.artist,
+                        resolvedBy = "plugin",
+                        queryTitle = song.title,
+                        queryArtist = song.artist,
+                        sources = meta.name,
+                    )
+                }
+            }
         }
 
         val qt = queryTitle?.trim().orEmpty()

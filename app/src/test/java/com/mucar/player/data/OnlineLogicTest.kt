@@ -5,7 +5,7 @@ import com.mucar.player.data.online.OnlineResolve
 import com.mucar.player.data.online.OnlineSearch
 import com.mucar.player.data.online.OnlineTrack
 import com.mucar.player.data.online.OnlineTrackRef
-import com.mucar.player.data.online.JsSourceHost
+import com.mucar.player.data.online.PluginStore
 import com.mucar.player.data.online.OnlineTrackStore
 import com.mucar.player.data.online.ResolveAttempt
 import com.mucar.player.data.online.ResolvedOnline
@@ -26,10 +26,13 @@ class OnlineLogicTest {
         artist: String = "周杰伦",
         durationMs: Long = 269_000,
         alternates: List<OnlineSearch.Candidate> = emptyList(),
+        mfScriptId: String = "",
+        mfItemJson: String = "",
     ) = OnlineSearch.Result(
         source = source, sourceLabel = source, songId = songId, songmid = "mid-$songId",
         title = title, artist = artist, album = "叶惠美", durationMs = durationMs,
         coverUrl = "https://example.com/cover.jpg", alternates = alternates,
+        mfScriptId = mfScriptId, mfItemJson = mfItemJson,
     )
 
     @Test
@@ -70,112 +73,97 @@ class OnlineLogicTest {
         assertTrue(OnlineTrackStore.parse("garbage").isEmpty())
     }
 
-    private fun script(id: String, priority: Int, sources: List<String>) = JsSourceHost.Meta(
+    private fun plugin(
+        id: String,
+        priority: Int,
+        protocol: String = "musicfree",
+        disabled: List<String> = emptyList(),
+    ) = PluginStore.Meta(
         id = id, name = id, version = "1", author = "", description = "",
-        content = "// script", enabled = true, priority = priority,
-        sources = sources, actions = listOf("musicUrl"),
+        content = "// plugin", enabled = true, priority = priority,
+        sources = listOf("mf:$id"), actions = listOf("search", "musicUrl"),
+        disabledPlatforms = disabled, protocol = protocol,
     )
+
+    private fun mfCandidate(pluginId: String, durationMs: Long = 269_000) =
+        OnlineSearch.Candidate(
+            source = "mf:$pluginId", songId = "item-$pluginId", songmid = "",
+            durationMs = durationMs, mfScriptId = pluginId,
+            mfItemJson = "{\"id\":\"item-$pluginId\"}", label = pluginId,
+        )
 
     @Test
     fun resolvePlanOrderingAndExclusion() {
-        val altFar = OnlineSearch.Candidate("ne", "a", "mid-a", 200_000)
-        val altNear = OnlineSearch.Candidate("kw", "b", "mid-b", 270_000)
-        val main = result(alternates = listOf(altFar, altNear))
-        val scripts = listOf(
-            script("s1", 0, listOf("tx", "wy", "kw")),
-            script("s2", 1, listOf("tx")),
+        // 主候选 s1 精确，备选按时长接近度 s2 先于 s3；无精确的 s4 自搜兜底最后
+        val main = result(
+            mfScriptId = "s1", mfItemJson = "{\"id\":\"1\"}",
+            alternates = listOf(mfCandidate("s3", 200_000), mfCandidate("s2", 270_000)),
         )
-        val plan = OnlineResolve.plan(main, scripts)
-        assertEquals("s1", plan[0].scriptId)
-        assertEquals("tx", plan[0].lxSource)
-        assertEquals("s2", plan[1].scriptId)
-        val kwIndex = plan.indexOfFirst { it.lxSource == "kw" && !it.fallbackSearch }
-        val neIndex = plan.indexOfFirst { it.lxSource == "wy" && !it.fallbackSearch }
-        assertTrue(kwIndex in 0 until neIndex)
+        val plugins = listOf(plugin("s1", 0), plugin("s2", 1), plugin("s3", 2), plugin("s4", 3))
+        val plan = OnlineResolve.plan(main, plugins)
+        assertEquals(listOf("s1", "s2", "s3", "s4"), plan.map { it.pluginId })
+        assertEquals("mf:s1", plan[0].sourceKey)
+        assertTrue(plan.dropLast(1).none { it.fallbackSearch })
         assertTrue(plan.last().fallbackSearch)
-        val excluded = OnlineResolve.plan(main, scripts, excludedKeys = setOf(plan[0].key))
+        val excluded = OnlineResolve.plan(main, plugins, excludedKeys = setOf(plan[0].key))
         assertTrue(excluded.none { it.key == plan[0].key })
-        val kgOnly = OnlineResolve.plan(result(source = "kg"), listOf(script("s3", 0, listOf("tx"))))
-        assertTrue(kgOnly.all { it.fallbackSearch })
-        // 1.4.12：精确已试过的平台不再排空 id 自搜兜底；无精确候选的平台保留
-        val pruned = OnlineResolve.plan(
-            result(alternates = listOf(OnlineSearch.Candidate("ne", "a", "", 269_000))),
-            listOf(script("s4", 0, listOf("tx", "wy", "mg", "bili"))),
-        )
-        assertTrue(pruned.none { it.fallbackSearch && it.lxSource in setOf("tx", "wy") })
-        assertEquals(
-            setOf("mg", "bili"),
-            pruned.filter { it.fallbackSearch }.map { it.lxSource }.toSet(),
-        )
+        // 旧队列四源候选（无 mfScriptId）：全部走插件自搜兜底
+        val legacy = OnlineResolve.plan(result(source = "kg"), plugins)
+        assertTrue(legacy.isNotEmpty() && legacy.all { it.fallbackSearch })
+        // 精确已试过的插件不再排自搜兜底
+        assertTrue(plan.none { it.fallbackSearch && it.pluginId in setOf("s1", "s2", "s3") })
     }
 
     @Test
     fun resolvePlanDedupesSameNameAndCapsAttempts() {
-        fun named(id: String, name: String, priority: Int) = JsSourceHost.Meta(
+        fun named(id: String, name: String, priority: Int) = PluginStore.Meta(
             id = id, name = name, version = "1", author = "", description = "",
-            content = "// script", enabled = true, priority = priority,
-            sources = listOf("tx", "wy", "kg", "kw", "mg", "bili"),
-            actions = listOf("musicUrl"),
+            content = "// plugin", enabled = true, priority = priority,
+            sources = listOf("mf:$name"), actions = listOf("musicUrl"),
         )
-        // 同名去重保留 priority 靠前
-        val (kept, dropped) = OnlineResolve.dedupeScripts(
+        val (kept, dropped) = OnlineResolve.dedupePlugins(
             listOf(
-                named("a2", "长青SVIP音源", 5),
-                named("a1", "长青SVIP音源", 1),
-                named("b1", "万象音乐源", 2),
+                named("a2", "长青插件", 5),
+                named("a1", "长青插件", 1),
+                named("b1", "万象插件", 2),
             ),
         )
         assertEquals(listOf("a1", "b1"), kept.map { it.id })
         assertEquals(1, dropped)
 
-        // 24 个脚本全启用：尝试截断到 48，精确在前
-        val many = (1..24).map { named("s$it", "脚本$it", it) }
-        val main = result(
-            alternates = listOf(
-                OnlineSearch.Candidate("ne", "a", "", 269_000),
-                OnlineSearch.Candidate("kg", "b", "hash", 269_000),
-                OnlineSearch.Candidate("kw", "c", "cover.jpg", 269_000),
-            ),
-        )
-        val plan = OnlineResolve.planDetailed(main, many)
-        assertEquals(OnlineResolve.MAX_ATTEMPTS, plan.attempts.size)
-        assertTrue(plan.totalBeforeCap > OnlineResolve.MAX_ATTEMPTS)
-        assertTrue(plan.attempts.none { it.fallbackSearch })
-        assertEquals(0, plan.dedupedScripts)
+        // 尝试上限截断（纯函数）
+        val attempts = (1..60).map {
+            ResolveAttempt("s$it", "s$it", "mf:s$it", "", "s$it", fallbackSearch = true)
+        }
+        val capped = OnlineResolve.capAttempts(attempts)
+        assertEquals(OnlineResolve.MAX_ATTEMPTS, capped.size)
+        assertEquals("s1", capped.first().pluginId)
     }
 
     @Test
-    fun resolvePlanUsesPlatformNativeId() {
-        // Candidate.songmid 装的是 SourceHit.extra：QQ=songmid、酷狗=FileHash、
-        // 网易为空、酷我是封面路径。给脚本的必须是各平台原生 ID。
-        val main = result(
-            source = "qq", songId = "qq-id",
-            alternates = listOf(
-                OnlineSearch.Candidate("ne", "wy-id", "", 269_000),
-                OnlineSearch.Candidate("kg", "kg-id", "file-hash", 269_000),
-                OnlineSearch.Candidate("kw", "kw-rid", "cover/path.jpg", 269_000),
-            ),
+    fun resolvePlanExcludesLegacyLxAndDisabled() {
+        val main = result(mfScriptId = "lx1", mfItemJson = "{}")
+        val plugins = listOf(
+            plugin("lx1", 0, protocol = "lx"),
+            plugin("off", 1, disabled = listOf("mf:off")),
+            plugin("ok", 2),
         )
-        val plan = OnlineResolve.plan(
-            main, listOf(script("s1", 0, listOf("tx", "wy", "kg", "kw"))),
-        ).filter { !it.fallbackSearch }
-        val bySource = plan.associate { it.lxSource to it.songmid }
-        assertEquals("mid-qq-id", bySource["tx"])
-        assertEquals("wy-id", bySource["wy"])
-        assertEquals("file-hash", bySource["kg"])
-        assertEquals("kw-rid", bySource["kw"])
+        val plan = OnlineResolve.plan(main, plugins)
+        // 旧 LX 记录不进计划；来源被关的插件不进；只剩 ok 自搜兜底
+        assertEquals(listOf("ok"), plan.map { it.pluginId })
+        assertTrue(plan.single().fallbackSearch)
     }
 
     @Test
     fun raceFirstSuccessWins() = runBlocking {
-        fun attempt(id: String) = ResolveAttempt(id, id, "//", "kw", id, "酷我")
+        fun attempt(id: String) = ResolveAttempt(id, id, "mf:$id", id, id)
         val attempts = listOf(attempt("a"), attempt("b"), attempt("c"), attempt("d"))
         val winner = OnlineResolve.race(attempts, window = 2, timeoutMs = 1_000) { a ->
-            if (a.scriptId == "c") {
-                ResolvedOnline("https://example.com/c.mp3", "酷我", "s", a.key)
+            if (a.pluginId == "c") {
+                ResolvedOnline("https://example.com/c.mp3", "c", "s", a.key)
             } else null
         }
-        assertEquals("c", winner?.first?.scriptId)
+        assertEquals("c", winner?.first?.pluginId)
         assertEquals("https://example.com/c.mp3", winner?.second?.url)
         val none = OnlineResolve.race(attempts, window = 2, timeoutMs = 100) { null }
         assertNull(none)

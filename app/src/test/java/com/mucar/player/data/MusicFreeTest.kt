@@ -23,8 +23,8 @@ class MusicFreeTest {
                     "async search(){},async getMediaSource(){}}",
             ),
         )
-        // 无标记默认 LX（旧行为）
-        assertEquals("lx", ScriptProtocol.detect("var a=1"))
+        // 无标记无法识别（导入拒绝，不再默认 LX）
+        assertEquals("unknown", ScriptProtocol.detect("var a=1"))
     }
 
     @Test
@@ -34,9 +34,9 @@ class MusicFreeTest {
         assertEquals("high", MusicFreeHost.mfQuality("320k"))
         assertEquals("super", MusicFreeHost.mfQuality("flac"))
         assertEquals("super", MusicFreeHost.mfQuality("flac24bit"))
-        assertEquals("128k", MusicFreeHost.lxQuality("low"))
-        assertEquals("320k", MusicFreeHost.lxQuality("high"))
-        assertEquals("flac", MusicFreeHost.lxQuality("super"))
+        assertEquals("128k", MusicFreeHost.qualityTier("low"))
+        assertEquals("320k", MusicFreeHost.qualityTier("high"))
+        assertEquals("flac", MusicFreeHost.qualityTier("super"))
     }
 
     @Test

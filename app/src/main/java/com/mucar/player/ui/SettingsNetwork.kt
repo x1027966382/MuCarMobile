@@ -306,7 +306,7 @@ internal fun DownloadSettingsSection(card: Color) {
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                "竞速优先所选档，疑似低档会短等更高档；脚本不支持时自动降档，能播优先",
+                "竞速优先所选档，疑似低档会短等更高档；插件不支持时自动降档，能播优先",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -334,7 +334,7 @@ internal fun DownloadSettingsSection(card: Color) {
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                "下载前可临时改这一首；脚本/平台不支持所选档时自动降档",
+                "下载前可临时改这一首；插件/平台不支持所选档时自动降档",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

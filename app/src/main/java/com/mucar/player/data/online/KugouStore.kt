@@ -159,35 +159,6 @@ object KugouStore : OnlineSource {
         return SourceOutcome(hit, "", hit.score)
     }
 
-    // ---------- 3.4.19：网络关键词搜索 ----------
-
-    override suspend fun keywordSearch(keyword: String, page: Int, limit: Int): List<SourceHit> {
-        if (keyword.isBlank() || !Prefs.onlineEnabled) return emptyList()
-        val url = "https://songsearch.kugou.com/song_search_v2" +
-            "?keyword=${OnlineStore.enc(keyword)}&page=$page&pagesize=$limit" +
-            "&userid=0&clientver=&platform=WebFilter&filter=2&iscorrection=1&privilege_filter=0"
-        val body = SourceHttp.get(url, REFERER) ?: return emptyList()
-        return runCatching {
-            val arr = JSONObject(body).optJSONObject("data")?.optJSONArray("lists")
-                ?: return emptyList()
-            (0 until arr.length()).mapNotNull { i ->
-                val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                SourceHit(
-                    source = id,
-                    label = label,
-                    id = o.optString("MixSongID").ifBlank { o.optString("SongID") },
-                    title = OnlineStore.htmlDecode(o.optString("SongName")).orEmpty(),
-                    artist = OnlineStore.htmlDecode(o.optString("SingerName")).orEmpty(),
-                    album = OnlineStore.htmlDecode(o.optString("AlbumName").takeIf { it.isNotBlank() }),
-                    durationMs = o.optLong("Duration", 0L) * 1000L,
-                    publishTime = parsePublishTime(o.optString("PublishTime")),
-                    coverUrl = coverFromTemplate(o.optString("Image")),
-                    extra = o.optString("FileHash"),
-                )
-            }
-        }.getOrDefault(emptyList())
-    }
-
     private fun scoreCandidates(
         arr: JSONArray,
         wantT: String,

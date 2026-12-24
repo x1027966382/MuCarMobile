@@ -17,7 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
  * 队列里的在线曲目 MediaItem uri 是 mumusic-online:// 引用，ExoPlayer 的
  * ResolvingDataSource 在 loader 线程调用 [resolveBlocking] 换成真实直链。
  * 主播放器 gapless 预备、次级预加载、seek Range 打开会并发命中同一首，
- * 这里用 Deferred 单飞合并，只跑一轮脚本竞速。
+ * 这里用 Deferred 单飞合并，只跑一轮插件竞速。
  * 直链 TTL 15 分钟；播放失效时 [invalidate] 排除失败尝试，下次解析自动换源。
  */
 object OnlineUrlCache {
@@ -99,11 +99,11 @@ object OnlineUrlCache {
         val resolved = runBlocking {
             withTimeoutOrNull(RESOLVE_TIMEOUT_MS) { resolve(ref) }
         } ?: throw IOException(
-            "JS 音源未解析到可用直链（未导入脚本或全部源失败）" +
+            "MusicFree 插件未解析到可用直链（未导入插件或全部源失败）" +
                 OnlineSearch.lastResolveFailure.takeIf { it.isNotBlank() }
                     ?.let { "：$it" }.orEmpty(),
         )
-        AppLog.i(TAG, "直链就绪 ${ref.title} <- ${resolved.scriptName}/${resolved.platformLabel}")
+        AppLog.i(TAG, "直链就绪 ${ref.title} <- ${resolved.pluginName}/${resolved.platformLabel}")
         return resolved
     }
 
@@ -113,7 +113,7 @@ object OnlineUrlCache {
         excluded.getOrPut(uri) {
             java.util.Collections.newSetFromMap(ConcurrentHashMap())
         }.add(entry.resolved.attemptKey)
-        AppLog.w(TAG, "直链失效已排除 ${entry.resolved.scriptName}，下次解析换源")
+        AppLog.w(TAG, "直链失效已排除 ${entry.resolved.pluginName}，下次解析换源")
         return true
     }
 

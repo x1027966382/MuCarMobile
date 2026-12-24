@@ -105,37 +105,6 @@ object KuwoStore : OnlineSource {
         return SourceOutcome(hit, "", hit.score)
     }
 
-    // ---------- 3.4.19：网络关键词搜索 ----------
-
-    override suspend fun keywordSearch(keyword: String, page: Int, limit: Int): List<SourceHit> {
-        if (keyword.isBlank() || !Prefs.onlineEnabled) return emptyList()
-        val pn = (page - 1) * limit
-        val url = "https://search.kuwo.cn/r.s" +
-            "?client=kt&all=${OnlineStore.enc(keyword)}&pn=$pn&rn=$limit" +
-            "&uid=0&ver=MUSIC_9.1.1.2_BCS2&vipver=1&ft=music&cluster=0" +
-            "&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1"
-        val body = SourceHttp.get(url, REFERER) ?: return emptyList()
-        return runCatching {
-            val arr = JSONObject(body).optJSONArray("abslist") ?: return emptyList()
-            (0 until arr.length()).mapNotNull { i ->
-                val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                val rid = o.optString("MUSICRID").removePrefix("MUSIC_")
-                if (rid.isBlank()) return@mapNotNull null
-                SourceHit(
-                    source = id,
-                    label = label,
-                    id = rid,
-                    title = OnlineStore.htmlDecode(o.optString("SONGNAME")).orEmpty(),
-                    artist = OnlineStore.htmlDecode(o.optString("ARTIST")).orEmpty(),
-                    album = OnlineStore.htmlDecode(o.optString("ALBUM").takeIf { it.isNotBlank() }),
-                    durationMs = (o.optString("DURATION").toLongOrNull() ?: 0L) * 1000L,
-                    coverUrl = coverFromPic(o.optString("web_albumpic_short")),
-                    extra = o.optString("web_albumpic_short"),
-                )
-            }
-        }.getOrDefault(emptyList())
-    }
-
     private fun scoreCandidates(
         arr: JSONArray,
         wantT: String,

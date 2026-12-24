@@ -115,51 +115,6 @@ object NeteaseStore {
         }
     }
 
-    // ---------- 3.4.19：网络关键词搜索（对齐 LX ne/musicSearch） ----------
-
-    /** 网易云关键词搜索，返回多个结果（不做本地匹配打分），供网络搜索页使用 */
-    suspend fun keywordSearch(keyword: String, page: Int = 1, limit: Int = 20): List<SourceHit> {
-        if (keyword.isBlank() || !Prefs.onlineEnabled) return emptyList()
-        val offset = (page - 1) * limit
-        val body = httpGet(
-            "https://music.163.com/api/search/get/web?s=${OnlineStore.enc(keyword)}&type=1&offset=$offset&limit=$limit",
-        ) ?: return emptyList()
-        return runCatching {
-            val arr = JSONObject(body).optJSONObject("result")?.optJSONArray("songs")
-                ?: return emptyList()
-            val results = mutableListOf<SourceHit>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val artists = o.optJSONArray("artists")
-                val names = StringBuilder()
-                var firstArtistId = ""
-                if (artists != null) {
-                    for (j in 0 until artists.length()) {
-                        val ao = artists.optJSONObject(j)
-                        names.append(ao?.optString("name").orEmpty())
-                        if (firstArtistId.isBlank()) firstArtistId = ao?.optLong("id", 0L)?.toString() ?: ""
-                    }
-                }
-                val al = o.optJSONObject("album")
-                results.add(
-                    SourceHit(
-                        source = SourceIds.NETEASE,
-                        label = "网易云",
-                        id = o.optLong("id", 0L).toString(),
-                        title = OnlineStore.htmlDecode(o.optString("name", "")).orEmpty(),
-                        artist = OnlineStore.htmlDecode(names.toString()).orEmpty(),
-                        album = OnlineStore.htmlDecode(al?.optString("name", "")?.takeIf { it.isNotBlank() }),
-                        durationMs = o.optLong("duration", 0L),
-                        publishTime = al?.optLong("publishTime", 0L) ?: 0L,
-                        coverUrl = al?.optString("picUrl", "")?.takeIf { it.isNotBlank() },
-                        artistId = firstArtistId,
-                        albumId = al?.optLong("id", 0L)?.takeIf { it > 0L }?.toString() ?: "",
-                    ),
-                )
-            }
-            results
-        }.getOrDefault(emptyList())
-    }
 
     private fun scoreCandidates(
         arr: org.json.JSONArray,

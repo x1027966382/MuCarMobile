@@ -14,7 +14,7 @@ class LogFilterTest {
         "app: 1.4.12",
         "=== today ===",
         "11:29:01.000 I/网络搜索: 竞速开始 晴天 尝试=4路",
-        "11:29:02.000 W/网络搜索: 竞速尝试失败 万象[tx] 9000ms 原因=JS 音源超时",
+        "11:29:02.000 W/网络搜索: 竞速尝试失败 万象[tx] 9000ms 原因=MusicFree 插件超时",
         "11:29:03.000 I/歌词: 内嵌歌词加载完成 45行",
         "11:29:04.000 E/播放器: 解码异常 MediaCodec error",
         "11:29:05.000 I/在线直链: 直链就绪 晴天",
@@ -40,10 +40,10 @@ class LogFilterTest {
         val log = listOf(
             "=== MuMusic diagnostic log ===",
             "app: 1.4.15",
-            "12:54:01.000 W/JS音源: 脚本请求 https://m-api.ceseet.me/version.json -> HTTP 200(正常)",
-            "12:54:02.000 W/JS音源: 脚本请求 https://example.com/a -> HTTP 302(正常)",
-            "12:54:03.000 W/JS音源: 脚本请求 https://example.com/b -> HTTP 403(正常)",
-            "12:54:04.000 W/JS音源: 脚本请求 https://example.com/c -> HTTP 0(正常)",
+            "12:54:01.000 W/插件: 插件请求 https://m-api.ceseet.me/version.json -> HTTP 200(正常)",
+            "12:54:02.000 W/插件: 插件请求 https://example.com/a -> HTTP 302(正常)",
+            "12:54:03.000 W/插件: 插件请求 https://example.com/b -> HTTP 403(正常)",
+            "12:54:04.000 W/插件: 插件请求 https://example.com/c -> HTTP 0(正常)",
             "12:54:05.000 W/网络搜索: 竞速尝试失败 安妮[tx] 原因=网关失败",
         ).joinToString("\n")
         val err = AppLog.filterExport(log, LogFilter.ERROR)
@@ -56,9 +56,9 @@ class LogFilterTest {
         val online = AppLog.filterExport(log, LogFilter.ONLINE)
         assertTrue(online.contains("version.json"))
         assertTrue(AppLog.isScriptRequestNoise(
-            "W/JS音源: 脚本请求 https://x/y -> HTTP 200(正常)"))
+            "W/插件: 插件请求 https://x/y -> HTTP 200(正常)"))
         assertFalse(AppLog.isScriptRequestNoise(
-            "W/JS音源: 脚本请求 https://x/y -> HTTP 500(正常)"))
+            "W/插件: 插件请求 https://x/y -> HTTP 500(正常)"))
         assertFalse(AppLog.isScriptRequestNoise("W/网络搜索: 竞速失败"))
     }
 

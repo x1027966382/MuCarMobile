@@ -31,7 +31,7 @@ object OnlineDownloader {
         val sourceLabel: String,
         val coverUrl: String?,
         val source: OnlineSearch.Result,
-        /** 所选音质档位（LX quality key）；解析失败自动降档 */
+        /** 所选音质档位（MuMusic 档位 key）；解析失败自动降档 */
         val quality: String = DownloadQuality.DEFAULT,
     )
 
@@ -106,7 +106,7 @@ object OnlineDownloader {
             }
         }
 
-        // 音质降档：所选档解析失败（脚本不支持/平台无此档）依次降一档重试，
+        // 音质降档：所选档解析失败（插件不支持/平台无此档）依次降一档重试，
         // 保证选 FLAC 也能下下来；实际档位记入清单并打日志。
         var resolved: ResolvedOnline? = null
         var lastFailure = ""
@@ -123,7 +123,7 @@ object OnlineDownloader {
         }
         val res = resolved
             ?: throw IllegalStateException(
-                "无法解析该歌曲的在线直链（未导入 JS 音源或全部源失败）$lastFailure"
+                "无法解析该歌曲的在线直链（未导入 MusicFree 插件或全部源失败）$lastFailure"
             )
         val url = res.url
         val headers = res.headers.ifEmpty { OnlineHeaders.get(url) }
@@ -212,8 +212,8 @@ object OnlineDownloader {
                 wantLyrics = true, wantCover = true, wantMeta = true,
             )
             var lrc = filled.lyricsLrc
-            if (lrc.isNullOrBlank() && JsSourceFiller.isAvailable()) {
-                lrc = JsSourceFiller.fill(
+            if (lrc.isNullOrBlank() && PluginFiller.isAvailable()) {
+                lrc = PluginFiller.fill(
                     context, probe,
                     needLyrics = true,
                     needCover = filled.coverUrl.isNullOrBlank() && job.coverUrl.isNullOrBlank(),

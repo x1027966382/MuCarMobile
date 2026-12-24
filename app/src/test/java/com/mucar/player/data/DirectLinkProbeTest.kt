@@ -55,12 +55,12 @@ class DirectLinkProbeTest {
     @Test
     fun capAttemptsTruncatesTail() {
         val attempts = (1..100).map { i ->
-            ResolveAttempt("s$i", "脚本$i", "//", "tx", "mid$i", "QQ音乐")
+            ResolveAttempt("s$i", "插件$i", "mf:s$i", "mid$i", "插件$i")
         }
         val capped = OnlineResolve.capAttempts(attempts)
         assertEquals(OnlineResolve.MAX_ATTEMPTS, capped.size)
-        assertEquals("s1", capped.first().scriptId)
-        assertEquals("s48", capped.last().scriptId)
+        assertEquals("s1", capped.first().pluginId)
+        assertEquals("s48", capped.last().pluginId)
         assertEquals(3, OnlineResolve.capAttempts(attempts, 3).size)
         assertTrue(OnlineResolve.capAttempts(emptyList()).isEmpty())
     }

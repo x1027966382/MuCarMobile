@@ -9,45 +9,43 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * 在线直链解析的竞速编排（1.4.6）。
+ * 在线直链解析的竞速编排（MusicFree 插件）。
  *
- * 以前是「候选 × 脚本」双层串行：第一个脚本卡满 12s 超时才轮到下一个，
- * 点一首歌等半分钟是常事。现在按健康排序+优先级排好尝试计划，每批最多
- * 4 路并发竞速（1.4.14：单路硬超时生效后并发可控，窗口从 2 回到 4；
- * 聚合语义不变，哪个平台能播用哪个，失败自动补下一路），
- * 谁先出可用直链谁赢，其余取消；整批失败再进下一批。
- * 播放中途直链失效时，调用方把已失败的 attempt key 传进来排除，自动换源重试。
+ * 按健康排序+优先级排好尝试计划，每批最多 4 路并发竞速
+ * （滑动窗口，一路结束立即补下一路），谁先出可用直链谁赢，
+ * 其余取消。精确尝试 = 搜索命中 item 直接 getMediaSource；
+ * 兜底尝试 = 插件自搜（search+getMediaSource），排在精确之后。
+ * 播放中途直链失效时，调用方把已失败的 attempt key 传进来排除，
+ * 自动换插件重试。
  */
 data class ResolveAttempt(
-    val scriptId: String,
-    val scriptName: String,
-    val scriptContent: String,
-    val lxSource: String,
-    val songmid: String,
+    val pluginId: String,
+    val pluginName: String,
+    /** 来源键 mf:<platform> */
+    val sourceKey: String,
+    val itemId: String,
     val platformLabel: String,
-    /** true = 无平台 id、让脚本自行搜索的兜底尝试，排在精确尝试之后。 */
+    /** true = 无精确 item、让插件自行搜索的兜底尝试，排在精确尝试之后。 */
     val fallbackSearch: Boolean = false,
-    /** 脚本 priority（越小越靠前），同健康档内排序用。 */
+    /** 插件 priority（越小越靠前），同健康档内排序用。 */
     val priority: Int = 0,
-    /** 候选序号（0=主候选），跨平台交错排序用。 */
+    /** 候选序号（0=主候选），跨候选交错排序用。 */
     val candidateIndex: Int = 0,
-    /** 脚本为该平台声明的最高音质档；null = 未声明（旧脚本，按可能支持处理）。 */
+    /** 插件声明的最高音质档；null = 未声明，按可能支持处理。 */
     val declaredMaxQuality: String? = null,
-    /** 协议：lx / musicfree */
-    val protocol: String = "lx",
-    /** MusicFree 原始 item JSON（空 = 插件自搜兜底） */
+    /** 搜索命中原始 item JSON（空 = 插件自搜兜底） */
     val mfItemJson: String = "",
 ) {
-    val key: String get() = "$scriptId|$lxSource|$songmid|${if (fallbackSearch) 1 else 0}"
+    val key: String get() = "$pluginId|$sourceKey|$itemId|${if (fallbackSearch) 1 else 0}"
 }
 
 data class ResolvedOnline(
     val url: String,
     val platformLabel: String,
-    val scriptName: String,
+    val pluginName: String,
     val attemptKey: String,
     val headers: Map<String, String> = emptyMap(),
-    /** 解析时请求的音质档位（LX quality key） */
+    /** 解析时请求的音质档位 key */
     val quality: String = DownloadQuality.DEFAULT,
     /** 探活估计的实际音质档位；null = 估不出（见 PlayQuality.estimate）。 */
     val actualQuality: String? = null,
@@ -65,7 +63,7 @@ data class ResolvedOnline(
 
 object OnlineResolve {
     const val RACE_WINDOW = 4
-    // 1.4.14：单路硬超时 12s。脚本内多 API 串行重试+宿主同步 HTTP 时协程
+    // 1.4.14：单路硬超时 12s。插件内多 API 串行重试+宿主同步 HTTP 时协程
     // 取消打不断，旧 withTimeoutOrNull 要等阻塞结束（实测一路跑 92s 占死
     // 窗口）。现在每路放独立作用域，超时即记失败返回、不等阻塞线程。
     const val ATTEMPT_TIMEOUT_MS = 12_000L
@@ -73,7 +71,7 @@ object OnlineResolve {
     const val RACE_BUDGET_MS = 40_000L
 
     /**
-     * 竞速总尝试上限（1.4.13）：用户多选导入约 24 个脚本全启用时，
+     * 竞速总尝试上限（1.4.13）：用户多选导入约 24 个插件全启用时，
      * 尝试达 136-138 路，预算内根本跑不完还狂打接口。精确优先、
      * 按 priority 截断到 48 路。
      */
@@ -84,21 +82,21 @@ object OnlineResolve {
         val attempts: List<ResolveAttempt>,
         /** 截断前的尝试总数。 */
         val totalBeforeCap: Int,
-        /** 同名去重掉的脚本数。 */
-        val dedupedScripts: Int,
+        /** 同名去重掉的插件数。 */
+        val dedupedPlugins: Int,
     )
 
     /**
-     * 同名脚本去重（纯函数）：按 priority 排序后同名（trim 后）只留靠前的。
+     * 同名插件去重（纯函数）：按 priority 排序后同名（trim 后）只留靠前的。
      * 返回 (保留列表, 去重掉的数量)。
      */
-    fun dedupeScripts(
-        scripts: List<JsSourceHost.Meta>,
-    ): Pair<List<JsSourceHost.Meta>, Int> {
+    fun dedupePlugins(
+        plugins: List<PluginStore.Meta>,
+    ): Pair<List<PluginStore.Meta>, Int> {
         val seen = HashSet<String>()
-        val kept = mutableListOf<JsSourceHost.Meta>()
+        val kept = mutableListOf<PluginStore.Meta>()
         var dropped = 0
-        for (meta in scripts.sortedBy { it.priority }) {
+        for (meta in plugins.sortedBy { it.priority }) {
             val key = meta.name.trim().ifBlank { meta.id }
             if (seen.add(key)) kept += meta else dropped++
         }
@@ -111,45 +109,30 @@ object OnlineResolve {
         max: Int = MAX_ATTEMPTS,
     ): List<ResolveAttempt> = attempts.take(max.coerceAtLeast(0))
 
-    fun lxSourceOf(sourceId: String): String? = when (sourceId) {
-        SourceIds.QQ -> "tx"
-        SourceIds.NETEASE -> "wy"
-        SourceIds.KUGOU -> "kg"
-        SourceIds.KUWO -> "kw"
-        else -> null
-    }
-
-    fun sourceIdOfLx(lx: String): String? = when (lx) {
-        "tx" -> SourceIds.QQ
-        "wy" -> SourceIds.NETEASE
-        "kg" -> SourceIds.KUGOU
-        "kw" -> SourceIds.KUWO
-        else -> null
-    }
-
     /**
-     * 生成尝试计划：主候选在前，其余平台候选按时长接近度排序；
-     * 同一候选内脚本按用户优先级。精确尝试全部排完后，才是脚本自搜兜底。
+     * 生成尝试计划：主候选在前，其余候选按时长接近度排序。
+     * 精确尝试只来自 MusicFree 搜索命中（mfScriptId 指向的插件
+     * getMediaSource 原始 item）；旧队列里四源候选无精确尝试，
+     * 靠全部可用插件的自搜兜底。旧 LX 记录（supported=false）
+     * 与未声明 getMediaSource 的插件不进计划。
      */
     fun plan(
         result: OnlineSearch.Result,
-        scripts: List<JsSourceHost.Meta>,
+        plugins: List<PluginStore.Meta>,
         excludedKeys: Set<String> = emptySet(),
-    ): List<ResolveAttempt> = planDetailed(result, scripts, excludedKeys).attempts
+    ): List<ResolveAttempt> = planDetailed(result, plugins, excludedKeys).attempts
 
     fun planDetailed(
         result: OnlineSearch.Result,
-        scripts: List<JsSourceHost.Meta>,
+        plugins: List<PluginStore.Meta>,
         excludedKeys: Set<String> = emptySet(),
         healthRecords: Map<String, ScriptHealth.Record> = ScriptHealthStore.records(),
         nowMs: Long = System.currentTimeMillis(),
     ): Plan {
-        val (dedupedScripts, deduped) = dedupeScripts(
-            scripts.filter { it.enabled && it.content.isNotBlank() },
+        val (dedupedPlugins, deduped) = dedupePlugins(
+            plugins.filter { it.usable && "musicUrl" in it.actions },
         )
-        // 1.4.15：不再按脚本整体排序，尝试按「脚本+平台」健康档位跨平台
-        // 交错排（见 orderExact），安妮[kw] 这类成功组合直接进第一批。
-        val enabled = dedupedScripts
+        val enabled = dedupedPlugins
         if (enabled.isEmpty()) return Plan(emptyList(), 0, deduped)
 
         val mainDur = result.durationMs
@@ -167,81 +150,41 @@ object OnlineResolve {
 
         val exact = mutableListOf<ResolveAttempt>()
         for ((candIndex, cand) in candidates.withIndex()) {
-            // MusicFree 精确候选：搜索命中 item 直接 getMediaSource 进竞速
-            if (cand.mfScriptId.isNotBlank()) {
-                val meta = enabled.firstOrNull {
-                    it.id == cand.mfScriptId && it.protocol == MusicFreeHost.PROTOCOL
-                }
-                val key = meta?.sources?.firstOrNull()
-                if (meta != null && key != null && key !in meta.disabledPlatforms) {
-                    exact += ResolveAttempt(
-                        scriptId = meta.id,
-                        scriptName = meta.name,
-                        scriptContent = meta.content,
-                        lxSource = key,
-                        songmid = cand.songId,
-                        platformLabel = meta.name,
-                        priority = meta.priority,
-                        candidateIndex = candIndex,
-                        declaredMaxQuality = PlayQuality.declaredMax(meta.qualitys[key]),
-                        protocol = MusicFreeHost.PROTOCOL,
-                        mfItemJson = cand.mfItemJson,
-                    )
-                }
-                continue
-            }
-            val lx = lxSourceOf(cand.source) ?: continue
-            // Candidate.songmid 实际装的是各平台 SourceHit.extra，语义并不一致：
-            // QQ= songmid、酷狗=FileHash 可直接给脚本；网易 extra 为空、酷我 extra
-            // 是封面路径，这两家必须用 songId（网易 id / 酷我 rid），否则脚本拿到错 ID。
-            val platformId = when (lx) {
-                "wy", "kw" -> cand.songId.ifBlank { cand.songmid }
-                else -> cand.songmid.ifBlank { cand.songId }
-            }
-            for (meta in enabled) {
-                if (meta.protocol != "lx") continue
-                if (lx !in meta.sources) continue
-                // 平台开关：手动/自动关闭的平台不参与竞速
-                if (lx in meta.disabledPlatforms) continue
-                exact += ResolveAttempt(
-                    scriptId = meta.id,
-                    scriptName = meta.name,
-                    scriptContent = meta.content,
-                    lxSource = lx,
-                    songmid = platformId,
-                    platformLabel = labelOfLx(lx),
-                    priority = meta.priority,
-                    candidateIndex = candIndex,
-                    declaredMaxQuality = PlayQuality.declaredMax(meta.qualitys[lx]),
-                )
-            }
+            if (cand.mfScriptId.isBlank()) continue
+            val meta = enabled.firstOrNull { it.id == cand.mfScriptId } ?: continue
+            val key = meta.sources.firstOrNull() ?: continue
+            if (key in meta.disabledPlatforms) continue
+            exact += ResolveAttempt(
+                pluginId = meta.id,
+                pluginName = meta.name,
+                sourceKey = key,
+                itemId = cand.songId,
+                platformLabel = meta.name,
+                priority = meta.priority,
+                candidateIndex = candIndex,
+                declaredMaxQuality = PlayQuality.declaredMax(meta.qualitys[key]),
+                mfItemJson = cand.mfItemJson,
+            )
         }
 
-        // 兜底只保留「该脚本在该平台没有精确尝试」的自搜：tx/wy/kg/kw 精确
-        // 已试过时再排空 id 兜底纯属浪费批次与总预算（1.4.12）。mg/bili/joox
-        // 等无精确候选的平台、或脚本没声明精确平台时，自搜兜底才有意义。
-        val exactKeys = exact.map { it.scriptId to it.lxSource }.toSet()
+        // 兜底自搜：精确已试过的插件不再排自搜（纯属浪费批次与预算）；
+        // 其余可用插件各一路自搜，旧四源候选也靠这条路播放。
+        val exactPluginIds = exact.map { it.pluginId }.toSet()
         val fallback = mutableListOf<ResolveAttempt>()
         for (meta in enabled) {
-            for (lx in meta.sources) {
-                if (lx in meta.disabledPlatforms) continue
-                if ((meta.id to lx) in exactKeys) continue
-                // MusicFree 兜底：插件自搜（search+getMediaSource），与 LX 自搜同排
-                val isMf = meta.protocol == MusicFreeHost.PROTOCOL
-                if (isMf && "musicUrl" !in meta.actions) continue
-                fallback += ResolveAttempt(
-                    scriptId = meta.id,
-                    scriptName = meta.name,
-                    scriptContent = meta.content,
-                    lxSource = lx,
-                    songmid = "",
-                    platformLabel = if (isMf) meta.name else labelOfLx(lx),
-                    fallbackSearch = true,
-                    priority = meta.priority,
-                    declaredMaxQuality = PlayQuality.declaredMax(meta.qualitys[lx]),
-                    protocol = meta.protocol,
-                )
-            }
+            if (meta.id in exactPluginIds) continue
+            val key = meta.sources.firstOrNull() ?: continue
+            if (key in meta.disabledPlatforms) continue
+            fallback += ResolveAttempt(
+                pluginId = meta.id,
+                pluginName = meta.name,
+                sourceKey = key,
+                itemId = "",
+                platformLabel = meta.name,
+                fallbackSearch = true,
+                priority = meta.priority,
+                declaredMaxQuality = PlayQuality.declaredMax(meta.qualitys[key]),
+            )
         }
 
         val all = (orderExact(exact, healthRecords, nowMs) +
@@ -252,10 +195,10 @@ object OnlineResolve {
     }
 
     /**
-     * 精确尝试排序（纯函数，1.4.15）：先按「脚本+平台」健康档位
+     * 精确尝试排序（纯函数，1.4.15）：先按「插件+平台」健康档位
      * （近期成功组合最前、连续失败组合最后），同档内跨候选平台交错
-     * （每平台按脚本 priority 排，轮流取一路），保证前几批就覆盖不同
-     * 平台。旧计划平台分块：所有脚本的 tx 试完才轮到 kw/wy，40s 预算
+     * （每平台按插件 priority 排，轮流取一路），保证前几批就覆盖不同
+     * 平台。旧计划平台分块：所有插件的 tx 试完才轮到 kw/wy，40s 预算
      * 耗在死平台上，安妮[kw]/杰翔[wy] 成功组合根本轮不到。
      */
     fun orderExact(
@@ -265,7 +208,7 @@ object OnlineResolve {
     ): List<ResolveAttempt> {
         if (attempts.size <= 1) return attempts
         val byTier = attempts.groupBy {
-            ScriptHealth.tierFor(healthRecords, it.scriptName, it.lxSource, nowMs)
+            ScriptHealth.tierFor(healthRecords, it.pluginName, it.sourceKey, nowMs)
         }
         val out = mutableListOf<ResolveAttempt>()
         for (tier in byTier.keys.sorted()) {
@@ -290,7 +233,7 @@ object OnlineResolve {
 
     /**
      * 兜底自搜排序（纯函数）：仍排在精确之后；内部按组合健康档位，
-     * 同档按脚本 priority、平台名交错，避免同一脚本的多个自搜占满一批。
+     * 同档按插件 priority、平台名交错，避免同一插件的多个自搜占满一批。
      */
     fun orderFallback(
         attempts: List<ResolveAttempt>,
@@ -300,13 +243,11 @@ object OnlineResolve {
         if (attempts.size <= 1) return attempts
         return attempts.sortedWith(
             compareBy<ResolveAttempt> {
-                ScriptHealth.tierFor(healthRecords, it.scriptName, it.lxSource, nowMs)
-            }.thenBy { it.priority }.thenBy { it.lxSource },
+                ScriptHealth.tierFor(healthRecords, it.pluginName, it.sourceKey, nowMs)
+            }.thenBy { it.priority }.thenBy { it.sourceKey },
         )
     }
 
-    private fun labelOfLx(lx: String): String =
-        sourceIdOfLx(lx)?.let { SourceRegistry.labelOf(it) }?.ifBlank { lx } ?: lx
 
     /**
      * 滑动窗口竞速：同时 [window] 路并发，一路结束立即补下一路，首个成功即返回并取消同批其余；
@@ -314,12 +255,12 @@ object OnlineResolve {
      * [attempt] 抛异常/返回 null 都算失败，不中断整批。
      *
      * 硬超时（1.4.14）：每路尝试放独立作用域 async，批次等待用
-     * withTimeoutOrNull 封顶——脚本同步阻塞时协程取消打不断，旧写法
+     * withTimeoutOrNull 封顶——插件同步阻塞时协程取消打不断，旧写法
      * withTimeoutOrNull 包 attempt 会等阻塞结束（一路实测 92s）。现在
      * 超时即记失败（[onAttemptTimeout]）进下一批，后台阻塞线程不管；
      * 整轮再套 [budgetMs] 总预算硬上限，超时直接返回 null。
      * [onAttemptTimeout] 只在给足 [timeoutMs] 仍未完成时回调（预算截断
-     * 的半截尝试不算脚本超时，不记健康）。
+     * 的半截尝试不算插件超时，不记健康）。
      *
      * 高音质短等（播放音质选择）：[holdWindowMs] > 0 时，首个成功结果
      * 若 [shouldHold] 判定值得等更高档（入参为当前最佳结果与尚未完成/
@@ -345,8 +286,8 @@ object OnlineResolve {
         val batchSize = window.coerceAtLeast(1)
         val deadlineNs = System.nanoTime() + budgetMs * 1_000_000L
         // 滑动窗口（替代分批）：一路结束/超时立即补下一路，窗口与 JS 闸门
-        // 预留名额对齐（4），头部音源先真正执行；旧分批要等整批最慢的
-        // 一路（12s）才开下一批，慢脚本占满窗口、预算耗在排队上。
+        // 预留名额对齐（4），头部插件先真正执行；旧分批要等整批最慢的
+        // 一路（12s）才开下一批，慢插件占满窗口、预算耗在排队上。
         val winner = withTimeoutOrNull(budgetMs) {
             var best: Pair<ResolveAttempt, T>? = null
             var holdDeadlineNs: Long? = null

@@ -1,10 +1,9 @@
 package com.mucar.player.data.online
 
 /**
- * 下载音质档位（LX 协议 quality key，纯逻辑可单测）。
+ * 下载音质档位（MuMusic 内部档位 key，纯逻辑可单测；调用插件时映射为 MusicFree quality）。
  *
- * LX 官方 qualitys 常见取值：128k / 192k / 320k / flac / flac24bit / ape。
- * 脚本 inited 时按平台源声明支持列表；未声明（旧导入脚本）按全档位尝试，
+ * 档位取值：128k / 192k / 320k / flac / flac24bit。MusicFree 插件按全档位尝试，
  * 解析失败自动降档（flac24bit -> flac -> 320k -> 192k -> 128k），
  * 保证选了高音质也不会下不下来，只是实际档位可能低于所选（清单记录实际档位）。
  */
@@ -34,8 +33,8 @@ object DownloadQuality {
     }
 
     /**
-     * 汇总所有启用脚本声明的音质（并集，按档位高低排序）。
-     * 没有任何脚本声明时返回全档位（旧脚本未记录 qualitys，尝试时降档兜底）。
+     * 汇总所有启用插件声明的音质（并集，按档位高低排序）。
+     * 没有任何插件声明时返回全档位（旧插件未记录 qualitys，尝试时降档兜底）。
      */
     fun available(declared: Collection<List<String>>): List<String> {
         val union = declared.flatten().map { it.trim().lowercase() }.toSet()

@@ -568,7 +568,7 @@ fun NowPlayingScreen(
                         else "睡眠定时"
                     ) { showSleepDialog = true }
                     HorizontalDivider()
-                    item("在线设置 / 音源") { onOpenOnlineSettings() }
+                    item("在线设置 / 插件") { onOpenOnlineSettings() }
                 }
 
         }

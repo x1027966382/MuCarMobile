@@ -52,7 +52,7 @@ data class SourceHit(
     /** 3.4.18：平台专辑 id（QQ albummid / 网易 albumId），用于查专辑信息 */
     val albumId: String = "",
     val score: Int = 0,
-    /** MusicFree 插件命中：脚本 id + 原始 item JSON（getMediaSource 原样回传） */
+    /** MusicFree 插件命中：插件 id + 原始 item JSON（getMediaSource 原样回传） */
     val mfScriptId: String = "",
     val mfItemJson: String = "",
 )
@@ -88,15 +88,6 @@ interface OnlineSource {
     /** 返回统一结构的评论页；平台不支持评论时返回 null */
     suspend fun comments(hit: SourceHit, page: Int, pageSize: Int): QqStore.CommentPage?
 
-    // ---------- 3.4.19：网络关键词搜索（对齐 LX musicSearch） ----------
-
-    /**
-     * 按关键词搜索网络歌曲（对齐 LX 各平台 musicSearch）。
-     * [keyword] 搜索词；[page] 页码（从 1 开始）；[limit] 每页条数。
-     * 返回匹配的多个结果（不像 [search] 只返回单个最佳匹配）。
-     * 默认返回空列表（平台未实现），由上层降级。
-     */
-    open suspend fun keywordSearch(keyword: String, page: Int = 1, limit: Int = 20): List<SourceHit> = emptyList()
 
     // ---------- 3.4.18：歌手 / 专辑 信息（默认降级，平台按需实现） ----------
 

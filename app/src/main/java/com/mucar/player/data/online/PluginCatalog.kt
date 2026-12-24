@@ -1,0 +1,447 @@
+package com.mucar.player.data.online
+
+import com.mucar.player.data.AppLog
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * MusicFree 插件目录类能力：榜单 / 推荐歌单 / 专辑·歌手·歌单详情 /
+ * 评论 / 导入单曲·歌单 / 搜索专辑·歌手·歌单。
+ *
+ * 协议形状按 MusicFree 插件约定宽容解析（字段名多别名、数组或
+ * {isEnd,data/musicList} 两种包裹都认），单个插件失败只返回空，
+ * 不影响其它插件与播放主路径。解析器均为纯函数，可单测；
+ * item 原始 JSON 全程保留，详情/取链时原样回传插件。
+ */
+object PluginCatalog {
+
+    private const val TAG = "插件目录"
+    private const val CALL_TIMEOUT_MS = 20_000L
+
+    enum class Kind { TOPLIST, PLAYLIST, ALBUM, ARTIST }
+
+    /** 目录条目（榜单/歌单/专辑/歌手），itemJson 回传插件取详情。 */
+    data class Entry(
+        val kind: Kind,
+        val pluginId: String,
+        val pluginName: String,
+        val id: String,
+        val title: String,
+        val subtitle: String = "",
+        val coverUrl: String? = null,
+        val description: String = "",
+        val itemJson: String = "",
+    )
+
+    data class Group(val title: String, val entries: List<Entry>)
+
+    /** 推荐歌单标签，itemJson 回传 getRecommendPlaylistsByTag。 */
+    data class Tag(val id: String, val title: String, val itemJson: String = "")
+
+    data class TagGroup(val title: String, val tags: List<Tag>)
+
+    /**
+     * 详情页数据：歌曲列表（榜单/歌单/专辑/歌手作品）与子条目
+     * （歌手专辑列表等）二选一或并存，isEnd 表示没有下一页。
+     */
+    data class Detail(
+        val title: String = "",
+        val subtitle: String = "",
+        val coverUrl: String? = null,
+        val description: String = "",
+        val songs: List<OnlineSearch.Result> = emptyList(),
+        val entries: List<Entry> = emptyList(),
+        val isEnd: Boolean = true,
+    )
+
+    data class CommentPage(
+        val comments: List<QqStore.CommentItem> = emptyList(),
+        val isEnd: Boolean = true,
+    )
+
+    /** 启用且声明了 [action] 的插件（按优先级）。 */
+    fun pluginsWith(action: String): List<PluginStore.Meta> =
+        if (!com.mucar.player.data.Prefs.pluginEnabled) emptyList()
+        else PluginStore.usablePlugins().filter {
+            action in it.actions &&
+                it.sources.any { key -> key !in it.disabledPlatforms }
+        }
+
+    fun pluginById(id: String): PluginStore.Meta? =
+        PluginStore.usablePlugins().firstOrNull { it.id == id }
+
+    // ---------- 纯解析 ----------
+
+    private fun JSONObject.str(vararg keys: String): String =
+        keys.firstNotNullOfOrNull { k ->
+            opt(k)?.takeIf { it !== JSONObject.NULL }?.toString()
+                ?.takeIf { it.isNotBlank() }
+        }.orEmpty()
+
+    private fun coverOf(o: JSONObject): String? =
+        o.str("artwork", "coverImg", "cover", "picUrl", "avatar", "img")
+            .replace("http://", "https://")
+            .takeIf { it.startsWith("http") }
+
+    private fun entryOf(meta: PluginStore.Meta, kind: Kind, o: JSONObject): Entry? {
+        val title = o.str("title", "name")
+        if (title.isBlank()) return null
+        val subtitle = o.str("artist", "singer", "author", "creator", "description")
+        return Entry(
+            kind = kind,
+            pluginId = meta.id,
+            pluginName = meta.name,
+            id = o.str("id"),
+            title = title,
+            subtitle = subtitle,
+            coverUrl = coverOf(o),
+            description = o.str("description", "desc"),
+            itemJson = o.toString(),
+        )
+    }
+
+    private fun dataArray(text: String, vararg keys: String): JSONArray {
+        val t = text.trim()
+        if (t.startsWith("[")) return runCatching { JSONArray(t) }.getOrDefault(JSONArray())
+        val o = runCatching { JSONObject(t) }.getOrNull() ?: return JSONArray()
+        for (k in keys) o.optJSONArray(k)?.let { return it }
+        return JSONArray()
+    }
+
+    private fun isEndOf(text: String, itemCount: Int): Boolean {
+        val o = runCatching { JSONObject(text.trim()) }.getOrNull() ?: return true
+        if (o.has("isEnd")) return o.optBoolean("isEnd", true)
+        return itemCount == 0
+    }
+
+    /** getTopLists：分组数组 [{title,data:[榜单...]}]，也兼容平铺数组。 */
+    fun parseTopLists(meta: PluginStore.Meta, text: String): List<Group> {
+        val arr = dataArray(text, "data")
+        val groups = mutableListOf<Group>()
+        val flat = mutableListOf<Entry>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val inner = o.optJSONArray("data")
+            if (inner != null) {
+                val entries = (0 until inner.length()).mapNotNull { j ->
+                    inner.optJSONObject(j)?.let { entryOf(meta, Kind.TOPLIST, it) }
+                }
+                if (entries.isNotEmpty()) {
+                    groups += Group(o.str("title", "name").ifBlank { meta.name }, entries)
+                }
+            } else {
+                entryOf(meta, Kind.TOPLIST, o)?.let { flat += it }
+            }
+        }
+        if (flat.isNotEmpty()) groups.add(0, Group(meta.name, flat))
+        return groups
+    }
+
+    /** getRecommendPlaylistTags：{pinned:[标签], data:[{title,data:[标签]}]}。 */
+    fun parseRecommendTags(text: String): List<TagGroup> {
+        val o = runCatching { JSONObject(text.trim()) }.getOrNull()
+            ?: return emptyList()
+        fun tagsOf(arr: JSONArray?): List<Tag> {
+            if (arr == null) return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                val t = arr.optJSONObject(i) ?: return@mapNotNull null
+                val title = t.str("title", "name")
+                if (title.isBlank()) null
+                else Tag(t.str("id"), title, t.toString())
+            }
+        }
+        val groups = mutableListOf<TagGroup>()
+        tagsOf(o.optJSONArray("pinned")).takeIf { it.isNotEmpty() }
+            ?.let { groups += TagGroup("常用", it) }
+        val data = o.optJSONArray("data")
+        if (data != null) {
+            for (i in 0 until data.length()) {
+                val g = data.optJSONObject(i) ?: continue
+                val tags = tagsOf(g.optJSONArray("data"))
+                if (tags.isNotEmpty()) {
+                    groups += TagGroup(g.str("title", "name").ifBlank { "分类" }, tags)
+                }
+            }
+        }
+        return groups
+    }
+
+    /** 推荐歌单 / 搜索专辑·歌手·歌单：{isEnd,data:[条目]} 或数组。 */
+    fun parseEntries(
+        meta: PluginStore.Meta,
+        kind: Kind,
+        text: String,
+    ): Pair<List<Entry>, Boolean> {
+        val arr = dataArray(text, "data", "musicList")
+        val entries = (0 until arr.length()).mapNotNull { i ->
+            arr.optJSONObject(i)?.let { entryOf(meta, kind, it) }
+        }
+        return entries to isEndOf(text, entries.size)
+    }
+
+    /** 单个 musicItem → 可播放的搜索结果（原始 item JSON 保留）。 */
+    fun resultOf(meta: PluginStore.Meta, item: JSONObject): OnlineSearch.Result? {
+        val hit = MusicFreeHost.parseHits(JSONArray().put(item).toString())
+            .firstOrNull() ?: return null
+        return OnlineSearch.Result(
+            source = "mf:" + meta.id,
+            sourceLabel = meta.name,
+            songId = hit.id,
+            songmid = "",
+            title = hit.title,
+            artist = hit.artist,
+            album = hit.album,
+            durationMs = hit.durationMs,
+            coverUrl = hit.coverUrl,
+            artistId = item.str("artistId"),
+            albumId = item.str("albumId"),
+            mfScriptId = meta.id,
+            mfItemJson = hit.itemJson,
+        )
+    }
+
+    private fun songsOf(meta: PluginStore.Meta, arr: JSONArray?): List<OnlineSearch.Result> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            arr.optJSONObject(i)?.let { resultOf(meta, it) }
+        }
+    }
+
+    /**
+     * 详情解析（榜单/歌单/专辑/歌手作品共用）：
+     * {isEnd, musicList, albumList?, sheetList?, albumItem/artistItem/
+     * sheetItem/topListItem}，也兼容直接数组（按歌曲列表）。
+     */
+    fun parseDetail(meta: PluginStore.Meta, kind: Kind, text: String): Detail {
+        val t = text.trim()
+        if (t.startsWith("[")) {
+            val songs = songsOf(meta, runCatching { JSONArray(t) }.getOrNull())
+            return Detail(songs = songs, isEnd = true)
+        }
+        val o = runCatching { JSONObject(t) }.getOrNull() ?: return Detail()
+        val info = o.optJSONObject("albumItem") ?: o.optJSONObject("artistItem")
+            ?: o.optJSONObject("sheetItem") ?: o.optJSONObject("topListItem")
+            ?: o.optJSONObject("playlistItem")
+        val songs = songsOf(meta, o.optJSONArray("musicList") ?: o.optJSONArray("data"))
+        val entries = mutableListOf<Entry>()
+        o.optJSONArray("albumList")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { entryOf(meta, Kind.ALBUM, it) }
+                    ?.let { entries += it }
+            }
+        }
+        o.optJSONArray("sheetList")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { entryOf(meta, Kind.PLAYLIST, it) }
+                    ?.let { entries += it }
+            }
+        }
+        return Detail(
+            title = info?.str("title", "name").orEmpty(),
+            subtitle = info?.str("artist", "singer", "author", "creator").orEmpty(),
+            coverUrl = info?.let { coverOf(it) },
+            description = info?.str("description", "desc").orEmpty(),
+            songs = songs,
+            entries = entries,
+            isEnd = isEndOf(text, songs.size + entries.size),
+        )
+    }
+
+    /** getMusicComments：{isEnd,data:[{id,nickName,avatar,comment,like,createAt}]}。 */
+    fun parseComments(meta: PluginStore.Meta, text: String): CommentPage {
+        val arr = dataArray(text, "data", "comments")
+        val out = mutableListOf<QqStore.CommentItem>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val content = o.str("comment", "content", "text")
+            if (content.isBlank()) continue
+            val rawTime = o.optLong("createAt", o.optLong("time", 0L))
+            val timeSec = when {
+                rawTime <= 0 -> 0L
+                rawTime > 10_000_000_000L -> rawTime / 1000
+                else -> rawTime
+            }
+            val reply = o.optJSONObject("reply") ?: o.optJSONObject("replied")
+            out += QqStore.CommentItem(
+                id = o.str("id").ifBlank { "mf-$i" },
+                nick = o.str("nickName", "nickname", "name", "userName")
+                    .ifBlank { "匿名" },
+                avatarUrl = coverOf(o),
+                content = content,
+                likeCount = o.optInt("like", o.optInt("likeCount", 0)),
+                timeSec = timeSec,
+                isHot = o.optBoolean("isHot", false),
+                replyTo = reply?.str("nickName", "nickname", "name")
+                    ?.takeIf { it.isNotBlank() },
+                platform = meta.name,
+            )
+        }
+        return CommentPage(out, isEndOf(text, out.size))
+    }
+
+    /** importMusicItem 返回单个 musicItem 对象。 */
+    fun parseImportedMusic(meta: PluginStore.Meta, text: String): OnlineSearch.Result? {
+        val o = runCatching { JSONObject(text.trim()) }.getOrNull() ?: return null
+        // 个别插件包一层 {data:{...}}
+        val item = o.optJSONObject("data") ?: o
+        return resultOf(meta, item)
+    }
+
+    /** importPlaylist 返回 musicItem 数组（或 {musicList:[...]}）。 */
+    fun parseImportedPlaylist(
+        meta: PluginStore.Meta,
+        text: String,
+    ): List<OnlineSearch.Result> {
+        val arr = dataArray(text, "musicList", "data")
+        return songsOf(meta, arr)
+    }
+
+    // ---------- 插件调用 ----------
+
+    private suspend fun call(
+        meta: PluginStore.Meta,
+        method: String,
+        args: JSONArray,
+    ): String? {
+        val raw = withTimeoutOrNull(CALL_TIMEOUT_MS) {
+            runCatching { MusicFreeHost.callPlugin(meta, method, args) }.getOrNull()
+        }
+        val text = raw?.text
+        if (text == null) {
+            AppLog.w(TAG, "$method 失败 ${meta.name}: ${raw?.note ?: "超时"}")
+        }
+        return text
+    }
+
+    private fun itemArg(itemJson: String): JSONObject =
+        runCatching { JSONObject(itemJson) }.getOrDefault(JSONObject())
+
+    suspend fun topLists(meta: PluginStore.Meta): List<Group> =
+        call(meta, "getTopLists", JSONArray())
+            ?.let { parseTopLists(meta, it) } ?: emptyList()
+
+    suspend fun topListDetail(
+        meta: PluginStore.Meta,
+        entry: Entry,
+        page: Int = 1,
+    ): Detail = call(
+        meta, "getTopListDetail",
+        JSONArray().put(itemArg(entry.itemJson)).put(page),
+    )?.let { parseDetail(meta, Kind.TOPLIST, it) } ?: Detail()
+
+    suspend fun recommendTags(meta: PluginStore.Meta): List<TagGroup> =
+        call(meta, "getRecommendPlaylistTags", JSONArray())
+            ?.let { parseRecommendTags(it) } ?: emptyList()
+
+    suspend fun recommendPlaylists(
+        meta: PluginStore.Meta,
+        tag: Tag,
+        page: Int = 1,
+    ): Pair<List<Entry>, Boolean> = call(
+        meta, "getRecommendPlaylistsByTag",
+        JSONArray().put(itemArg(tag.itemJson)).put(page),
+    )?.let { parseEntries(meta, Kind.PLAYLIST, it) } ?: (emptyList<Entry>() to true)
+
+    suspend fun albumInfo(
+        meta: PluginStore.Meta,
+        entry: Entry,
+        page: Int = 1,
+    ): Detail = call(
+        meta, "getAlbumInfo",
+        JSONArray().put(itemArg(entry.itemJson)).put(page),
+    )?.let { parseDetail(meta, Kind.ALBUM, it) } ?: Detail()
+
+    /** 歌手作品：type=music 歌曲 / album 专辑。 */
+    suspend fun artistWorks(
+        meta: PluginStore.Meta,
+        entry: Entry,
+        page: Int = 1,
+        type: String = "music",
+    ): Detail = call(
+        meta, "getArtistWorks",
+        JSONArray().put(itemArg(entry.itemJson)).put(page).put(type),
+    )?.let { parseDetail(meta, Kind.ARTIST, it) } ?: Detail()
+
+    suspend fun playlistInfo(
+        meta: PluginStore.Meta,
+        entry: Entry,
+        page: Int = 1,
+    ): Detail = call(
+        meta, "getPlaylistInfo",
+        JSONArray().put(itemArg(entry.itemJson)).put(page),
+    )?.let { parseDetail(meta, Kind.PLAYLIST, it) } ?: Detail()
+
+    /** 按条目类型分发详情调用。 */
+    suspend fun detail(meta: PluginStore.Meta, entry: Entry, page: Int = 1): Detail =
+        when (entry.kind) {
+            Kind.TOPLIST -> topListDetail(meta, entry, page)
+            Kind.PLAYLIST -> playlistInfo(meta, entry, page)
+            Kind.ALBUM -> albumInfo(meta, entry, page)
+            Kind.ARTIST -> artistWorks(meta, entry, page)
+        }
+
+    /**
+     * 搜索专辑/歌手/歌单（type=album/artist/sheet）：所有声明 search
+     * 的插件并发，结果合并（条目自带插件归属，详情回原插件）。
+     */
+    suspend fun searchEntries(
+        keyword: String,
+        type: String,
+        page: Int = 1,
+    ): List<Entry> {
+        if (keyword.isBlank()) return emptyList()
+        val kind = when (type) {
+            "album" -> Kind.ALBUM
+            "artist" -> Kind.ARTIST
+            else -> Kind.PLAYLIST
+        }
+        val plugins = pluginsWith("search")
+        if (plugins.isEmpty()) return emptyList()
+        return coroutineScope {
+            plugins.map { meta ->
+                async {
+                    call(
+                        meta, "search",
+                        JSONArray().put(keyword).put(page).put(type),
+                    )?.let { parseEntries(meta, kind, it).first }
+                        ?: emptyList()
+                }
+            }.awaitAll().flatten()
+        }
+    }
+
+    /** 插件评论：musicItem 原样回传，page 从 1 起。 */
+    suspend fun comments(
+        meta: PluginStore.Meta,
+        itemJson: String,
+        page: Int = 1,
+    ): CommentPage = call(
+        meta, "getMusicComments",
+        JSONArray().put(itemArg(itemJson)).put(page),
+    )?.let { parseComments(meta, it) } ?: CommentPage()
+
+    /** 导入单曲：依次试声明 importMusicItem 的插件，首个成功返回。 */
+    suspend fun importMusic(url: String): OnlineSearch.Result? {
+        for (meta in pluginsWith("importMusicItem")) {
+            val text = call(meta, "importMusicItem", JSONArray().put(url.trim()))
+                ?: continue
+            parseImportedMusic(meta, text)?.let { return it }
+        }
+        return null
+    }
+
+    /** 导入歌单：依次试声明 importPlaylist 的插件，首个非空返回。 */
+    suspend fun importPlaylist(url: String): List<OnlineSearch.Result> {
+        for (meta in pluginsWith("importPlaylist")) {
+            val text = call(meta, "importPlaylist", JSONArray().put(url.trim()))
+                ?: continue
+            val songs = parseImportedPlaylist(meta, text)
+            if (songs.isNotEmpty()) return songs
+        }
+        return emptyList()
+    }
+}

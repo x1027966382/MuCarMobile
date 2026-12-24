@@ -82,7 +82,7 @@ object PlayerHolder {
     /**
      * 主/次播放器共用的 MediaSourceFactory：
      * - mumusic-online:// 引用在 loader 线程懒解析成真实直链（单飞+缓存，见 OnlineUrlCache）；
-     * - http 直链注入脚本登记的 Referer/UA 头；
+     * - http 直链注入插件登记的 Referer/UA 头；
      * - 本地文件原样放行。
      */
     fun mediaSourceFactory(context: Context): DefaultMediaSourceFactory {

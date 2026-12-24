@@ -235,6 +235,32 @@ fun MainViewModel.addToPlaylist(playlistName: String, song: Song) {
     }
 }
 
+/** 发现页详情/导入歌单保存为本地歌单：在线曲目先登记目录再合并 id。 */
+fun MainViewModel.addOnlineResultsToPlaylist(
+    name: String,
+    results: List<com.mucar.player.data.online.OnlineSearch.Result>,
+) {
+    if (name.isBlank() || results.isEmpty()) return
+    val songs = results.map {
+        com.mucar.player.data.online.OnlineTrackRef.fromResult(it).toSong()
+    }
+    com.mucar.player.data.online.OnlineTrackStore.rememberAll(songs)
+    _onlineSongs.value = com.mucar.player.data.online.OnlineTrackStore.load()
+    viewModelScope.launch {
+        val cur = _playlists.value.toMutableList()
+        val idx = cur.indexOfFirst { it.name == name.trim() }
+        val ids = songs.map { it.id }
+        if (idx < 0) {
+            cur += Playlist(name.trim(), ids.distinct())
+        } else {
+            val p = cur[idx]
+            cur[idx] = p.copy(songIds = (p.songIds + ids).distinct())
+        }
+        PlaylistStore.savePlaylists(cur)
+        _playlists.value = cur
+    }
+}
+
 fun MainViewModel.removeFromPlaylist(playlistName: String, songId: Long) {
     viewModelScope.launch {
         val cur = _playlists.value.toMutableList()

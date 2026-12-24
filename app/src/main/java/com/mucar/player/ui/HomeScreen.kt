@@ -163,6 +163,7 @@ fun HomeScreen(
     weatherEnabled: Boolean = true,
     subsonicServers: List<com.mucar.player.data.subsonic.SubsonicServer> = emptyList(),
     onOpenSubsonic: (Long) -> Unit = { _ -> },
+    onOpenDiscover: (com.mucar.player.data.online.PluginCatalog.Entry?) -> Unit = {},
     favorites: Set<Long> = emptySet(),
     onPlayNext: (Song) -> Unit = {},
     onToggleFavorite: (Song) -> Unit = {},
@@ -199,12 +200,16 @@ fun HomeScreen(
         when {
             !hasPermission -> add(HomeBlock.Fixed("permission"))
             loading && !hasSongs -> add(HomeBlock.Fixed("skeleton"))
-            !hasSongs -> add(HomeBlock.Fixed("empty"))
+            !hasSongs -> {
+                add(HomeBlock.Fixed("empty"))
+                add(HomeBlock.Fixed("discover"))
+            }
             else -> {
                 if (SessionResume.shouldShowContinue(continueSession != null, isPlaying)) {
                     add(HomeBlock.Fixed("continue"))
                 }
                 add(HomeBlock.Fixed("categories"))
+                add(HomeBlock.Fixed("discover"))
                 if (subsonicServers.isNotEmpty()) add(HomeBlock.Fixed("subsonic"))
                 add(HomeBlock.Fixed("edit"))
                 HomeSections.visibleSections(sectionEntries).forEach { section ->
@@ -287,6 +292,10 @@ fun HomeScreen(
                                 servers = subsonicServers,
                                 onClick = { onOpenSubsonic(it) },
                             )
+                        }
+                        "discover" -> Column {
+                            Spacer(Modifier.height(16.dp))
+                            DiscoverHomeCard(onOpenDiscover = onOpenDiscover)
                         }
                         "edit" -> EditSectionsRow(onClick = { showCustomize = true })
                         else -> Unit

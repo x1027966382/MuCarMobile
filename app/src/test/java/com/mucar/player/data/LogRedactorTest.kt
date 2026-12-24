@@ -11,7 +11,7 @@ class LogRedactorTest {
     @Test
     fun urlQuerySecretsRedacted() {
         val out = LogRedactor.redact(
-            "脚本请求 https://api.example.cn/music?key=abc123&quality=320k&token=xyz789 -> HTTP 200",
+            "插件请求 https://api.example.cn/music?key=abc123&quality=320k&token=xyz789 -> HTTP 200",
         )
         assertTrue(out.contains("key=***"))
         assertTrue(out.contains("token=***"))
@@ -65,7 +65,7 @@ class LogRedactorTest {
     fun normalTextNotHarmed() {
         // 歌名/歌手/路径/普通 key 单词不应被改
         val lines = listOf(
-            "竞速命中 晴天 -> 安妮独家音源[kw] 838ms",
+            "竞速命中 晴天 -> 安妮独家插件[kw] 838ms",
             "播放 /storage/emulated/0/Music/周杰伦 - 晴天.flac",
             "the key to my heart - 某歌手",
             "monkey=banana 不是敏感键",
@@ -77,7 +77,7 @@ class LogRedactorTest {
 
     @Test
     fun chineseContextMixed() {
-        val out = LogRedactor.redact("音源测试失败：密钥=abc123 已失效，歌曲《不得不爱》")
+        val out = LogRedactor.redact("插件测试失败：密钥=abc123 已失效，歌曲《不得不爱》")
         assertTrue(out.contains("密钥=***"))
         assertTrue(out.contains("《不得不爱》"))
         assertFalse(out.contains("abc123"))

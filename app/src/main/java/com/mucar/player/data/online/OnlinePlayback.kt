@@ -6,25 +6,10 @@ import com.mucar.player.data.Prefs
 import com.mucar.player.data.Song
 
 /**
- * 3.4.17：在线播放。
- *
- * 用户自用、无风险诉求下，让 MuCar 能播放在线直链。
- *
- * 原理：本地歌曲先由内置四平台补全出各平台曲目 id（hitIds），
- * 再用 LX 自定义源脚本的 musicUrl 把这些 id 解析成在线播放直链，
- * 交给 Media3 播放。脚本的 source 与本地 hitIds 的平台键一一对应：
- *   qq→tx、ne→wy、kg→kg、kw→kw
- *
- * 诚实边界：
- * - 直链会过期，属临时播放，不写入队列快照、不做「恢复上次播放」。
- * - 需用户在设置里导入并启用 LX 音源脚本。
- * - 脚本可能内置搜索（给 songmid 就自己解析）；若没命中平台 id，
- *   也能直接给 title/artist 让脚本自行搜索，但成功率取决于脚本。
- */
-/**
- * 在线直链 HTTP 头登记表。LX 脚本 musicUrl 可能返回 {url, headers:{Referer,User-Agent}}，
- * 部分直链缺 Referer/UA 会 403。播放前按 url 登记，PlayerHolder 的 ResolvingDataSource
- * 加载时按 uri 取出注入请求头。播放结束即清理，避免残留。
+ * 在线直链 HTTP 头登记表。插件 getMediaSource 可能返回
+ * {url, headers:{Referer,User-Agent}}，部分直链缺 Referer/UA 会 403。
+ * 播放前按 url 登记，PlayerHolder 的 ResolvingDataSource 加载时
+ * 按 uri 取出注入请求头。播放结束即清理，避免残留。
  */
 object OnlineHeaders {
     private val map = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
@@ -36,95 +21,60 @@ object OnlineHeaders {
 
     fun get(url: String): Map<String, String> = map[url] ?: emptyMap()
 
-    /** 兼容带 query 的同源匹配：按去 query 的 base 也存一份，取时先精确后 base */
     fun clear(url: String) { map.remove(url) }
 }
 
+/**
+ * 本地歌曲在线播放：MusicFree 插件按优先级自搜（search + getMediaSource）
+ * 解析直链，第一个成功胜出。直链会过期，属临时播放，不写入队列快照、
+ * 不做「恢复上次播放」。失败落账与竞速路径同一套自动关闭分类/阈值。
+ */
 object OnlinePlayback {
 
     private const val TAG = "在线播放"
 
     /** 取在线播放直链；失败返回 null */
     suspend fun resolveUrl(context: Context, song: Song): String? {
-        if (!Prefs.jsSourceEnabled) return null
-        val scripts = JsSourceHost.all().filter { it.enabled && it.content.isNotBlank() && it.protocol == "lx" }
-        if (scripts.isEmpty()) return null
+        if (!Prefs.pluginEnabled) return null
+        val plugins = PluginStore.usablePlugins()
+            .filter { "musicUrl" in it.actions }
+        if (plugins.isEmpty()) return null
 
-        // 自动关闭落账收集（与竞速路径同一套分类/阈值，见 ScriptAutoDisable）
-        val autoFailures = mutableListOf<ScriptAutoDisable.Failure>()
-        fun settle(winner: JsSourceHost.Meta?, winnerLx: String?) {
+        val failures = mutableListOf<ScriptAutoDisable.Failure>()
+        fun settle(winner: PluginStore.Meta?, winnerSource: String?) {
             ScriptAutoDisableStore.settle(
-                failures = autoFailures,
+                failures = failures,
                 hasWinner = winner != null,
                 songKey = "${song.title}|${song.artist}",
-                winnerScriptId = winner?.id,
-                winnerLx = winnerLx,
+                winnerPluginId = winner?.id,
+                winnerSource = winnerSource,
             )
         }
 
-        // 1) 优先用已缓存的平台 id 精确取链（命中率高）
-        val cache = runCatching { OnlineStore.cached(context, song.id) }.getOrNull()
-        val hitIds = cache?.hitIds ?: emptyMap()
-
-        for (meta in scripts) {
-            val declared = meta.sources
-            if (declared.isEmpty()) continue
-            // 对脚本声明的每个 source，看本地有没有对应平台 id
-            for (sid in declared) {
-                if (sid in meta.disabledPlatforms) continue
-                val mid = when (sid) {
-                    "tx" -> hitIds["qq"]
-                    "wy" -> hitIds["ne"]
-                    "kg" -> hitIds["kg"]
-                    "kw" -> hitIds["kw"]
-                    else -> null
-                }
-                if (mid.isNullOrBlank()) continue
-                val r = JsSourceHost.resolveMusicUrl(
-                    meta.content, sid, mid, song.title, song.artist, song.album,
-                    quality = Prefs.playQuality, priority = true,
-                )
-                val url = extractUrl(r.text)
-                if (url != null) {
-                    AppLog.i(TAG, "命中 ${song.title} -> ${meta.name}[$sid] ${url.substringBefore('?')}")
-                    settle(meta, sid)
-                    return url
-                }
-                autoFailures += ScriptAutoDisable.Failure(
-                    meta.id, meta.name, sid,
-                    ScriptAutoDisable.classify(r.note.ifBlank { "无直链" }),
-                )
+        for (meta in plugins) {
+            val key = meta.sources.firstOrNull() ?: continue
+            if (key in meta.disabledPlatforms) continue
+            val r = MusicFreeHost.getMediaSource(
+                meta, "", song.title, song.artist,
+                quality = Prefs.playQuality, priority = true,
+            )
+            val url = extractUrl(r.text)
+            if (url != null) {
+                OnlineHeaders.put(url, extractHeaders(r.text))
+                AppLog.i(TAG, "命中 ${song.title} -> ${meta.name} ${url.substringBefore('?')}")
+                settle(meta, key)
+                return url
             }
-        }
-
-        // 2) 兜底：把 songmid 留空，让脚本自行搜索
-        for (meta in scripts) {
-            val declared = meta.sources
-            if (declared.isEmpty()) continue
-            for (sid in declared) {
-                if (sid in meta.disabledPlatforms) continue
-                val r = JsSourceHost.resolveMusicUrl(
-                    meta.content, sid, "", song.title, song.artist, song.album,
-                    quality = Prefs.playQuality, priority = true,
-                )
-                val url = extractUrl(r.text)
-                if (url != null) {
-                    AppLog.i(TAG, "兜底命中 ${song.title} -> ${meta.name}[$sid] ${url.substringBefore('?')}")
-                    settle(meta, sid)
-                    return url
-                }
-                autoFailures += ScriptAutoDisable.Failure(
-                    meta.id, meta.name, sid,
-                    ScriptAutoDisable.classify(r.note.ifBlank { "无直链" }),
-                )
-            }
+            failures += ScriptAutoDisable.Failure(
+                meta.id, meta.name, key,
+                ScriptAutoDisable.classify(r.note.ifBlank { "无直链" }),
+            )
         }
         settle(null, null)
         return null
     }
 
-
-    /** 从脚本 musicUrl 返回里提取 HTTP 请求头（部分直链需 Referer/UA 才能播） */
+    /** 从插件返回里提取 HTTP 请求头（部分直链需 Referer/UA 才能播） */
     fun extractHeaders(raw: String?): Map<String, String> {
         if (raw.isNullOrBlank()) return emptyMap()
         val t = raw.trim()
@@ -137,7 +87,8 @@ object OnlinePlayback {
             out
         }.getOrDefault(emptyMap())
     }
-    /** 从脚本返回里提取可播放直链；脚本可能返回 {url:...} JSON 或纯字符串 */
+
+    /** 从插件返回里提取可播放直链；可能返回 {url:...} JSON 或纯字符串 */
     fun extractUrl(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         val t = raw.trim()

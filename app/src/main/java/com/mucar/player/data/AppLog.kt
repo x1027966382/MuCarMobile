@@ -118,8 +118,8 @@ object AppLog {
     fun snapshot(): List<String> = memory.toList()
 
     private val ONLINE_KEYWORDS = listOf(
-        "在线", "JS音源", "JS 音源", "竞速", "脚本请求", "直链",
-        "网络搜索", "音源测试", "musicUrl",
+        "在线", "插件", "MusicFree 插件", "竞速", "插件请求", "直链", "JS音源", "脚本请求",
+        "网络搜索", "插件测试", "musicUrl",
     )
     private val ERROR_KEYWORDS = listOf(
         "ERROR", "WARN", "异常", "失败", "超时",
@@ -133,12 +133,12 @@ object AppLog {
     private val HTTP_CODE = Regex("-> HTTP (\\d+)")
 
     /**
-     * 脚本请求行是否算错误档噪音（纯函数，1.4.15）：请求行是 W 级别，
+     * 插件请求行是否算错误档噪音（纯函数，1.4.15）：请求行是 W 级别，
      * 错误档此前被它刷满（3721 行里 3486 行）。正常响应（2xx/3xx）
      * 排除；HTTP >=400 或 0（网络失败）保留。在线播放档不受影响。
      */
     fun isScriptRequestNoise(line: String): Boolean {
-        if (!line.contains("脚本请求")) return false
+        if (!line.contains("插件请求") && !line.contains("脚本请求")) return false
         val code = HTTP_CODE.find(line)?.groupValues?.get(1)?.toIntOrNull()
             ?: return false
         return code in 1..399
@@ -218,8 +218,8 @@ object AppLog {
 
     /**
      * 彻底清除全部调试日志（1.4.15）：debug 目录 + 崩溃文件 +
-     * 分享导出的 cache 日志文件 + 内存缓冲。旧日志可能含音源密钥
-     * 明文，用户停用脚本后靠这个清干净。清除后不写任何新行，
+     * 分享导出的 cache 日志文件 + 内存缓冲。旧日志可能含插件密钥
+     * 明文，用户停用插件后靠这个清干净。清除后不写任何新行，
      * 新日志从空开始。@Synchronized 与 append 同锁，避免删一半又写入。
      */
     @Synchronized

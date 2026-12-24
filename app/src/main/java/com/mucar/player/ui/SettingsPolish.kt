@@ -95,7 +95,7 @@ object SettingsValues {
 
 /**
  * 统一重置覆盖的设置分区。重置只恢复偏好开关/数值，绝不删数据：
- * 歌曲、歌单、收藏、下载、服务器、JS 脚本、缓存、音效自定义档案都不动。
+ * 歌曲、歌单、收藏、下载、服务器、插件、缓存、音效自定义档案都不动。
  * 默认值与 Prefs 各属性的默认值保持一致，改默认时两边一起改。
  */
 enum class SettingsResetSection(val title: String) {

@@ -155,53 +155,6 @@ object QqStore {
         return null to "failed"
     }
 
-    // ---------- 3.4.19：网络关键词搜索（对齐 LX tx/musicSearch） ----------
-
-    /** QQ 关键词搜索，返回多个结果（不做本地匹配打分），供网络搜索页使用 */
-    suspend fun keywordSearch(keyword: String, page: Int = 1, limit: Int = 20): List<SourceHit> {
-        if (keyword.isBlank() || !Prefs.onlineEnabled) return emptyList()
-        val (body, _) = searchBody(keyword)
-        if (body.isNullOrBlank()) return emptyList()
-        return runCatching {
-            val arr = JSONObject(body).optJSONObject("data")?.optJSONObject("song")?.optJSONArray("list")
-                ?: return emptyList()
-            val results = mutableListOf<SourceHit>()
-            for (i in 0 until minOf(arr.length(), limit)) {
-                val o = arr.optJSONObject(i) ?: continue
-                val singers = o.optJSONArray("singer")
-                val names = StringBuilder()
-                var singerMid = ""
-                if (singers != null) {
-                    for (j in 0 until singers.length()) {
-                        if (j > 0) names.append("、")
-                        val so = singers.optJSONObject(j)
-                        names.append(so?.optString("name").orEmpty())
-                        if (singerMid.isBlank()) singerMid = so?.optString("mid").orEmpty()
-                    }
-                }
-                val albumMid = o.optStringOrNull("albummid") ?: ""
-                results.add(
-                    SourceHit(
-                        source = SourceIds.QQ,
-                        label = "QQ音乐",
-                        id = o.optLong("songid", 0L).toString(),
-                        title = OnlineStore.htmlDecode(o.optString("songname", "")).orEmpty(),
-                        artist = OnlineStore.htmlDecode(names.toString()).orEmpty(),
-                        album = OnlineStore.htmlDecode(o.optStringOrNull("albumname")),
-                        durationMs = o.optLong("interval", 0L) * 1000L,
-                        publishTime = o.optLong("pubtime", 0L) * 1000L,
-                        coverUrl = if (albumMid.isNotBlank())
-                            "https://y.gtimg.cn/music/photo_new/T002R300x300M000$albumMid.jpg" else null,
-                        extra = o.optString("songmid", ""),
-                        extra2 = albumMid,
-                        artistId = singerMid,
-                        albumId = albumMid,
-                    ),
-                )
-            }
-            results
-        }.getOrDefault(emptyList())
-    }
 
     /** 给单次搜索返回的候选打分，返回「最佳候选 + 分数」。 */
     private fun scoreCandidates(

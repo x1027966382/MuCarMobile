@@ -340,7 +340,7 @@ fun SongDetailSheet(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            if (!online?.hitAlbumId.isNullOrBlank() && Prefs.jsSourceEnabled) {
+            if (!online?.hitAlbumId.isNullOrBlank() && Prefs.pluginEnabled) {
                 Surface(
                     shape = RoundedCornerShape(Dimens.RadiusPill),
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),

@@ -116,11 +116,11 @@ class PlayQualityTest {
     }
 
     private fun attempt(id: String, declared: String?) =
-        ResolveAttempt(id, id, "//", "kw", id, "酷我", declaredMaxQuality = declared)
+        ResolveAttempt(id, id, "mf:kw", id, "酷我", declaredMaxQuality = declared)
 
     private fun resolved(id: String, tier: String?) = ResolvedOnline(
         url = "https://example.com/$id", platformLabel = "酷我",
-        scriptName = id, attemptKey = id, quality = "320k", actualQuality = tier,
+        pluginName = id, attemptKey = id, quality = "320k", actualQuality = tier,
     )
 
     @Test
@@ -134,10 +134,10 @@ class PlayQualityTest {
                 PlayQuality.shouldHold("320k", r.actualQuality, pending.map { it.declaredMaxQuality })
             },
         ) { a ->
-            if (a.scriptId == "high") delay(300)
-            resolved(a.scriptId, if (a.scriptId == "high") "flac" else "128k")
+            if (a.pluginId == "high") delay(300)
+            resolved(a.pluginId, if (a.pluginId == "high") "flac" else "128k")
         }
-        assertEquals("high", winner?.first?.scriptId)
+        assertEquals("high", winner?.first?.pluginId)
     }
 
     @Test
@@ -152,11 +152,11 @@ class PlayQualityTest {
                 PlayQuality.shouldHold("320k", r.actualQuality, pending.map { it.declaredMaxQuality })
             },
         ) { a ->
-            if (a.scriptId == "slow") delay(5_000)
-            resolved(a.scriptId, if (a.scriptId == "slow") "flac" else "128k")
+            if (a.pluginId == "slow") delay(5_000)
+            resolved(a.pluginId, if (a.pluginId == "slow") "flac" else "128k")
         }
-        assertEquals("low", winner?.first?.scriptId)
-        // 短等窗口封顶，不等慢脚本跑完
+        assertEquals("low", winner?.first?.pluginId)
+        // 短等窗口封顶，不等慢插件跑完
         assertTrue(System.currentTimeMillis() - started < 3_000)
     }
 
@@ -172,10 +172,10 @@ class PlayQualityTest {
                 PlayQuality.shouldHold("320k", r.actualQuality, pending.map { it.declaredMaxQuality })
             },
         ) { a ->
-            if (a.scriptId == "slow") delay(5_000)
-            resolved(a.scriptId, if (a.scriptId == "slow") "flac" else "320k")
+            if (a.pluginId == "slow") delay(5_000)
+            resolved(a.pluginId, if (a.pluginId == "slow") "flac" else "320k")
         }
-        assertEquals("ok", winner?.first?.scriptId)
+        assertEquals("ok", winner?.first?.pluginId)
         assertTrue(System.currentTimeMillis() - started < 2_000)
     }
 }

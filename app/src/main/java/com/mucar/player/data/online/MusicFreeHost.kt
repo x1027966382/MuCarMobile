@@ -16,16 +16,16 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * MusicFree 插件兼容宿主（双协议并存，LX 不变）。
+ * MusicFree 插件宿主（唯一在线插件协议）。
  *
- * 只借鉴 maotoumao/MusicFree 的插件协议（AGPL，不抄代码）：插件是
- * CommonJS 模块，module.exports 导出 platform/search/getMediaSource/
- * getLyric 等方法；宿主注入 require（axios/crypto-js/qs/dayjs/he/
- * big-integer 轻量模拟，cheerio 等重库明确报错）、env.userVariables。
+ * 借鉴 maotoumao/MusicFree（AGPL-3.0）的插件协议，未复制其代码：
+ * 插件是 CommonJS 模块，module.exports 导出 platform/search/
+ * getMediaSource/getLyric/getTopLists 等方法；宿主注入 require
+ * （axios/crypto-js/qs/dayjs/he/big-integer 轻量模拟，cheerio 等
+ * 重库明确报错）、env.userVariables。插件由用户自行导入。
  *
- * 与 LX 共用同一 QuickJS 实例闸门与同步 HTTP 层（JsSourceHost），
- * 每次调用独立实例、超时放弃等待、close 等 evaluate 真正结束，
- * 沿用 1.4.15 闪退修复的线程模型。
+ * QuickJS 实例闸门与同步 HTTP 层在 PluginStore，每次调用独立实例、
+ * 超时放弃等待、close 等 evaluate 真正结束（1.4.15 闪退修复模型）。
  */
 object MusicFreeHost {
 
@@ -43,8 +43,8 @@ object MusicFreeHost {
         val itemJson: String,
     )
 
-    /** 音质映射：LX 档位 <-> MusicFree quality。 */
-    fun mfQuality(lxQuality: String): String = when (DownloadQuality.normalize(lxQuality)) {
+    /** 音质映射：MuMusic 档位 key <-> MusicFree quality。 */
+    fun mfQuality(quality: String): String = when (DownloadQuality.normalize(quality)) {
         "128k" -> "low"
         "192k" -> "standard"
         "320k" -> "high"
@@ -53,7 +53,7 @@ object MusicFreeHost {
         else -> "high"
     }
 
-    fun lxQuality(mfQuality: String): String = when (mfQuality.lowercase()) {
+    fun qualityTier(mfQuality: String): String = when (mfQuality.lowercase()) {
         "low" -> "128k"
         "standard" -> "192k"
         "high" -> "320k"
@@ -61,16 +61,16 @@ object MusicFreeHost {
         else -> DownloadQuality.DEFAULT
     }
 
-    /** 平台源 key：与 LX 平台键区分，开关/健康/自动关闭共用同一套机制。 */
+    /** 来源键 mf:<platform>：开关/健康/自动关闭共用同一套机制。 */
     fun sourceKey(platform: String): String = "mf:" + platform.ifBlank { "unknown" }
 
     // ---------- 初始化（导入校验） ----------
 
-    suspend fun initialize(content: String): JsSourceHost.InitResult =
+    suspend fun initialize(content: String): PluginStore.InitResult =
         withContext(Dispatchers.IO) {
             val raw = callRaw(content, "__mfMeta", JSONArray(), emptyMap(), priority = false)
             if (raw.text == null) {
-                return@withContext JsSourceHost.InitResult(
+                return@withContext PluginStore.InitResult(
                     false, "未命名插件", "", "", "",
                     emptyList(), emptyList(),
                     error = "MusicFree 插件初始化失败：${raw.note}",
@@ -78,7 +78,7 @@ object MusicFreeHost {
                 )
             }
             val o = runCatching { JSONObject(raw.text) }.getOrNull()
-                ?: return@withContext JsSourceHost.InitResult(
+                ?: return@withContext PluginStore.InitResult(
                     false, "未命名插件", "", "", "", emptyList(), emptyList(),
                     error = "MusicFree 插件未导出有效对象（module.exports）",
                     protocol = PROTOCOL,
@@ -88,7 +88,7 @@ object MusicFreeHost {
                 (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
             } ?: emptyList()
             if (platform.isBlank() || ("search" !in methods && "getMediaSource" !in methods)) {
-                return@withContext JsSourceHost.InitResult(
+                return@withContext PluginStore.InitResult(
                     false, platform.ifBlank { "未命名插件" }, o.optString("version"),
                     o.optString("author"), o.optString("description"),
                     emptyList(), emptyList(),
@@ -104,10 +104,8 @@ object MusicFreeHost {
                 if ("getLyric" in methods) add("lyric")
                 addAll(methods)
             }.distinct()
-            val userVarKeys = o.optJSONArray("userVariables")?.let { arr ->
-                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-            } ?: emptyList()
-            JsSourceHost.InitResult(
+            val userVariables = parseUserVariables(o.optJSONArray("userVariables"))
+            PluginStore.InitResult(
                 ok = true,
                 name = platform,
                 version = o.optString("version"),
@@ -117,18 +115,50 @@ object MusicFreeHost {
                 actions = actions,
                 qualitys = mapOf(key to listOf("128k", "192k", "320k", "flac", "flac24bit")),
                 protocol = PROTOCOL,
-                userVariableKeys = userVarKeys,
+                userVariables = userVariables,
             )
         }
+
+    /** 解析 userVariables 定义（字符串或 {key,name,hint} 对象两种写法）。 */
+    fun parseUserVariables(arr: JSONArray?): List<PluginStore.UserVariable> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i)
+            if (obj != null) {
+                val key = obj.optString("key").takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                PluginStore.UserVariable(
+                    key = key,
+                    name = obj.optString("name"),
+                    hint = obj.optString("hint"),
+                )
+            } else {
+                arr.optString(i).takeIf { it.isNotBlank() }
+                    ?.let { PluginStore.UserVariable(it) }
+            }
+        }.distinctBy { it.key }
+    }
+
+    /**
+     * 通用插件方法调用（榜单/推荐/详情/评论/导入等目录类能力共用）：
+     * 返回插件返回值的 JSON 文本，失败 text=null 且 note 说明原因。
+     */
+    suspend fun callPlugin(
+        meta: PluginStore.Meta,
+        method: String,
+        args: JSONArray,
+        priority: Boolean = false,
+    ): PluginStore.FetchResult = callRaw(meta.content, method, args, meta.userVars, priority)
 
     // ---------- 搜索 / 取链 / 歌词 ----------
 
     suspend fun search(
-        meta: JsSourceHost.Meta,
+        meta: PluginStore.Meta,
         keyword: String,
         page: Int = 1,
+        type: String = "music",
     ): List<Hit> = withContext(Dispatchers.IO) {
-        val args = JSONArray().put(keyword).put(page).put("music")
+        val args = JSONArray().put(keyword).put(page).put(type)
         val raw = callRaw(meta.content, "search", args, meta.userVars, priority = false)
         val text = raw.text ?: run {
             AppLog.w(TAG, "插件搜索失败 ${meta.name}: ${raw.note}")
@@ -172,17 +202,17 @@ object MusicFreeHost {
 
     /**
      * getMediaSource 取链。返回 FetchResult.text = {url,headers} JSON，
-     * 与 LX musicUrl 返回同形，竞速探活/extractUrl 直接复用。
+     * 竞速探活/extractUrl 直接复用。
      * [itemJson] 为空时先 search 标题+歌手取最佳匹配再取链（兜底自搜）。
      */
     suspend fun getMediaSource(
-        meta: JsSourceHost.Meta,
+        meta: PluginStore.Meta,
         itemJson: String,
         title: String,
         artist: String,
-        lxQuality: String,
+        quality: String,
         priority: Boolean = false,
-    ): JsSourceHost.FetchResult = withContext(Dispatchers.IO) {
+    ): PluginStore.FetchResult = withContext(Dispatchers.IO) {
         var item = itemJson
         if (item.isBlank()) {
             val hits = search(meta, "$title $artist".trim())
@@ -190,15 +220,15 @@ object MusicFreeHost {
                 OnlineStore.normalize(OnlineStore.cleanTitle(it.title, it.artist)) ==
                     OnlineStore.normalize(OnlineStore.cleanTitle(title, artist))
             } ?: hits.firstOrNull()
-                ?: return@withContext JsSourceHost.FetchResult(null, "MusicFree 插件自搜无结果")
+                ?: return@withContext PluginStore.FetchResult(null, "MusicFree 插件自搜无结果")
             item = best.itemJson
         }
         val itemObj = runCatching { JSONObject(item) }.getOrDefault(JSONObject())
-        val args = JSONArray().put(itemObj).put(mfQuality(lxQuality))
+        val args = JSONArray().put(itemObj).put(mfQuality(quality))
         val raw = callRaw(meta.content, "getMediaSource", args, meta.userVars, priority)
         val text = raw.text ?: return@withContext raw
         val url = OnlinePlayback.extractUrl(text)
-            ?: return@withContext JsSourceHost.FetchResult(null, "MusicFree 插件无直链")
+            ?: return@withContext PluginStore.FetchResult(null, "MusicFree 插件无直链")
         // 归一成 {url,headers}，headers 里 userAgent 映射成 User-Agent
         val o = runCatching { JSONObject(text) }.getOrNull()
         val headers = JSONObject()
@@ -207,7 +237,7 @@ object MusicFreeHost {
         }
         o?.optString("userAgent")?.takeIf { it.isNotBlank() }
             ?.let { headers.put("User-Agent", it) }
-        JsSourceHost.FetchResult(
+        PluginStore.FetchResult(
             JSONObject().put("url", url).put("headers", headers).toString(),
             "MusicFree 插件",
         )
@@ -215,16 +245,16 @@ object MusicFreeHost {
 
     /** getLyric：返回 LRC 文本（rawLrc），无则 null。 */
     suspend fun getLyric(
-        meta: JsSourceHost.Meta,
+        meta: PluginStore.Meta,
         title: String,
         artist: String,
         album: String,
-    ): JsSourceHost.FetchResult = withContext(Dispatchers.IO) {
+    ): PluginStore.FetchResult = withContext(Dispatchers.IO) {
         val hits = search(meta, "$title $artist".trim())
         val best = hits.firstOrNull {
             OnlineStore.normalize(OnlineStore.cleanTitle(it.title, it.artist)) ==
                 OnlineStore.normalize(OnlineStore.cleanTitle(title, artist))
-        } ?: return@withContext JsSourceHost.FetchResult(null, "MusicFree 插件自搜无匹配")
+        } ?: return@withContext PluginStore.FetchResult(null, "MusicFree 插件自搜无匹配")
         val itemObj = runCatching { JSONObject(best.itemJson) }.getOrDefault(JSONObject())
         val raw = callRaw(
             meta.content, "getLyric", JSONArray().put(itemObj), meta.userVars, false,
@@ -234,15 +264,15 @@ object MusicFreeHost {
             val o = JSONObject(text)
             o.optString("rawLrc").ifBlank { o.optString("lyric") }
         }.getOrDefault(text.takeIf { it.contains("[") }.orEmpty())
-        if (lrc.isBlank()) JsSourceHost.FetchResult(null, "MusicFree 插件无歌词")
-        else JsSourceHost.FetchResult(lrc, "MusicFree 插件")
+        if (lrc.isBlank()) PluginStore.FetchResult(null, "MusicFree 插件无歌词")
+        else PluginStore.FetchResult(lrc, "MusicFree 插件")
     }
 
     // ---------- 引擎调用 ----------
 
     /**
      * 跑一遍插件并调用方法，返回 JSON 字符串结果。
-     * 与 LX callAction 同闸门/同超时/同放弃等待语义。
+     * 闸门/超时/放弃等待语义见 PluginStore。
      */
     private suspend fun callRaw(
         content: String,
@@ -250,23 +280,23 @@ object MusicFreeHost {
         args: JSONArray,
         userVars: Map<String, String>,
         priority: Boolean,
-    ): JsSourceHost.FetchResult = withContext(Dispatchers.IO) {
-        val gateWait = if (priority) JsSourceHost.GATE_WAIT_PRIORITY_MS
-            else JsSourceHost.GATE_WAIT_MS
-        if (!JsSourceHost.instanceGate.acquire(gateWait, priority)) {
+    ): PluginStore.FetchResult = withContext(Dispatchers.IO) {
+        val gateWait = if (priority) PluginStore.GATE_WAIT_PRIORITY_MS
+            else PluginStore.GATE_WAIT_MS
+        if (!PluginStore.instanceGate.acquire(gateWait, priority)) {
             AppLog.w(TAG, "$method JS 引擎繁忙，跳过")
-            return@withContext JsSourceHost.FetchResult(null, "JS 引擎繁忙")
+            return@withContext PluginStore.FetchResult(null, "JS 引擎繁忙")
         }
         val qjs = runCatching { QuickJs.create(Dispatchers.IO) }.getOrNull()
         if (qjs == null) {
-            JsSourceHost.instanceGate.release(priority)
-            return@withContext JsSourceHost.FetchResult(null, "JS 引擎不可用")
+            PluginStore.instanceGate.release(priority)
+            return@withContext PluginStore.FetchResult(null, "JS 引擎不可用")
         }
         val outcome = AbandonableEval.run(
-            timeoutMs = JsSourceHost.SCRIPT_TIMEOUT_MS,
+            timeoutMs = PluginStore.SCRIPT_TIMEOUT_MS,
             cleanup = {
                 runCatching { qjs.close() }
-                JsSourceHost.instanceGate.release(priority)
+                PluginStore.instanceGate.release(priority)
             },
         ) {
             installHost(qjs)
@@ -288,21 +318,21 @@ object MusicFreeHost {
                 "musicfree-call.js",
             )
             if (raw.isNullOrBlank() || raw == "null" || raw == "undefined") {
-                JsSourceHost.FetchResult(null, "MusicFree 插件无返回")
+                PluginStore.FetchResult(null, "MusicFree 插件无返回")
             } else {
-                JsSourceHost.FetchResult(raw, "MusicFree 插件")
+                PluginStore.FetchResult(raw, "MusicFree 插件")
             }
         }
         when (outcome) {
             is AbandonableEval.Outcome.Completed -> outcome.value
             is AbandonableEval.Outcome.TimedOut -> {
                 AppLog.w(TAG, "$method 超时，后台实例自然收尾")
-                JsSourceHost.FetchResult(null, "JS 音源超时")
+                PluginStore.FetchResult(null, "插件超时")
             }
             is AbandonableEval.Outcome.Failed -> {
                 val msg = outcome.error.message?.take(200) ?: "未知"
                 AppLog.w(TAG, "$method 异常: $msg")
-                JsSourceHost.FetchResult(null, "JS 音源异常: $msg")
+                PluginStore.FetchResult(null, "插件异常: $msg")
             }
         }
     }
@@ -310,7 +340,7 @@ object MusicFreeHost {
     private fun installHost(qjs: QuickJs) {
         qjs.function("__mfHttp") { args ->
             val reqJson = args.getOrNull(0) as? String ?: "{}"
-            val resp = JsSourceHost.httpRequest(reqJson)
+            val resp = PluginStore.httpRequest(reqJson)
             JSONObject()
                 .put("statusCode", resp.statusCode)
                 .put("body", resp.body)
@@ -323,8 +353,8 @@ object MusicFreeHost {
         qjs.function("__mfLog") { args ->
             val line = args.getOrNull(0) as? String
             if (line != null) {
-                while (JsSourceHost.lastConsole.size >= 20) JsSourceHost.lastConsole.poll()
-                JsSourceHost.lastConsole.offer(line)
+                while (PluginStore.lastConsole.size >= 20) PluginStore.lastConsole.poll()
+                PluginStore.lastConsole.offer(line)
             }
             null
         }
@@ -796,7 +826,9 @@ object MusicFreeHost {
       .filter(function(m){ return typeof p[m]==='function'; });
     var uv=[];
     if(Array.isArray(p.userVariables)) uv=p.userVariables.map(function(v){
-      return typeof v==='string'?v:(v&&v.key)||''; }).filter(Boolean);
+      return typeof v==='string'?{key:v,name:'',hint:''}:
+        {key:(v&&v.key)||'',name:(v&&v.name)||'',hint:(v&&v.hint)||''};
+    }).filter(function(v){ return !!v.key; });
     return JSON.stringify({ platform:p.platform||'', version:p.version||'',
       author:p.author||'', description:p.description||'',
       srcUrl:p.srcUrl||'', primaryKey:p.primaryKey||'',
@@ -815,21 +847,17 @@ object MusicFreeHost {
 """.trimIndent()
 }
 
-/** 脚本协议识别（纯函数）：LX 标记优先，其次 MusicFree CommonJS。 */
+/** 插件协议识别（纯函数）：只认 MusicFree；LX 标记单独识别用于拒绝提示。 */
 object ScriptProtocol {
     fun detect(content: String): String {
-        val lxMarkers = listOf(
-            "globalThis.lx", "lx.on(", "lx.send(", "EVENT_NAMES",
-            "@name", "inited",
-        )
-        val mfMarkers = listOf("module.exports", "exports.")
-        val hasLx = lxMarkers.any { it in content } &&
-            ("globalThis.lx" in content || "lx.on(" in content || "lx.send(" in content)
-        val hasMf = mfMarkers.any { it in content }
+        val hasLx = "globalThis.lx" in content || "lx.on(" in content ||
+            "lx.send(" in content
+        val hasMf = "module.exports" in content || "exports." in content
         return when {
+            hasMf && !hasLx -> MusicFreeHost.PROTOCOL
             hasLx -> "lx"
             hasMf -> MusicFreeHost.PROTOCOL
-            else -> "lx"
+            else -> "unknown"
         }
     }
 }

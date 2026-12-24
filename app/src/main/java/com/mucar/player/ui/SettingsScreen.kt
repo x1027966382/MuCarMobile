@@ -50,7 +50,7 @@ import com.mucar.player.ui.theme.hyperOsTopSafe
 
 /**
  * 设置页入口：六个一级分类 + 搜索。
- * 除 JS 音源脚本管理外不再嵌套子页；锁屏/通知、在线补全、权限/备份/关于
+ * 除 MusicFree 插件管理外不再嵌套子页；锁屏/通知、在线补全、权限/备份/关于
  * 都在所属分类页内分区展示。系统返回与顶栏返回共用同一 pop。
  */
 @Composable
@@ -77,19 +77,19 @@ fun SettingsScreen(
     val ctx = LocalContext.current
     // 搜索结果当前值用：玻璃/JS 开关不在 SettingsState 里，每次重组直读。
     val glassEnabled = com.mucar.player.ui.glass.GlassConfig.enabled(ctx)
-    val jsEnabled = com.mucar.player.data.Prefs.jsSourceEnabled
+    val jsEnabled = com.mucar.player.data.Prefs.pluginEnabled
     val versionName = remember(ctx) {
         runCatching {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
         }.getOrNull() ?: ""
     }
 
-    // 搜索跳转：JS 音源先经媒体库入栈，返回路径才自然。
+    // 搜索跳转：MusicFree 插件先经媒体库入栈，返回路径才自然。
     val navigateToEntry: (SettingsSearch.Entry) -> Unit = { entry ->
         highlightAnchor = entry.anchor
         searchQuery = ""
         var next = stack
-        if (entry.page == SettingsPage.JsSource) {
+        if (entry.page == SettingsPage.Plugins) {
             next = SettingsNav.push(next, SettingsPage.Library)
         }
         updateStack(SettingsNav.push(next, entry.page))
@@ -233,7 +233,7 @@ fun SettingsScreen(
                         NavRow(
                             Icons.Rounded.LibraryMusic,
                             "媒体库与在线",
-                            "扫描 · 在线补全 · JS 音源 · 曲库健康",
+                            "扫描 · 在线补全 · MusicFree 插件 · 曲库健康",
                         ) {
                             updateStack(
                                 SettingsNav.push(stack, SettingsPage.Library),
@@ -270,13 +270,13 @@ fun SettingsScreen(
                 SettingsPage.Library -> SettingsLibrarySection(
                     state,
                     events,
-                    onOpenJsSource = {
+                    onOpenPlugins = {
                         updateStack(
-                            SettingsNav.push(stack, SettingsPage.JsSource),
+                            SettingsNav.push(stack, SettingsPage.Plugins),
                         )
                     },
                 )
-                SettingsPage.JsSource -> JsSourceSection(cardColor = card)
+                SettingsPage.Plugins -> PluginsSection(cardColor = card)
                 SettingsPage.Network -> SettingsNetworkSection(state, events)
                 SettingsPage.Data -> {
                     SettingsDiagnosticsSection(events)

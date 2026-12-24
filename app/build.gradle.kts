@@ -15,8 +15,8 @@ android {
         applicationId = "com.mucar.player.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = 47
-        versionName = "1.4.22"
+        versionCode = 48
+        versionName = "1.4.23"
     }
 
     // 固定签名：密钥文件由 CI 从 ci-keystore.p12.b64（加密的 PKCS12，可公开）
@@ -106,7 +106,7 @@ dependencies {
     // 液态玻璃（真 AGSL 折射/色散/边缘高光），Apache-2.0，AndroidX Compose，AGSL 需 API 33+
     implementation("io.github.fletchmckee.liquid:liquid:0.3.1")
 
-    // LX 自定义音源脚本宿主（QuickJS 引擎）。
+    // MusicFree 插件宿主（QuickJS 引擎）。
     // 1.4.10 换 dokar3 quickjs-kt：旧 taoweiji 绑定从不推进 Promise 任务，
     // async 脚本的 musicUrl 必然超时（在线歌曲能搜到播不了）。
     // 版本锁定 1.0.5：其 Kotlin 元数据 2.3，AGP 内置 Kotlin 2.2 可读；
@@ -114,4 +114,6 @@ dependencies {
     implementation("io.github.dokar3:quickjs-kt:1.0.5")
 
     testImplementation("junit:junit:4.13.2")
+    // 插件目录/订阅清单解析是 org.json 纯函数，单测需要真实现（android.jar 是 stub）
+    testImplementation("org.json:json:20240303")
 }

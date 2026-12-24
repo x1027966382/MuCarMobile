@@ -26,9 +26,9 @@ class HomeLogicTest {
     @Test
     fun dailyAndSurpriseSaltsAreIndependent() {
         val counts = mapOf(1L to 9, 2L to 5, 3L to 3)
-        val base = Recommendations.computeHome(library, counts, listOf(1L, 2L), setOf(3L), dailySalt = 0, surpriseSalt = 0)
-        val surpriseRefreshed = Recommendations.computeHome(library, counts, listOf(1L, 2L), setOf(3L), dailySalt = 0, surpriseSalt = 1)
-        val dailyRefreshed = Recommendations.computeHome(library, counts, listOf(1L, 2L), setOf(3L), dailySalt = 1, surpriseSalt = 0)
+        val base = Recommendations.computeHome(library, playCounts = counts, recentIds = listOf(1L, 2L), favorites = setOf(3L), dailySalt = 0, surpriseSalt = 0)
+        val surpriseRefreshed = Recommendations.computeHome(library, playCounts = counts, recentIds = listOf(1L, 2L), favorites = setOf(3L), dailySalt = 0, surpriseSalt = 1)
+        val dailyRefreshed = Recommendations.computeHome(library, playCounts = counts, recentIds = listOf(1L, 2L), favorites = setOf(3L), dailySalt = 1, surpriseSalt = 0)
         // 刷新随便听听不动今日推荐，反之亦然
         assertEquals(base.dailyMix.map { it.id }, surpriseRefreshed.dailyMix.map { it.id })
         assertEquals(base.surprise.map { it.id }, dailyRefreshed.surprise.map { it.id })
@@ -41,7 +41,7 @@ class HomeLogicTest {
     fun computeHomeAggregatesAllSections() {
         val counts = mapOf(10L to 30, 20L to 20, 30L to 1)
         val recs = Recommendations.computeHome(
-            library, counts, recentIds = listOf(5L, 5L, 999L, 6L), favorites = setOf(10L, 20L),
+            library, playCounts = counts, recentIds = listOf(5L, 5L, 999L, 6L), favorites = setOf(10L, 20L),
         )
         assertEquals(12, recs.dailyMix.size)
         assertEquals(listOf(5L, 6L), recs.recent.map { it.id }) // 去重 + 过滤不在库
@@ -57,7 +57,7 @@ class HomeLogicTest {
 
     @Test
     fun computeHomeEmptyLibrary() {
-        val recs = Recommendations.computeHome(emptyList(), emptyMap(), emptyList(), emptySet())
+        val recs = Recommendations.computeHome(emptyList(), playCounts = emptyMap(), recentIds = emptyList(), favorites = emptySet())
         assertTrue(recs.dailyMix.isEmpty() && recs.recent.isEmpty() && recs.surprise.isEmpty())
         assertEquals(0, recs.stats.songCount)
         assertEquals(0L, recs.stats.totalMinutes)

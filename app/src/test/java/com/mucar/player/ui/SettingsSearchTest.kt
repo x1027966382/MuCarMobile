@@ -41,14 +41,14 @@ class SettingsSearchTest {
             SettingsPage.Lyrics,
             SettingsSearch.search("超级岛").first().page,
         )
-        // 在线补全已扁平化到媒体库与在线页；JS 脚本仍是子页
+        // 在线补全已扁平化到媒体库与在线页；插件仍是子页
         assertEquals(
             SettingsPage.Library,
             SettingsSearch.search("允许联网补全").first().page,
         )
         assertEquals(
-            SettingsPage.JsSource,
-            SettingsSearch.search("启用 JS 音源").first().page,
+            SettingsPage.Plugins,
+            SettingsSearch.search("启用 MusicFree 插件").first().page,
         )
         // 恢复默认只有一个统一入口
         assertEquals(

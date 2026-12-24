@@ -257,15 +257,15 @@ fun MainViewModel.play(list: List<Song>, index: Int) {
 /**
  * 3.4.17：在线播放当前歌曲。
  *
- * 用 JS 音源脚本把本地歌曲解析成在线播放直链（LX musicUrl），
+ * 用 MusicFree 插件把本地歌曲解析成在线播放直链（getMediaSource），
  * 替换当前 MediaItem 的 uri 播放。直链会过期，只做临时播放：
- * 不写队列快照、不参与「恢复上次播放」。失败/无脚本时保留本地播放。
+ * 不写队列快照、不参与「恢复上次播放」。失败/无插件时保留本地播放。
  */
 
 fun MainViewModel.playOnline(song: Song) {
-    if (!com.mucar.player.data.Prefs.jsSourceEnabled) {
-        _onlineStatus.value = "未启用 JS 音源，无法在线播放"
-        record("在线播放: 未启用 JS 音源")
+    if (!com.mucar.player.data.Prefs.pluginEnabled) {
+        _onlineStatus.value = "未启用 MusicFree 插件，无法在线播放"
+        record("在线播放: 未启用 MusicFree 插件")
         return
     }
     _onlineStatus.value = "正在解析在线地址..."
@@ -275,7 +275,7 @@ fun MainViewModel.playOnline(song: Song) {
         val app = getApplication<Application>()
         val url = com.mucar.player.data.online.OnlinePlayback.resolveUrl(app, song)
         if (url == null) {
-            _onlineStatus.value = "JS 音源未解析到可用地址(请确认已导入并启用音源脚本)"
+            _onlineStatus.value = "MusicFree 插件未解析到可用地址(请确认已导入并启用插件)"
             _isOnlinePlay.value = false
             record("在线播放: ${song.title} 解析失败")
             return@launch
@@ -297,8 +297,8 @@ fun MainViewModel.playOnline(song: Song) {
         player.prepare()
         player.playWhenReady = true
         _isOnlinePlay.value = true
-        _onlineStatus.value = "在线播放 · JS 音源"
-        record("在线播放: ${song.title} 已连接(JS 音源)")
+        _onlineStatus.value = "在线播放 · MusicFree 插件"
+        record("在线播放: ${song.title} 已连接(MusicFree 插件)")
         // 正常播放落盘不受在线影响：仅本地队列走快照
     }
 }
@@ -341,7 +341,7 @@ fun MainViewModel.playOnlineUrl(url: String, title: String, artist: String, albu
     val song = com.mucar.player.data.online.OnlineTrackRef.fromResult(result).toSong()
     com.mucar.player.data.online.OnlineUrlCache.seed(song.uri, com.mucar.player.data.online.ResolvedOnline(
         url = url, platformLabel = platform.ifBlank { "在线" },
-        scriptName = "JS 音源", attemptKey = "legacy|${song.id}",
+        pluginName = "MusicFree 插件", attemptKey = "legacy|${song.id}",
     ))
     play(listOf(song), 0)
 }
@@ -393,14 +393,14 @@ internal fun MainViewModel.ensureOnlineResolved(
         if (index == _index.value) {
             val resolved = com.mucar.player.data.online.OnlineUrlCache.peek(song.uri)
             if (resolved != null) {
-                _onlineStatus.value = "在线播放 · ${resolved.platformLabel} · ${resolved.scriptName}"
+                _onlineStatus.value = "在线播放 · ${resolved.platformLabel} · ${resolved.pluginName}"
             }
         }
         return
     }
-    if (!com.mucar.player.data.online.OnlineSearch.hasUsableScript()) {
+    if (!com.mucar.player.data.online.OnlineSearch.hasUsablePlugin()) {
         if (index == _index.value) {
-            _onlineStatus.value = "未导入/启用 JS 音源：到 设置 → 媒体库 → JS 音源 导入脚本后即可在线播放"
+            _onlineStatus.value = "未导入/启用 MusicFree 插件：到 设置 → 媒体库 → MusicFree 插件 导入插件后即可在线播放"
         }
         return
     }
@@ -408,7 +408,7 @@ internal fun MainViewModel.ensureOnlineResolved(
     if (isCurrent) _onlineStatus.value = "正在解析在线地址（多源竞速）..."
     // 取消旧竞速（1.4.14）：当前曲目的新解析取消上一首未完成的当前竞速
     // 与旧预热；预热只取消旧预热，不动当前。连同单飞 Deferred 一起取消，
-    // 旧竞速真正停下，不与新歌抢脚本/网络资源。
+    // 旧竞速真正停下，不与新歌抢插件/网络资源。
     if (isCurrent) {
         if (onlineResolveUri != song.uri) {
             onlineResolveJob?.cancel()
@@ -440,13 +440,13 @@ internal fun MainViewModel.ensureOnlineResolved(
         if (_queue.value.getOrNull(_index.value)?.id != song.id) return@launch
         if (resolved == null) {
             val reason = com.mucar.player.data.online.OnlineSearch.lastResolveFailure
-            _onlineStatus.value = "所有音源都未解析到可用地址，可换一首或检查 JS 音源" +
+            _onlineStatus.value = "所有插件都未解析到可用地址，可换一首或检查 MusicFree 插件" +
                 if (reason.isNotBlank()) "（$reason）" else ""
             record("在线播放解析失败: ${song.title}")
         } else {
             _isOnlinePlay.value = true
-            _onlineStatus.value = "在线播放 · ${resolved.platformLabel} · ${resolved.scriptName}"
-            record("在线播放: ${song.title} 已连接(${resolved.scriptName}/${resolved.platformLabel})")
+            _onlineStatus.value = "在线播放 · ${resolved.platformLabel} · ${resolved.pluginName}"
+            record("在线播放: ${song.title} 已连接(${resolved.pluginName}/${resolved.platformLabel})")
         }
     }
     if (isCurrent) {
@@ -459,9 +459,9 @@ internal fun MainViewModel.ensureOnlineResolved(
 }
 
 /**
- * 提前解析下一首在线歌，避免自动切歌时才等脚本（切歌不卡优先）。
+ * 提前解析下一首在线歌，避免自动切歌时才等插件（切歌不卡优先）。
  * 1.4.12：当前曲目还没解析成功时不预热下一首——此前当前竞速 4 路 +
- * 预热再 4 路，同脚本同密钥 8 路并发打接口，易限流全超时。
+ * 预热再 4 路，同插件同密钥 8 路并发打接口，易限流全超时。
  * 当前解析完成（成功或失败）后再预热下一首，串行等当前完成。
  */
 internal fun MainViewModel.preResolveOnlineAround(index: Int) {
@@ -474,7 +474,7 @@ internal fun MainViewModel.preResolveOnlineAround(index: Int) {
     onlinePrewarmWaitJob = viewModelScope.launch {
         // 防卡死（真机 19:02 日志）：当前曲目刚解析出直链就预热下一首，
         // 当前随即 3003 换源重试时，预热 4 路与重试 4 路抢 JS 实例闸门
-        // （上限 6），重试的头部音源排队 5s 后「引擎繁忙」全失败，
+        // （上限 6），重试的头部插件排队 5s 后「引擎繁忙」全失败，
         // 后面几首同样被堵。预热延后 8s：当前真播起来（或已换源落定）
         // 再预热，且预热竞速窗口降到 2（见 ensureOnlineResolved）。
         if (currentRef != null &&
@@ -509,7 +509,7 @@ internal fun MainViewModel.retryOnlineAfterError(error: PlaybackException): Bool
             _onlineStatus.value = "在线播放连续失败，已停止自动跳歌"
             return false
         }
-        _onlineStatus.value = "「${song.title}」所有音源失败，跳到下一首"
+        _onlineStatus.value = "「${song.title}」所有插件失败，跳到下一首"
         record("在线播放跳过: ${song.title}")
         player.seekToNextMediaItem()
         player.prepare()

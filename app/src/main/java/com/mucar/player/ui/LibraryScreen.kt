@@ -649,10 +649,10 @@ fun LibraryScreen(
                                     modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp),
                                 )
                             }
-                            if (!OnlineSearch.hasUsableScript()) {
+                            if (!OnlineSearch.hasUsablePlugin()) {
                                 item {
                                     Text(
-                                        "在线播放需要 JS 音源：设置 → 媒体库 → JS 音源，导入你自己的 LX 脚本（MuMusic 不内置音源）",
+                                        "在线播放需要 MusicFree 插件：设置 → 媒体库 → MusicFree 插件，导入你自己的 MusicFree 插件（MuMusic 不内置插件）",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),

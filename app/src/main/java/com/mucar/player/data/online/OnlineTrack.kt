@@ -10,7 +10,7 @@ import java.util.Base64
  *
  * 搜索结果不再只是一次性直链：它被编码进 Song.uri（mumusic-online://），
  * 用稳定负 id 进入与本地歌曲完全相同的队列 / 收藏 / 最近播放 / 播放计数体系。
- * 直链本身不落盘（会过期），真正播放时再由 JS 音源竞速解析。
+ * 直链本身不落盘（会过期），真正播放时再由 MusicFree 插件竞速解析。
  * 编解码只用 java.*，纯逻辑可单测。
  */
 data class OnlineTrackRef(

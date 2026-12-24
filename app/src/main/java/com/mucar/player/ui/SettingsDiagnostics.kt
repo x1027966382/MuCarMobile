@@ -250,7 +250,7 @@ internal fun SettingsDiagnosticsSection(events: SettingsEvents) {
             text = {
                 Text(
                     "将删除全部历史调试日志、崩溃记录和分享导出的日志文件，无法恢复。" +
-                        "旧日志里可能有音源脚本的请求参数，停用脚本后建议清掉。",
+                        "旧日志里可能有插件的请求参数，停用插件后建议清掉。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

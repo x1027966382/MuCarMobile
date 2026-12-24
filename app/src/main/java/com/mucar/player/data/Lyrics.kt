@@ -159,7 +159,7 @@ object LrcParser {
  * 歌词来源（按优先级）：
  * 1. 音频内嵌歌词标签（ID3 USLT/SYLT、FLAC/Vorbis LYRICS、M4A ©lyr 等）
  * 2. 音频同目录下与歌名同名的 .lrc（直接读文件或走 MediaStore.Files）
- * 3. 在线搜索补全（QQ音乐 / 网易云 / JS 音源）
+ * 3. 在线搜索补全（QQ音乐 / 网易云 / MusicFree 插件）
  *
  * Android 13+ 只给了 READ_MEDIA_AUDIO，直接 File 读写同目录 .lrc 会被安全策略拦掉，
  * 这是之前「放了歌词却不显示」的根因。

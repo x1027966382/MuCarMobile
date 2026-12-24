@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mucar.player.data.Song
 import com.mucar.player.data.online.OnlineSearch
+import com.mucar.player.data.online.PluginCatalog
 import com.mucar.player.ui.hig.GlassStyle.glassCard
 import com.mucar.player.ui.theme.Dimens
 import com.mucar.player.ui.theme.MToken
@@ -52,7 +56,7 @@ import kotlinx.coroutines.launch
 
 /**
  * 手机端搜索页（v1 · 设计 Token 版）。
- * 顶部搜索框 + 四平台聚合网络搜索（哪个平台能播用哪个）+ 本地库过滤。
+ * 顶部搜索框 + MusicFree 插件聚合搜索（歌曲/专辑/歌手/歌单）+ 本地库过滤。
  */
 @Composable
 fun SearchScreen(
@@ -69,6 +73,8 @@ fun SearchScreen(
     onToggleFavorite: (Song) -> Unit = {},
     /** 全局搜索并入 Navidrome（启用服务器并行 search3），回调歌曲列表 */
     onSearchNavidrome: (String, (List<Song>) -> Unit) -> Unit = { _, done -> done(emptyList()) },
+    /** 专辑/歌手/歌单结果点击进发现页详情 */
+    onOpenCatalogEntry: (PluginCatalog.Entry) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var netResults by remember { mutableStateOf<List<OnlineSearch.Result>>(emptyList()) }
@@ -78,12 +84,30 @@ fun SearchScreen(
     val scope = rememberCoroutineScope()
     var netJob by remember { mutableStateOf<Job?>(null) }
     var navResults by remember { mutableStateOf<List<Song>>(emptyList()) }
+    // 搜索类型：music 歌曲 / album 专辑 / artist 歌手 / sheet 歌单（插件 search type）
+    var searchType by remember { mutableStateOf("music") }
+    var catalogResults by remember {
+        mutableStateOf<List<PluginCatalog.Entry>>(emptyList())
+    }
+    var catalogLoading by remember { mutableStateOf(false) }
 
-    LaunchedEffect(query) {
+    LaunchedEffect(query, searchType) {
         val keyword = query.trim()
         netJob?.cancel()
         if (keyword.isBlank()) {
-            netResults = emptyList(); navResults = emptyList(); netSearched = false; return@LaunchedEffect
+            netResults = emptyList(); navResults = emptyList()
+            catalogResults = emptyList(); netSearched = false; return@LaunchedEffect
+        }
+        if (searchType != "music") {
+            netJob = scope.launch {
+                kotlinx.coroutines.delay(400)
+                catalogLoading = true
+                catalogResults = runCatching {
+                    PluginCatalog.searchEntries(keyword, searchType)
+                }.getOrDefault(emptyList())
+                catalogLoading = false
+            }
+            return@LaunchedEffect
         }
         scope.launch {
             kotlinx.coroutines.delay(400)
@@ -94,7 +118,7 @@ fun SearchScreen(
             }
         }
         netJob = scope.launch {
-            kotlinx.coroutines.delay(400) // 防抖：别每个字都打四平台
+            kotlinx.coroutines.delay(400) // 防抖：别每个字都打插件
             netLoading = true; netSearched = true; netError = ""
             netResults = runCatching { OnlineSearch.search(keyword) }
                 .onFailure { netError = "网络搜索失败，请检查网络后重试" }
@@ -126,7 +150,7 @@ fun SearchScreen(
             value = query,
             onValueChange = onQueryChange,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            placeholder = { Text("搜索歌曲、歌手") },
+            placeholder = { Text("搜索歌曲、专辑、歌手、歌单") },
             leadingIcon = { Icon(Icons.Rounded.MusicNote, contentDescription = null) },
             trailingIcon = if (query.isNotEmpty()) {
                 {
@@ -139,18 +163,47 @@ fun SearchScreen(
             shape = RoundedCornerShape(Dimens.RadiusLarge),
         )
 
-        if (query.isNotBlank()) {
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+        ) {
+            listOf(
+                "music" to "歌曲", "album" to "专辑",
+                "artist" to "歌手", "sheet" to "歌单",
+            ).forEach { (type, label) ->
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = if (searchType == type) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.clickable { searchType = type },
+                ) {
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (searchType == type) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+        }
+
+        if (query.isNotBlank() && searchType == "music") {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "聚合搜索 · 哪个平台能播用哪个",
+                    "插件聚合搜索 · 哪个插件能播用哪个",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
                 )
-                if (netLoading) {
+                if (searchType == "music" && netLoading) {
                     Spacer(Modifier.width(8.dp))
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                 }
@@ -166,7 +219,33 @@ fun SearchScreen(
         }
 
         LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-            if (query.isNotBlank() && navResults.isNotEmpty()) {
+            if (searchType != "music" && query.isNotBlank()) {
+                if (catalogLoading) {
+                    item {
+                        Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                } else if (catalogResults.isEmpty()) {
+                    item {
+                        Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                "没有找到结果（需插件声明 search 并支持该类型）",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                } else {
+                    itemsIndexed(
+                        catalogResults,
+                        key = { _, e -> "cat-${e.pluginId}-${e.id}-${e.title}" },
+                    ) { _, entry ->
+                        CatalogEntryRow(entry) { onOpenCatalogEntry(entry) }
+                    }
+                }
+            }
+            if (searchType == "music" && query.isNotBlank() && navResults.isNotEmpty()) {
                 item {
                     Text(
                         "Navidrome · ${navResults.size}",
@@ -181,7 +260,7 @@ fun SearchScreen(
                 }
             }
 
-            if (query.isNotBlank() && localFiltered.isNotEmpty()) {
+            if (searchType == "music" && query.isNotBlank() && localFiltered.isNotEmpty()) {
                 item {
                     Text(
                         "本地 · ${localFiltered.size}",
@@ -202,7 +281,7 @@ fun SearchScreen(
                         CircularProgressIndicator()
                     }
                 }
-            } else if (netSearched && netResults.isNotEmpty()) {
+            } else if (searchType == "music" && netSearched && netResults.isNotEmpty()) {
                 item {
                     Text(
                         "聚合 · ${netResults.size} 首",
@@ -212,10 +291,10 @@ fun SearchScreen(
                         modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 8.dp),
                     )
                 }
-                if (!OnlineSearch.hasUsableScript()) {
+                if (!OnlineSearch.hasUsablePlugin()) {
                     item {
                         Text(
-                            "在线播放需要 JS 音源：设置 → 媒体库 → JS 音源，导入你自己的 LX 脚本（MuMusic 不内置音源）",
+                            "在线播放需要 MusicFree 插件：设置 → 媒体库 → MusicFree 插件，导入你自己的 MusicFree 插件（MuMusic 不内置插件）",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -233,7 +312,7 @@ fun SearchScreen(
                         onToggleFavorite = { onToggleFavorite(onlineSong) },
                     )
                 }
-            } else if (netSearched && netResults.isEmpty() && !netLoading && localFiltered.isEmpty()) {
+            } else if (searchType == "music" && netSearched && netResults.isEmpty() && !netLoading && localFiltered.isEmpty()) {
                 item {
                     Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         Text(netError.ifBlank { "没有找到结果" }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

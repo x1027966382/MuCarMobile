@@ -59,9 +59,6 @@ object QqSource : OnlineSource {
     override suspend fun comments(hit: SourceHit, page: Int, pageSize: Int): QqStore.CommentPage? =
         QqStore.comments(hit.id.toLongOrNull() ?: 0L, page, pageSize)
 
-    override suspend fun keywordSearch(keyword: String, page: Int, limit: Int): List<SourceHit> =
-        runCatching { QqStore.keywordSearch(keyword, page, limit) }.getOrDefault(emptyList())
-
     override suspend fun artistInfo(artistId: String, name: String): ArtistInfo? =
         runCatching { QqStore.artistInfo(artistId, name) }.getOrNull()
 
@@ -120,9 +117,6 @@ object NeteaseSource : OnlineSource {
 
     override suspend fun comments(hit: SourceHit, page: Int, pageSize: Int): QqStore.CommentPage? =
         NeteaseStore.comments(hit.id.toLongOrNull() ?: 0L, page, pageSize)
-
-    override suspend fun keywordSearch(keyword: String, page: Int, limit: Int): List<SourceHit> =
-        runCatching { NeteaseStore.keywordSearch(keyword, page, limit) }.getOrDefault(emptyList())
 
     override suspend fun artistInfo(artistId: String, name: String): ArtistInfo? =
         runCatching { NeteaseStore.artistInfo(artistId, name) }.getOrNull()

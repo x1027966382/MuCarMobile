@@ -4,8 +4,8 @@ package com.mucar.player.data.online
  * 在线播放音质（纯逻辑可单测）。
  *
  * 档位与下载共用 [DownloadQuality.TIERS]。竞速请求带用户所选档位，
- * 但 LX 协议不校验脚本实际返回：请求 320k 也可能拿到 128k 直链，
- * 且低音质脚本往往响应最快、截胡高音质结果。故竞速拿到可播链接后，
+ * 但插件不保证实际返回档位：请求 320k 也可能拿到 128k 直链，
+ * 且低音质插件往往响应最快、截胡高音质结果。故竞速拿到可播链接后，
  * 若估计实际档位低于所选、且还有未完成尝试声明支持更高档，
  * 短等一个窗口等更高档结果，超时用已有——能播优先于音质，
  * 等待有上限，绝不为音质把首播拖长。
@@ -25,7 +25,7 @@ object PlayQuality {
         return DownloadQuality.TIERS.size - idx
     }
 
-    /** 脚本为某平台声明的最高档；未声明（旧脚本）返回 null，按可能支持处理。 */
+    /** 插件为某平台声明的最高档；未声明（旧插件）返回 null，按可能支持处理。 */
     fun declaredMax(declared: List<String>?): String? =
         declared.orEmpty()
             .map { it.trim().lowercase() }

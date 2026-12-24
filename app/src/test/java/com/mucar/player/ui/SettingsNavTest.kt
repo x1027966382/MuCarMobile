@@ -15,8 +15,8 @@ class SettingsNavTest {
         assertFalse(SettingsNav.canPop(stack))
 
         stack = SettingsNav.push(stack, SettingsPage.Library)
-        stack = SettingsNav.push(stack, SettingsPage.JsSource)
-        assertEquals(SettingsPage.JsSource, SettingsNav.current(stack))
+        stack = SettingsNav.push(stack, SettingsPage.Plugins)
+        assertEquals(SettingsPage.Plugins, SettingsNav.current(stack))
         assertTrue(SettingsNav.canPop(stack))
 
         stack = SettingsNav.pop(stack)
@@ -37,9 +37,9 @@ class SettingsNavTest {
         var stack = SettingsNav.push(SettingsNav.initial(), SettingsPage.Library)
         stack = SettingsNav.push(stack, SettingsPage.Library)
         assertEquals(2, stack.size)
-        // JS 音源子页正常入栈
-        stack = SettingsNav.push(stack, SettingsPage.JsSource)
-        assertEquals(SettingsPage.JsSource, SettingsNav.current(stack))
+        // MusicFree 插件子页正常入栈
+        stack = SettingsNav.push(stack, SettingsPage.Plugins)
+        assertEquals(SettingsPage.Plugins, SettingsNav.current(stack))
         assertEquals(SettingsPage.Library, SettingsNav.current(SettingsNav.pop(stack)))
     }
 

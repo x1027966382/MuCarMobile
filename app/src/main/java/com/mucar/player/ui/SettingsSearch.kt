@@ -47,12 +47,12 @@ object SettingsSearch {
         // 媒体库与在线
         Entry("library.rescan", "重新扫描音乐", "扫描 曲库 刷新", SettingsPage.Library),
         Entry("library.rematch", "重新匹配当前歌曲", "匹配 封面 歌词 详情 重查", SettingsPage.Library),
-        Entry("library.jsNav", "JS 音源（自定义源）", "js 音源 lx 脚本 自定义", SettingsPage.Library),
+        Entry("library.jsNav", "插件", "musicfree 插件 订阅 导入 榜单 推荐", SettingsPage.Library),
         Entry("library.health", "曲库健康", "健康 缺封面 缺歌词 缺详情 批量补全 扫描", SettingsPage.Library),
         Entry("online.enabled", "允许联网补全", "联网 在线 补全 总开关", SettingsPage.Library),
         Entry("online.autoLyrics", "自动补歌词", "自动 歌词 联网", SettingsPage.Library),
         Entry("online.autoCover", "自动补封面", "自动 封面 联网", SettingsPage.Library),
-        Entry("js.enabled", "启用 JS 音源", "js 音源 启用 脚本", SettingsPage.JsSource),
+        Entry("js.enabled", "启用 MusicFree 插件", "musicfree 插件 启用", SettingsPage.Plugins),
         // 网络与存储
         Entry("network.navidrome", "Navidrome 音乐库", "navidrome subsonic nas 服务器 直连", SettingsPage.Network),
         Entry("network.cache", "缓存管理", "缓存 清理 占用 封面 歌词 节拍 天气 存储", SettingsPage.Network),

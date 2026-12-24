@@ -479,19 +479,19 @@ object Prefs {
         }.getOrDefault(emptyList())
     }
 
-    // ---------- 3.4.15：LX 自定义音源脚本 ----------
+    // ---------- 3.4.15：MusicFree 插件 ----------
 
-    /** 是否启用 JS 音源（默认关闭，用户导入脚本后自行开启） */
-    var jsSourceEnabled: Boolean
+    /** 是否启用 MusicFree 插件（默认关闭，用户导入插件后自行开启；存储键沿用旧 jsSourceEnabled） */
+    var pluginEnabled: Boolean
         get() = if (ready) sp.getBoolean("jsSourceEnabled", false) else false
         set(value) { if (ready) sp.edit().putBoolean("jsSourceEnabled", value).apply() }
 
-    /** 下载默认音质（LX quality key，见 DownloadQuality） */
+    /** 下载默认音质（音质档位 key，见 DownloadQuality） */
     var downloadQuality: String
         get() = if (ready) sp.getString("downloadQuality", "320k") ?: "320k" else "320k"
         set(value) { if (ready) sp.edit().putString("downloadQuality", value).apply() }
 
-    /** 在线播放音质（LX quality key，默认 320k；解析失败自动降档，能播优先） */
+    /** 在线播放音质（音质档位 key，默认 320k；解析失败自动降档，能播优先） */
     var playQuality: String
         get() = if (ready) sp.getString("playQuality", "320k") ?: "320k" else "320k"
         set(value) { if (ready) sp.edit().putString("playQuality", value).apply() }
@@ -518,8 +518,8 @@ object Prefs {
             if (ready) sp.edit().putString("lrcApiAuthEnc", SecretBox.encrypt(value.trim())).apply()
         }
 
-    /** 脚本列表：JSON 数组，每项含 id/name/version/author/description/content/enabled */
-    var jsSources: String
+    /** 插件列表：JSON 数组（存储键沿用旧 jsSources，旧 LX 记录 protocol=lx 保留但不支持） */
+    var pluginListJson: String
         get() = if (ready) sp.getString("jsSources", "[]") ?: "[]" else "[]"
         set(value) { if (ready) sp.edit().putString("jsSources", value).apply() }
 }

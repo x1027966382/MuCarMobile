@@ -178,15 +178,15 @@ fun MainViewModel.loadLyrics(song: Song?) {
             )
         }
 
-        // 2.5) JS 音源兜底：只有仍有真实缺口时才调脚本，
-        // 已满足时不再对每个脚本发 lyric/pic 请求。
+        // 2.5) MusicFree 插件兜底：只有仍有真实缺口时才调插件，
+        // 已满足时不再对每个插件发 lyric/pic 请求。
         val jsNeedLyrics = needs.lyrics && r?.lyricsLrc.isNullOrBlank()
         val jsNeedCover = needs.cover && r?.coverUrl.isNullOrBlank()
         val jsFilled = if ((jsNeedLyrics || jsNeedCover) &&
-            com.mucar.player.data.online.JsSourceFiller.isAvailable()
+            com.mucar.player.data.online.PluginFiller.isAvailable()
         ) {
             try {
-                com.mucar.player.data.online.JsSourceFiller.fill(
+                com.mucar.player.data.online.PluginFiller.fill(
                     context = app,
                     song = song,
                     needLyrics = jsNeedLyrics,
@@ -194,9 +194,9 @@ fun MainViewModel.loadLyrics(song: Song?) {
                 )
             } catch (t: Throwable) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
-                com.mucar.player.data.online.JsSourceFiller.Filled()
+                com.mucar.player.data.online.PluginFiller.Filled()
             }
-        } else com.mucar.player.data.online.JsSourceFiller.Filled()
+        } else com.mucar.player.data.online.PluginFiller.Filled()
         val finalLrc = r?.lyricsLrc?.takeIf { it.isNotBlank() } ?: jsFilled.lyricsLrc
         val finalCover = r?.coverUrl?.takeIf { it.isNotBlank() } ?: jsFilled.coverUrl
 
@@ -209,7 +209,7 @@ fun MainViewModel.loadLyrics(song: Song?) {
                 else Lyrics(
                     lines = lines, synced = synced,
                     wordLevel = lines.any { it.words.isNotEmpty() },
-                    source = "网络 · 在线音源",
+                    source = "网络 · 在线插件",
                 )
             }
         } else null
@@ -231,7 +231,7 @@ fun MainViewModel.loadLyrics(song: Song?) {
         ) {
             _onlineDetail.value = r
             if (r.fromNetwork && r.note.isNotBlank()) record("在线补全: ${r.note}")
-            if (jsFilled.note.isNotBlank()) record("JS 音源补全: ${jsFilled.note}")
+            if (jsFilled.note.isNotBlank()) record("MusicFree 插件补全: ${jsFilled.note}")
             if (autoCover && finalCover != null) {
                 // 封面文件已在本地时 ensureCover 直接返回，不发请求
                 com.mucar.player.data.online.OnlineStore.ensureCover(app, song.id, finalCover)

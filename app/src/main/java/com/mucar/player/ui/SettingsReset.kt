@@ -17,8 +17,8 @@ import androidx.compose.ui.platform.LocalContext
 /**
  * 统一恢复默认：只在「数据与关于」保留一个入口。
  * 恢复外观、播放、歌词通知、在线补全与 Navidrome 页数；
- * 不删歌曲、歌单、收藏、下载、服务器、JS 脚本、缓存或音效档案。
- * 音效预设与 JS 音源启用状态也不重置。
+ * 不删歌曲、歌单、收藏、下载、服务器、插件、缓存或音效档案。
+ * 音效预设与 MusicFree 插件启用状态也不重置。
  */
 @Composable
 internal fun SettingsResetCard(
@@ -50,8 +50,8 @@ internal fun SettingsResetCard(
                 Text(
                     "外观与首页、播放与音效、歌词与通知、媒体库与在线、" +
                         "网络与存储的偏好会恢复默认。\n" +
-                        "不会删除歌曲、歌单、收藏、下载、服务器、JS 脚本、" +
-                        "缓存或音效档案；音效预设与 JS 音源启用状态也不重置。",
+                        "不会删除歌曲、歌单、收藏、下载、服务器、插件、" +
+                        "缓存或音效档案；音效预设与 MusicFree 插件启用状态也不重置。",
                 )
             },
             confirmButton = {
@@ -105,7 +105,7 @@ internal fun applySettingsReset(
     )
     events.onFocusNotification(SettingsDefaults.FOCUS_NOTIFICATION)
 
-    // 媒体库与在线（JS 脚本与启用状态不重置）
+    // 媒体库与在线（插件与启用状态不重置）
     events.onOnlineEnabled(SettingsDefaults.ONLINE_ENABLED)
     events.onOnlineAutoLyrics(SettingsDefaults.ONLINE_AUTO_LYRICS)
     events.onOnlineAutoCover(SettingsDefaults.ONLINE_AUTO_COVER)

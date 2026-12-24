@@ -275,7 +275,7 @@ internal fun SettingsAboutSection() {
             )
             Spacer(Modifier.height(5.dp))
             Text(
-                "安卓手机本地音乐播放器：本地曲库、在线搜索播放（JS 音源）、" +
+                "安卓手机本地音乐播放器：本地曲库、在线搜索播放（MusicFree 插件）、" +
                     "Navidrome/Subsonic、歌词封面补全（四源 + 自建 LrcAPI）、" +
                     "智能混音与音效。数据保存在本机，联网功能均可关闭。",
                 style = MaterialTheme.typography.bodySmall,

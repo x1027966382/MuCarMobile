@@ -52,6 +52,9 @@ data class SourceHit(
     /** 3.4.18：平台专辑 id（QQ albummid / 网易 albumId），用于查专辑信息 */
     val albumId: String = "",
     val score: Int = 0,
+    /** MusicFree 插件命中：脚本 id + 原始 item JSON（getMediaSource 原样回传） */
+    val mfScriptId: String = "",
+    val mfItemJson: String = "",
 )
 
 data class SourceOutcome(

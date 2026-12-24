@@ -33,6 +33,10 @@ data class ResolveAttempt(
     val candidateIndex: Int = 0,
     /** 脚本为该平台声明的最高音质档；null = 未声明（旧脚本，按可能支持处理）。 */
     val declaredMaxQuality: String? = null,
+    /** 协议：lx / musicfree */
+    val protocol: String = "lx",
+    /** MusicFree 原始 item JSON（空 = 插件自搜兜底） */
+    val mfItemJson: String = "",
 ) {
     val key: String get() = "$scriptId|$lxSource|$songmid|${if (fallbackSearch) 1 else 0}"
 }
@@ -154,11 +158,38 @@ object OnlineResolve {
             else kotlin.math.abs(cand.durationMs - mainDur)
         }
         val candidates = listOf(
-            OnlineSearch.Candidate(result.source, result.songId, result.songmid, mainDur),
+            OnlineSearch.Candidate(
+                result.source, result.songId, result.songmid, mainDur,
+                mfScriptId = result.mfScriptId, mfItemJson = result.mfItemJson,
+                label = result.sourceLabel,
+            ),
         ) + orderedAlt
 
         val exact = mutableListOf<ResolveAttempt>()
         for ((candIndex, cand) in candidates.withIndex()) {
+            // MusicFree 精确候选：搜索命中 item 直接 getMediaSource 进竞速
+            if (cand.mfScriptId.isNotBlank()) {
+                val meta = enabled.firstOrNull {
+                    it.id == cand.mfScriptId && it.protocol == MusicFreeHost.PROTOCOL
+                }
+                val key = meta?.sources?.firstOrNull()
+                if (meta != null && key != null && key !in meta.disabledPlatforms) {
+                    exact += ResolveAttempt(
+                        scriptId = meta.id,
+                        scriptName = meta.name,
+                        scriptContent = meta.content,
+                        lxSource = key,
+                        songmid = cand.songId,
+                        platformLabel = meta.name,
+                        priority = meta.priority,
+                        candidateIndex = candIndex,
+                        declaredMaxQuality = PlayQuality.declaredMax(meta.qualitys[key]),
+                        protocol = MusicFreeHost.PROTOCOL,
+                        mfItemJson = cand.mfItemJson,
+                    )
+                }
+                continue
+            }
             val lx = lxSourceOf(cand.source) ?: continue
             // Candidate.songmid 实际装的是各平台 SourceHit.extra，语义并不一致：
             // QQ= songmid、酷狗=FileHash 可直接给脚本；网易 extra 为空、酷我 extra
@@ -168,6 +199,7 @@ object OnlineResolve {
                 else -> cand.songmid.ifBlank { cand.songId }
             }
             for (meta in enabled) {
+                if (meta.protocol != "lx") continue
                 if (lx !in meta.sources) continue
                 // 平台开关：手动/自动关闭的平台不参与竞速
                 if (lx in meta.disabledPlatforms) continue
@@ -194,16 +226,20 @@ object OnlineResolve {
             for (lx in meta.sources) {
                 if (lx in meta.disabledPlatforms) continue
                 if ((meta.id to lx) in exactKeys) continue
+                // MusicFree 兜底：插件自搜（search+getMediaSource），与 LX 自搜同排
+                val isMf = meta.protocol == MusicFreeHost.PROTOCOL
+                if (isMf && "musicUrl" !in meta.actions) continue
                 fallback += ResolveAttempt(
                     scriptId = meta.id,
                     scriptName = meta.name,
                     scriptContent = meta.content,
                     lxSource = lx,
                     songmid = "",
-                    platformLabel = labelOfLx(lx),
+                    platformLabel = if (isMf) meta.name else labelOfLx(lx),
                     fallbackSearch = true,
                     priority = meta.priority,
                     declaredMaxQuality = PlayQuality.declaredMax(meta.qualitys[lx]),
+                    protocol = meta.protocol,
                 )
             }
         }

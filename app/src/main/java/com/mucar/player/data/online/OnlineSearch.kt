@@ -38,6 +38,10 @@ object OnlineSearch {
         val songmid: String,
         /** 该平台候选时长，多平台挨个试时优先选时长接近的版本，避免 Live/翻唱 */
         val durationMs: Long = 0L,
+        /** MusicFree 候选：脚本 id + 原始 item JSON + 展示标签 */
+        val mfScriptId: String = "",
+        val mfItemJson: String = "",
+        val label: String = "",
     )
 
     /** 搜索结果项（UI 层用） */
@@ -57,12 +61,15 @@ object OnlineSearch {
         val albumId: String = "",
         /** 3.4.22：同一首歌在其他平台的候选（点击播放时挨个平台试） */
         val alternates: List<Candidate> = emptyList(),
+        /** MusicFree 主候选：脚本 id + 原始 item JSON */
+        val mfScriptId: String = "",
+        val mfItemJson: String = "",
     ) {
         /** 聚合展示用：主平台 + 备选平台标签（去重、保序），如 [QQ音乐, 网易云音乐]。 */
         fun platformLabels(): List<String> =
-            (listOf(source) + alternates.map { it.source })
+            (listOf(sourceLabel.ifBlank { SourceRegistry.labelOf(source) }) +
+                alternates.map { it.label.ifBlank { SourceRegistry.labelOf(it.source) } })
                 .distinct()
-                .map { SourceRegistry.labelOf(it) }
     }
 
     /** 同名同歌手但时长差超过此值视为不同版本（Live/翻唱/伴奏），不合并。 */
@@ -131,15 +138,52 @@ object OnlineSearch {
             }.associate { it.await() }
         }
 
+        // MusicFree 插件搜索合并（双协议）：启用且声明 search 的插件并发搜，
+        // 命中转 SourceHit 进同一聚合分组，播放时 getMediaSource 进竞速。
+        val mfHits: List<SourceHit> = if (Prefs.jsSourceEnabled) {
+            val plugins = JsSourceHost.all().filter {
+                it.enabled && it.protocol == MusicFreeHost.PROTOCOL &&
+                    "search" in it.actions &&
+                    it.sources.any { key -> key !in it.disabledPlatforms }
+            }
+            if (plugins.isEmpty()) emptyList() else coroutineScope {
+                plugins.map { meta ->
+                    async {
+                        val hits = withTimeoutOrNull(6_000L) {
+                            runCatching { MusicFreeHost.search(meta, keyword) }
+                                .getOrDefault(emptyList())
+                        } ?: emptyList()
+                        hits.map { h ->
+                            SourceHit(
+                                source = "mf:" + meta.id,
+                                label = meta.name,
+                                id = h.id,
+                                title = h.title,
+                                artist = h.artist,
+                                album = h.album,
+                                durationMs = h.durationMs,
+                                coverUrl = h.coverUrl,
+                                mfScriptId = meta.id,
+                                mfItemJson = h.itemJson,
+                            )
+                        }
+                    }
+                }.awaitAll().flatten()
+            }
+        } else emptyList()
+
         // 按来源优先级聚合：同标题+歌手归为一组（保留多平台候选，播放时竞速，
         // 哪个平台能播用哪个）；时长差太大的不同版本分开，见 groupHits。
-        val orderedHits = SourceRegistry.all.flatMap { outcomes[it.id] ?: emptyList() }
+        val orderedHits = SourceRegistry.all.flatMap { outcomes[it.id] ?: emptyList() } + mfHits
         val results = mutableListOf<Result>()
         for (group in groupHits(orderedHits)) {
             // 组内已按来源优先级排序（SourceRegistry 顺序），第一个是主平台
             val primary = group.first()
             val alternates = group.drop(1).map { h ->
-                Candidate(h.source, h.id, h.extra, h.durationMs)
+                Candidate(
+                    h.source, h.id, h.extra, h.durationMs,
+                    mfScriptId = h.mfScriptId, mfItemJson = h.mfItemJson, label = h.label,
+                )
             }
             results.add(
                 Result(
@@ -155,6 +199,8 @@ object OnlineSearch {
                     artistId = primary.artistId,
                     albumId = primary.albumId,
                     alternates = alternates,
+                    mfScriptId = primary.mfScriptId,
+                    mfItemJson = primary.mfItemJson,
                 ),
             )
         }
@@ -302,11 +348,23 @@ object OnlineSearch {
             var busyRetries = 0
             var r0: JsSourceHost.FetchResult? = null
             while (r0 == null) {
-                val one = JsSourceHost.resolveMusicUrl(
-                    attempt.scriptContent, attempt.lxSource, attempt.songmid,
-                    result.title, result.artist, result.album,
-                    quality = quality, priority = priority,
-                )
+                val one = if (attempt.protocol == MusicFreeHost.PROTOCOL) {
+                    val meta = JsSourceHost.all().firstOrNull { it.id == attempt.scriptId }
+                    if (meta == null) {
+                        JsSourceHost.FetchResult(null, "MusicFree 插件已删除")
+                    } else {
+                        MusicFreeHost.getMediaSource(
+                            meta, attempt.mfItemJson,
+                            result.title, result.artist, quality, priority,
+                        )
+                    }
+                } else {
+                    JsSourceHost.resolveMusicUrl(
+                        attempt.scriptContent, attempt.lxSource, attempt.songmid,
+                        result.title, result.artist, result.album,
+                        quality = quality, priority = priority,
+                    )
+                }
                 if (priority && one.text == null && "引擎繁忙" in one.note &&
                     busyRetries < 2 && elapsed() < 6_000L
                 ) {
@@ -488,6 +546,9 @@ object OnlineSearch {
      */
     suspend fun testScript(meta: JsSourceHost.Meta): List<SourceStatus> =
         withContext(Dispatchers.IO) {
+            if (meta.protocol == MusicFreeHost.PROTOCOL) {
+                return@withContext testMusicFreePlugin(meta)
+            }
             val init = JsSourceHost.initialize(meta.content)
             if (!init.ok) {
                 return@withContext listOf(
@@ -584,4 +645,48 @@ object OnlineSearch {
                 }.awaitAll()
             }
         }
+
+    /** MusicFree 插件实测：search 样本 + getMediaSource 探活（消耗额度同 LX 测试）。 */
+    private suspend fun testMusicFreePlugin(meta: JsSourceHost.Meta): List<SourceStatus> {
+        val key = meta.sources.firstOrNull() ?: MusicFreeHost.sourceKey(meta.name)
+        val started = android.os.SystemClock.elapsedRealtime()
+        fun done(ok: Boolean, error: String = "") = SourceStatus(
+            source = key, label = meta.name, ok = ok,
+            latencyMs = android.os.SystemClock.elapsedRealtime() - started,
+            error = error,
+        )
+        val work = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).async {
+            val hits = runCatching { MusicFreeHost.search(meta, "晴天 周杰伦") }
+                .getOrDefault(emptyList())
+            val hit = hits.firstOrNull() ?: return@async "搜索无结果"
+            val r = MusicFreeHost.getMediaSource(
+                meta, hit.itemJson, hit.title, hit.artist, DownloadQuality.DEFAULT,
+            )
+            val url = OnlinePlayback.extractUrl(r.text)
+                ?: return@async r.note.ifBlank { "无直链" }.take(80)
+            val probe = DirectLinkProbe.probe(url, OnlinePlayback.extractHeaders(r.text))
+            if (probe.usable) "" else probe.failureReason()
+        }
+        val failure = withTimeoutOrNull(TEST_TIMEOUT_MS) { work.await() }
+        if (failure == null) work.cancel()
+        ScriptHealthStore.record(
+            meta.name, key,
+            when {
+                failure == null -> ScriptHealth.Outcome.TIMEOUT
+                failure.isEmpty() -> ScriptHealth.Outcome.SUCCESS
+                failure.startsWith("直链") -> ScriptHealth.Outcome.PROBE_FAIL
+                else -> ScriptHealth.Outcome.PARSE_FAIL
+            },
+        )
+        val status = when {
+            failure == null -> done(false, "超时")
+            failure.isEmpty() -> done(true)
+            else -> done(false, failure.take(80))
+        }
+        AppLog.i(
+            TAG,
+            "音源测试 ${meta.name}[$key] ${if (status.ok) "OK" else "失败:${status.error}"} ${status.latencyMs}ms",
+        )
+        return listOf(status)
+    }
 }

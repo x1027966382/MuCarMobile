@@ -48,7 +48,7 @@ import javax.crypto.spec.SecretKeySpec
 object JsSourceHost {
 
     private const val TAG = "JS音源"
-    private const val SCRIPT_TIMEOUT_MS = 12_000L
+    internal const val SCRIPT_TIMEOUT_MS = 12_000L
     private const val HTTP_TIMEOUT_MS = 8_000
 
     /** 每次运行收集的脚本控制台日志（诊断用，最多 20 行） */
@@ -64,11 +64,11 @@ object JsSourceHost {
      */
     // 预留 4 个名额给当前曲目竞速（=竞速窗口），后台（预热/补全/测试/
     // 导入）最多占 2 个，慢脚本再多也占不满头部音源的位置。
-    private val instanceGate = JsInstanceGate(6, reservedForPriority = 4)
+    internal val instanceGate = JsInstanceGate(6, reservedForPriority = 4)
     /** 后台排队上限：快速跳过，不占竞速/补全预算干等。 */
-    private const val GATE_WAIT_MS = 800L
+    internal const val GATE_WAIT_MS = 800L
     /** 优先通道排队上限：等被放弃的慢实例释放，头部音源必须真正执行。 */
-    private const val GATE_WAIT_PRIORITY_MS = 4_000L
+    internal const val GATE_WAIT_PRIORITY_MS = 4_000L
 
     /** 已导入的脚本元信息 */
     data class Meta(
@@ -95,6 +95,10 @@ object JsSourceHost {
         val autoDisabledPlatforms: List<String> = emptyList(),
         /** true = 全部平台自动关闭后音源整体被自动关闭（手动开启恢复） */
         val autoDisabled: Boolean = false,
+        /** 协议：lx（默认，旧数据）/ musicfree，双协议并存 */
+        val protocol: String = "lx",
+        /** MusicFree env.userVariables 用户变量值（LX 为空） */
+        val userVars: Map<String, String> = emptyMap(),
     ) {
         /** 该平台当前是否可用（音源启用且平台未关）。 */
         fun platformEnabled(lx: String): Boolean = enabled && lx !in disabledPlatforms
@@ -113,6 +117,10 @@ object JsSourceHost {
         /** 脚本 inited 按平台源声明的音质（qualitys） */
         val qualitys: Map<String, List<String>> = emptyMap(),
         val error: String = "",
+        /** 协议：lx / musicfree（导入时自动识别） */
+        val protocol: String = "lx",
+        /** MusicFree 插件声明的 userVariables key（LX 为空） */
+        val userVariableKeys: List<String> = emptyList(),
     )
 
     /** 歌词/封面/播放地址查询结果 */
@@ -125,6 +133,7 @@ object JsSourceHost {
     data class HttpResponse(
         val statusCode: Int,
         val body: String,
+        val headers: Map<String, String> = emptyMap(),
     )
 
     // ---------- 脚本持久化 ----------
@@ -167,6 +176,11 @@ object JsSourceHost {
                     (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
                 }.getOrDefault(emptyList()),
                 autoDisabled = o.optBoolean("autoDisabled", false),
+                protocol = o.optString("protocol", "lx").ifBlank { "lx" },
+                userVars = runCatching {
+                    val uo = o.optJSONObject("userVars") ?: JSONObject()
+                    uo.keys().asSequence().associateWith { uo.optString(it) }
+                }.getOrDefault(emptyMap()),
             )
         }
     }.getOrDefault(emptyList())
@@ -192,7 +206,11 @@ object JsSourceHost {
                     })
                     .put("disabledPlatforms", JSONArray(it.disabledPlatforms))
                     .put("autoDisabledPlatforms", JSONArray(it.autoDisabledPlatforms))
-                    .put("autoDisabled", it.autoDisabled),
+                    .put("autoDisabled", it.autoDisabled)
+                    .put("protocol", it.protocol)
+                    .put("userVars", JSONObject().apply {
+                        it.userVars.forEach { (k, v) -> put(k, v) }
+                    }),
             )
         }
         Prefs.jsSources = arr.toString()
@@ -230,7 +248,15 @@ object JsSourceHost {
      * 关键：放行初始化阶段的网络请求。脚本执行时可能先 lx.request 拉
      * 远程配置，拿到后才 send('inited')，掐断请求会导致脚本永远不发 inited。
      */
-    suspend fun initialize(content: String): InitResult = withContext(Dispatchers.IO) {
+    suspend fun initialize(content: String): InitResult {
+        // 双协议并存：自动识别 LX / MusicFree，分别走各自宿主校验
+        if (ScriptProtocol.detect(content) == MusicFreeHost.PROTOCOL) {
+            return MusicFreeHost.initialize(content)
+        }
+        return initializeLx(content)
+    }
+
+    private suspend fun initializeLx(content: String): InitResult = withContext(Dispatchers.IO) {
         val header = parseHeader(content)
         lastConsole.clear()
         val inited = AtomicReference<String>()
@@ -665,7 +691,7 @@ object JsSourceHost {
     // ---------- 同步 HTTP（脚本 lx.request 用） ----------
 
     /** 同步 HTTP（脚本 lx.request 用）：返回真实状态码，5xx/网络异常自动重试（共 3 次请求） */
-    private fun httpRequest(json: String): HttpResponse = runCatching {
+    internal fun httpRequest(json: String): HttpResponse = runCatching {
         val o = JSONObject(json)
         val url = o.optString("url")
         if (url.isBlank()) return@runCatching HttpResponse(0, "")
@@ -674,6 +700,7 @@ object JsSourceHost {
 
         var lastCode = 0
         var lastBody = ""
+        var lastHeaders: Map<String, String> = emptyMap()
         val maxAttempts = 3
         for (attempt in 1..maxAttempts) {
             try {
@@ -702,6 +729,9 @@ object JsSourceHost {
                 }
                 lastCode = code
                 lastBody = if (bytes.isEmpty()) "" else String(bytes, Charsets.UTF_8)
+                lastHeaders = conn.headerFields.entries
+                    .filter { it.key != null }
+                    .associate { it.key.lowercase() to it.value.joinToString(",") }
                 conn.disconnect()
                 if (code !in 500..599 || attempt == maxAttempts) break
             } catch (t: Throwable) {
@@ -726,7 +756,7 @@ object JsSourceHost {
                     if (suppressed > 0) "（60秒内同URL已省略 $suppressed 次）" else "",
             )
         }
-        HttpResponse(lastCode, lastBody)
+        HttpResponse(lastCode, lastBody, lastHeaders)
     }.getOrDefault(HttpResponse(0, ""))
 
     // ---------- 工具 ----------

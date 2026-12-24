@@ -36,7 +36,7 @@ object ArtistAlbumStore {
     /** 取启用的脚本；脚本声明了 [action] 的子集 */
     private fun scriptsWithAction(action: String): List<JsSourceHost.Meta> {
         if (!Prefs.jsSourceEnabled) return emptyList()
-        return JsSourceHost.all().filter { it.enabled && it.content.isNotBlank() && it.actions.contains(action) }
+        return JsSourceHost.all().filter { it.enabled && it.content.isNotBlank() && it.protocol == "lx" && it.actions.contains(action) }
     }
 
     /**
@@ -236,7 +236,7 @@ object ArtistAlbumStore {
         localTitles: Set<String>,
     ): Map<String, String> = withContext(Dispatchers.IO) {
         if (albumSongs.isEmpty() || !Prefs.jsSourceEnabled) return@withContext emptyMap()
-        val scripts = JsSourceHost.all().filter { it.enabled && it.content.isNotBlank() }
+        val scripts = JsSourceHost.all().filter { it.enabled && it.content.isNotBlank() && it.protocol == "lx" }
         if (scripts.isEmpty()) return@withContext emptyMap()
 
         val missing = albumSongs.filter { song ->

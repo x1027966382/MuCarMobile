@@ -26,6 +26,8 @@ data class OnlineTrackRef(
     val artistId: String = "",
     val albumId: String = "",
     val alternates: List<OnlineSearch.Candidate> = emptyList(),
+    val mfScriptId: String = "",
+    val mfItemJson: String = "",
 ) {
     /** 稳定负 id：同平台同曲目永远同 id，与 MediaStore 正 id 永不冲突。 */
     val stableId: Long get() = OnlineTrack.stableId(source, songId, songmid, title, artist)
@@ -43,6 +45,8 @@ data class OnlineTrackRef(
         artistId = artistId,
         albumId = albumId,
         alternates = alternates,
+        mfScriptId = mfScriptId,
+        mfItemJson = mfItemJson,
     )
 
     fun toSong(): Song = Song(
@@ -71,6 +75,8 @@ data class OnlineTrackRef(
             artistId = r.artistId,
             albumId = r.albumId,
             alternates = r.alternates,
+            mfScriptId = r.mfScriptId,
+            mfItemJson = r.mfItemJson,
         )
     }
 }
@@ -104,9 +110,12 @@ object OnlineTrack {
             ref.title, ref.artist, ref.album, ref.durationMs.toString(),
             ref.coverUrl.orEmpty(), ref.artistId, ref.albumId,
             ref.alternates.joinToString(";") { c ->
-                listOf(c.source, c.songId, c.songmid, c.durationMs.toString())
-                    .joinToString(",") { enc(it) }
+                listOf(
+                    c.source, c.songId, c.songmid, c.durationMs.toString(),
+                    c.mfScriptId, c.mfItemJson, c.label,
+                ).joinToString(",") { enc(it) }
             },
+            ref.mfScriptId, ref.mfItemJson,
         )
         val payload = fields.joinToString("\n") { enc(it) }
         val b64 = Base64.getUrlEncoder().withoutPadding()
@@ -128,6 +137,9 @@ object OnlineTrack {
                     if (c.size < 4) null else OnlineSearch.Candidate(
                         source = c[0], songId = c[1], songmid = c[2],
                         durationMs = c[3].toLongOrNull() ?: 0L,
+                        mfScriptId = c.getOrElse(4) { "" },
+                        mfItemJson = c.getOrElse(5) { "" },
+                        label = c.getOrElse(6) { "" },
                     )
                 }
             OnlineTrackRef(
@@ -143,6 +155,8 @@ object OnlineTrack {
                 artistId = fields[9],
                 albumId = fields[10],
                 alternates = alternates,
+                mfScriptId = fields.getOrElse(12) { "" },
+                mfItemJson = fields.getOrElse(13) { "" },
             )
         }.getOrNull()
     }

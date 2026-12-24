@@ -47,7 +47,7 @@ object OnlinePlayback {
     /** 取在线播放直链；失败返回 null */
     suspend fun resolveUrl(context: Context, song: Song): String? {
         if (!Prefs.jsSourceEnabled) return null
-        val scripts = JsSourceHost.all().filter { it.enabled && it.content.isNotBlank() }
+        val scripts = JsSourceHost.all().filter { it.enabled && it.content.isNotBlank() && it.protocol == "lx" }
         if (scripts.isEmpty()) return null
 
         // 自动关闭落账收集（与竞速路径同一套分类/阈值，见 ScriptAutoDisable）

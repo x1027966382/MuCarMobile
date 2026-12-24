@@ -289,7 +289,7 @@ internal fun JsSourceSection(cardColor: Color) {
             id = java.util.UUID.randomUUID().toString(),
             name = init.name, version = init.version, author = init.author,
             description = init.description, content = content, enabled = true,
-            sha256 = sha, priority = kept.size, sources = init.sources, actions = init.actions, qualitys = init.qualitys,
+            sha256 = sha, priority = kept.size, sources = init.sources, actions = init.actions, qualitys = init.qualitys, protocol = init.protocol,
         )
         return (kept + meta) to duplicate
     }
@@ -410,7 +410,7 @@ internal fun JsSourceSection(cardColor: Color) {
     SettingsCard(cardColor = cardColor) {
         ToggleRow(
             title = "启用 JS 音源",
-            subtitle = "导入 LX 格式自定义源脚本，用于网络歌曲在线播放解析(musicUrl)与歌词/封面补全。不登录账号，脚本来自你本地导入，MuMusic 不内置、不联网下载。导入时记录 SHA-256 供校验",
+            subtitle = "导入 LX 自定义源或 MusicFree 插件（自动识别），用于网络歌曲搜索/在线播放解析与歌词补全。不登录账号，脚本来自你本地导入，MuMusic 不内置。导入时记录 SHA-256 供校验",
             checked = enabled,
             anchor = "js.enabled",
             onChange = {
@@ -442,6 +442,7 @@ internal fun JsSourceSection(cardColor: Color) {
                                     else -> "已停用"
                                 },
                             )
+                            append(if (meta.protocol == "musicfree") " · MusicFree" else " · LX")
                             if (meta.author.isNotBlank()) append(" · ${meta.author}")
                             append(" · SHA $shaShort")
                         },
@@ -531,12 +532,13 @@ internal fun JsSourceSection(cardColor: Color) {
                             rowPlatforms.forEach { lx ->
                                 val platformOn = lx !in meta.disabledPlatforms
                                 val autoOff = lx in meta.autoDisabledPlatforms
-                                val label = when (lx) {
-                                    "tx" -> "QQ"
-                                    "wy" -> "网易"
-                                    "kg" -> "酷狗"
-                                    "kw" -> "酷我"
-                                    "mg" -> "咪咕"
+                                val label = when {
+                                    lx.startsWith("mf:") -> lx.removePrefix("mf:")
+                                    lx == "tx" -> "QQ"
+                                    lx == "wy" -> "网易"
+                                    lx == "kg" -> "酷狗"
+                                    lx == "kw" -> "酷我"
+                                    lx == "mg" -> "咪咕"
                                     else -> lx
                                 }
                                 Surface(
@@ -611,7 +613,7 @@ internal fun JsSourceSection(cardColor: Color) {
         }
 
         ActionRow(Icons.Rounded.Add, "导入 JS 音源脚本（可多选）",
-            "从本地选多个 .js 文件一次导入(LX 自定义源格式)，逐个验证，失败不中断其余") {
+            "从本地选多个 .js 文件一次导入(LX / MusicFree 自动识别)，逐个验证，失败不中断其余") {
             if (importProgress == null) filePicker.launch("*/*")
         }
         ActionRow(Icons.Rounded.CloudDownload, "在线导入 JS 音源",
@@ -646,7 +648,7 @@ internal fun JsSourceSection(cardColor: Color) {
         }
         if (scripts.isEmpty()) {
             Text(
-                text = "还没有音源脚本：在线搜索能搜到歌，但播放/下载需要你导入自己的 LX 脚本。",
+                text = "还没有音源脚本：在线搜索能搜到歌，但播放/下载需要你导入自己的 LX 脚本或 MusicFree 插件。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -695,7 +697,7 @@ internal fun JsSourceSection(cardColor: Color) {
             title = { Text("导入 JS 音源") },
             text = {
                 Column {
-                    Text("粘贴脚本内容(需含 @name 注释头与 globalThis.lx 协议)",
+                    Text("粘贴脚本内容(LX 需 @name+globalThis.lx；MusicFree 需 module.exports)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
@@ -727,7 +729,7 @@ internal fun JsSourceSection(cardColor: Color) {
                                 id = java.util.UUID.randomUUID().toString(),
                                 name = init.name, version = init.version, author = init.author,
                                 description = init.description, content = importText, enabled = true,
-                                sha256 = sha, priority = scripts.size, sources = init.sources, actions = init.actions, qualitys = init.qualitys,
+                                sha256 = sha, priority = scripts.size, sources = init.sources, actions = init.actions, qualitys = init.qualitys, protocol = init.protocol,
                             )
                             val duplicate = scripts.any { it.sha256 == sha }
                             val next = scripts.filterNot { it.sha256 == sha } + meta.copy(

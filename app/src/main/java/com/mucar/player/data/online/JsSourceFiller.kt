@@ -58,6 +58,23 @@ object JsSourceFiller {
             val needC = needCover && cover == null
             if (!needL && !needC) break
 
+            // MusicFree 插件 getLyric 进补全（自搜匹配，失败本轮不再重试）
+            if (needL && meta.protocol == MusicFreeHost.PROTOCOL &&
+                "lyric" in meta.actions &&
+                "${meta.id}|lyric" !in failedActions &&
+                meta.sources.any { it !in meta.disabledPlatforms }
+            ) {
+                val r = MusicFreeHost.getLyric(meta, song.title, song.artist, song.album)
+                val lrc = r.text?.takeIf { it.isNotBlank() }
+                if (lrc != null) {
+                    lyrics = lrc
+                    notes += "歌词(${meta.name})"
+                } else {
+                    failedActions += "${meta.id}|lyric"
+                }
+                continue
+            }
+            if (meta.protocol == MusicFreeHost.PROTOCOL) continue
             // 1.4.15：官方协议 lyric/pic 只对 local 伪源可用，只调同时
             // 声明了 local 源与对应 action 的脚本；失败过的不再重试。
             if (needL && FillEligibility.eligible(

@@ -125,8 +125,8 @@ internal fun SettingsLyricsSection(state: SettingsState, events: SettingsEvents)
         }
         Divider()
         ToggleRow(
-            title = "桌面浮动歌词",
-            subtitle = "在桌面/其他应用上方显示当前歌词，长按拖动位置",
+            title = "悬浮歌词",
+            subtitle = "在桌面/其他应用上方显示当前歌词，形态与样式在下方调",
             checked = state.floatingLyrics,
             anchor = "lyrics.floating",
             onChange = { enabled ->
@@ -143,6 +143,8 @@ internal fun SettingsLyricsSection(state: SettingsState, events: SettingsEvents)
         )
     }
 
+    FloatingLyricsSettingsSection(state.floatingLyrics)
+
     SettingsLockscreenSection(state, events)
 
     SettingsNotificationSection(state, events)
@@ -153,7 +155,8 @@ internal fun SettingsLyricsSection(state: SettingsState, events: SettingsEvents)
                 color = MaterialTheme.colorScheme.onBackground)
             Spacer(Modifier.height(6.dp))
             Text(
-                "歌词优先级：文件内嵌歌词 > 同名 .lrc > 在线搜索补全。\n" +
+                "歌词优先级：手动关联 > 文件内嵌歌词 > 同名 .lrc > 在线搜索补全。\n" +
+                    "播放页「…」菜单可手动搜索歌词关联保存，也可直接编辑歌词。\n" +
                     "内嵌支持 ID3 USLT/SYLT、FLAC/Vorbis LYRICS、M4A ©lyr 等。\n" +
                     "普通 LRC 逐行高亮；带逐字时间轴的增强版 LRC\n" +
                     "(如 <00:12.00>你<00:12.50>好)支持逐字填色。\n" +
@@ -228,5 +231,197 @@ internal fun SettingsNotificationSection(state: SettingsState, events: SettingsE
 
     notifStatus?.let { text ->
         InfoDialog(title = "通知自检", text = text, onClose = { notifStatus = null }, ctx = ctx, label = "MuMusic notif")
+    }
+}
+
+/** 悬浮歌词双形态设置：桌面卡（拖动/锁定/穿透/字号/底色）与状态栏条（位置/对齐/阴影）。 */
+@Composable
+internal fun FloatingLyricsSettingsSection(enabled: Boolean) {
+    val ctx = LocalContext.current
+    val card = MaterialTheme.colorScheme.surface
+    val prefs = com.mucar.player.data.Prefs
+    var mode by remember { mutableStateOf(prefs.floatingMode) }
+    var locked by remember { mutableStateOf(prefs.floatingCardLocked) }
+    var touchThrough by remember { mutableStateOf(prefs.floatingCardTouchThrough) }
+    var showTitle by remember { mutableStateOf(prefs.floatingShowTitle) }
+    var cardFont by remember { mutableStateOf(prefs.floatingCardFontSp) }
+    var cardBg by remember { mutableStateOf(prefs.floatingCardBg) }
+    var cardAlpha by remember { mutableStateOf(prefs.floatingCardBgAlpha) }
+    var barTop by remember { mutableStateOf(prefs.floatingBarTopDp) }
+    var barAlign by remember { mutableStateOf(prefs.floatingBarAlign) }
+    var barFont by remember { mutableStateOf(prefs.floatingBarFontSp) }
+    var barShadow by remember { mutableStateOf(prefs.floatingBarShadow) }
+    var barBg by remember { mutableStateOf(prefs.floatingBarBg) }
+    var barAlpha by remember { mutableStateOf(prefs.floatingBarBgAlpha) }
+
+    fun refresh() {
+        if (enabled) com.mucar.player.widget.FloatingLyrics.refresh(ctx)
+    }
+
+    SectionHeader("悬浮歌词形态")
+    SettingsCard(cardColor = card) {
+        Column(
+            modifier = Modifier.fillMaxWidth().settingsAnchor("lyrics.floatingMode")
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Text("显示形态", style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onBackground)
+            Text(
+                if (mode == 0) "桌面卡：胶囊卡片，可拖动位置"
+                else "状态栏条：贴屏幕顶部一行，恒点击穿透",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            SettingsChipRow {
+                ModeChip("桌面卡", mode == 0) {
+                    mode = 0; prefs.floatingMode = 0; refresh()
+                }
+                ModeChip("状态栏条", mode == 1) {
+                    mode = 1; prefs.floatingMode = 1; refresh()
+                }
+            }
+        }
+        Divider()
+        if (mode == 0) {
+            ToggleRow("锁定位置", "锁定后卡片不能拖动，防止误碰移位",
+                locked, anchor = "lyrics.floatingLock") {
+                locked = it; prefs.floatingCardLocked = it; refresh()
+            }
+            Divider()
+            ToggleRow("点击穿透", "开启后触摸直接落到下层应用，卡片不能拖动",
+                touchThrough, anchor = "lyrics.floatingThrough") {
+                touchThrough = it; prefs.floatingCardTouchThrough = it; refresh()
+            }
+            Divider()
+            ToggleRow("显示歌名", "歌词上方小字显示当前歌名",
+                showTitle, anchor = "lyrics.floatingTitle") {
+                showTitle = it; prefs.floatingShowTitle = it; refresh()
+            }
+            Divider()
+            Column(modifier = Modifier.fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("歌词字号", style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f))
+                    SettingsValueText("${cardFont}sp")
+                }
+                Slider(
+                    value = cardFont.toFloat(),
+                    onValueChange = { cardFont = it.roundToInt() },
+                    onValueChangeFinished = {
+                        prefs.floatingCardFontSp = cardFont; refresh()
+                    },
+                    valueRange = 11f..26f, steps = 14,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("底色", style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground)
+                Spacer(Modifier.height(8.dp))
+                SettingsChipRow {
+                    listOf("深色", "浅色", "无底色").forEachIndexed { i, label ->
+                        ModeChip(label, cardBg == i) {
+                            cardBg = i; prefs.floatingCardBg = i; refresh()
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("底色透明度", style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f))
+                    SettingsValueText("$cardAlpha%")
+                }
+                Slider(
+                    value = cardAlpha.toFloat(),
+                    onValueChange = { cardAlpha = it.roundToInt() },
+                    onValueChangeFinished = {
+                        prefs.floatingCardBgAlpha = cardAlpha; refresh()
+                    },
+                    valueRange = 0f..100f,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("距顶位置", style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f))
+                    SettingsValueText("${barTop}dp")
+                }
+                Text("0 = 贴状态栏位置；往下调可避开刘海/挖孔",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Slider(
+                    value = barTop.toFloat(),
+                    onValueChange = { barTop = it.roundToInt() },
+                    onValueChangeFinished = {
+                        prefs.floatingBarTopDp = barTop; refresh()
+                    },
+                    valueRange = 0f..160f,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("对齐", style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground)
+                Spacer(Modifier.height(8.dp))
+                SettingsChipRow {
+                    listOf("靠左", "居中", "靠右").forEachIndexed { i, label ->
+                        ModeChip(label, barAlign == i) {
+                            barAlign = i; prefs.floatingBarAlign = i; refresh()
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("歌词字号", style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f))
+                    SettingsValueText("${barFont}sp")
+                }
+                Slider(
+                    value = barFont.toFloat(),
+                    onValueChange = { barFont = it.roundToInt() },
+                    onValueChangeFinished = {
+                        prefs.floatingBarFontSp = barFont; refresh()
+                    },
+                    valueRange = 11f..26f, steps = 14,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("底色", style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground)
+                Spacer(Modifier.height(8.dp))
+                SettingsChipRow {
+                    listOf("深色", "浅色", "无底色").forEachIndexed { i, label ->
+                        ModeChip(label, barBg == i) {
+                            barBg = i; prefs.floatingBarBg = i; refresh()
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("底色透明度", style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.weight(1f))
+                    SettingsValueText("$barAlpha%")
+                }
+                Slider(
+                    value = barAlpha.toFloat(),
+                    onValueChange = { barAlpha = it.roundToInt() },
+                    onValueChangeFinished = {
+                        prefs.floatingBarBgAlpha = barAlpha; refresh()
+                    },
+                    valueRange = 0f..100f,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Divider()
+            ToggleRow("文字阴影", "无底色时靠阴影保证在浅色背景上也能看清",
+                barShadow, anchor = "lyrics.floatingBarShadow") {
+                barShadow = it; prefs.floatingBarShadow = it; refresh()
+            }
+        }
     }
 }

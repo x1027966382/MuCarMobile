@@ -66,7 +66,9 @@ object OnlineResolve {
     // 1.4.14：单路硬超时 12s。插件内多 API 串行重试+宿主同步 HTTP 时协程
     // 取消打不断，旧 withTimeoutOrNull 要等阻塞结束（实测一路跑 92s 占死
     // 窗口）。现在每路放独立作用域，超时即记失败返回、不等阻塞线程。
-    const val ATTEMPT_TIMEOUT_MS = 12_000L
+    // 尝试硬超时须容纳闸门排队（优先通道 8s）+ 自搜/取链两次调用，
+    // 旧 12s 下排队中的尝试没真正执行就被判超时并计自动关闭
+    const val ATTEMPT_TIMEOUT_MS = 20_000L
     /** 一轮竞速总预算：精确批与兜底批共享，超了不再开新批。 */
     const val RACE_BUDGET_MS = 40_000L
 

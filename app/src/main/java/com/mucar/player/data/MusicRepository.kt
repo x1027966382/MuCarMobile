@@ -67,11 +67,19 @@ class MusicRepository(private val context: Context) {
                     }
                 }
         }
+        // 扫描目录黑白名单：只过滤系统媒体库结果，下载歌曲不受影响
+        val scanMode = Prefs.scanMode
+        val scanDirs = Prefs.scanDirs
+        val filtered = if (scanMode == ScanFilter.MODE_ALL || scanDirs.isEmpty()) {
+            result
+        } else {
+            result.filter { ScanFilter.shouldInclude(it.path, scanMode, scanDirs) }
+        }
         // 在线下载到本地的歌曲并入曲库（filesDir/downloads + 清单）
         val downloaded = runCatching {
             com.mucar.player.data.online.OnlineDownloader.downloadedSongs(context)
         }.getOrDefault(emptyList())
-        (result + downloaded).distinctBy { it.id }
+        (filtered + downloaded).distinctBy { it.id }
     }
 
     private fun clean(raw: String?): String? {

@@ -73,9 +73,41 @@ fun MainViewModel.loadSongs(force: Boolean = false) {
 
 fun MainViewModel.refreshLibrary() = loadSongs(force = true)
 
+// ---------- 播放历史 ----------
+
+fun MainViewModel.removePlayHistory(songId: Long) {
+    _playHistory.value = PlaylistStore.removeHistory(songId)
+    _recentIds.value = PlaylistStore.removeRecent(songId)
+}
+
+fun MainViewModel.clearPlayHistory() {
+    _playHistory.value = PlaylistStore.clearHistory()
+    _recentIds.value = PlaylistStore.clearRecent()
+}
+
+// ---------- 搜索历史 ----------
+
+fun MainViewModel.recordSearch(term: String) {
+    _searchHistory.value = Prefs.recordSearchHistory(term)
+}
+
+fun MainViewModel.removeSearchHistory(term: String) {
+    _searchHistory.value = Prefs.removeSearchHistory(term)
+}
+
+fun MainViewModel.clearSearchHistory() {
+    _searchHistory.value = Prefs.clearSearchHistory()
+}
+
 fun MainViewModel.setSortMode(mode: Int) {
     Prefs.sortMode = mode
     _sortMode.value = mode
+}
+
+fun MainViewModel.setPlaylistSortMode(mode: Int) {
+    val v = com.mucar.player.data.PlaylistSort.normalize(mode)
+    Prefs.playlistSortMode = v
+    _playlistSortMode.value = v
 }
 
 internal fun MainViewModel.sortList(list: List<Song>, mode: Int): List<Song> = when (mode) {
@@ -114,6 +146,8 @@ fun MainViewModel.switchAccount(id: String, pin: String?): Boolean {
     _favorites.value = com.mucar.player.data.Prefs.favoriteIds()
     _playCounts.value = com.mucar.player.data.PlaylistStore.loadCounts()
     _recentIds.value = com.mucar.player.data.PlaylistStore.loadRecent()
+    _searchHistory.value = com.mucar.player.data.Prefs.searchHistory()
+    _playHistory.value = com.mucar.player.data.PlaylistStore.loadHistory()
     // 周报按档案隔离：切档后立刻换成新档的听歌日志（待落盘段属于旧档，先丢弃防串档）
     pendingListenMs = 0L
     pendingListenArtist = ""
@@ -186,7 +220,7 @@ fun MainViewModel.importPlaylist(uri: Uri, displayName: String) {
             val current = _playlists.value.toMutableList()
             var name = base
             var number = 2
-            while (current.any { it.name == name } || name == "最近播放" || name == "最常播放") {
+            while (current.any { it.name == name } || name == "最近播放" || name == "播放历史" || name == "最常播放") {
                 name = "$base ($number)"
                 number++
             }
@@ -204,6 +238,7 @@ fun MainViewModel.createPlaylist(name: String) {
     if (name.isBlank()) return
     viewModelScope.launch {
         val cur = _playlists.value.toMutableList()
+        if (name.trim() in setOf("最近播放", "播放历史", "最常播放")) return@launch
         if (cur.any { it.name == name.trim() }) return@launch
         cur += Playlist(name.trim(), emptyList())
         PlaylistStore.savePlaylists(cur)

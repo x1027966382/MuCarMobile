@@ -95,7 +95,7 @@ import kotlinx.coroutines.launch
 /** 设置 · 网络与存储：Navidrome/Subsonic 服务器管理 + 缓存管理。 */
 
 @Composable
-internal fun SettingsNetworkSection(state: SettingsState, events: SettingsEvents) {
+internal fun SettingsNetworkSection(state: SettingsState, events: SettingsEvents, onOpenDownloads: () -> Unit = {}) {
     val ctx = LocalContext.current
     val card = MaterialTheme.colorScheme.surface
     var showSubsonicDialog by remember { mutableStateOf(false) }
@@ -111,6 +111,12 @@ internal fun SettingsNetworkSection(state: SettingsState, events: SettingsEvents
     var settingsAlive by remember { mutableStateOf(true) }
     DisposableEffect(Unit) {
         onDispose { settingsAlive = false }
+    }
+    SectionHeader("下载")
+    SettingsCard(cardColor = card) {
+        NavRow(Icons.Rounded.CloudDownload, "下载管理",
+            "下载队列 · 暂停/继续/重试 · 并发 · 已下载歌曲",
+            anchor = "network.downloadQueue") { onOpenDownloads() }
     }
     SectionHeader("Navidrome 音乐库")
     SettingsCard(cardColor = card) {
@@ -203,7 +209,7 @@ internal fun SettingsNetworkSection(state: SettingsState, events: SettingsEvents
         }
     }
 
-    DownloadSettingsSection(card)
+    DownloadSettingsSection(card, state, events)
     LrcApiSettingsSection(card)
     CacheManagementSection(card, events)
 
@@ -255,7 +261,7 @@ if (showSubsonicDialog) {
 
 /** 在线与下载设置：播放音质 + 下载默认音质 + 下载目录（SAF）。改目录只影响新下载。 */
 @Composable
-internal fun DownloadSettingsSection(card: Color) {
+internal fun DownloadSettingsSection(card: Color, state: SettingsState, events: SettingsEvents) {
     val ctx = LocalContext.current
     var quality by remember {
         mutableStateOf(
@@ -297,6 +303,24 @@ internal fun DownloadSettingsSection(card: Color) {
     }
     SectionHeader("在线与下载")
     SettingsCard(cardColor = card) {
+        ToggleRow(
+            title = "移动网络播放",
+            subtitle = "关闭后在移动数据等计费网络下不播放在线与 Navidrome 歌曲" +
+                "（本地歌曲不受影响，正在播的歌不中断、下一首起拦截）",
+            checked = state.cellularPlayAllowed,
+            anchor = "network.cellularPlay",
+            onChange = events.onCellularPlayAllowed,
+        )
+        Divider()
+        ToggleRow(
+            title = "移动网络下载",
+            subtitle = "关闭后在计费网络下下载任务排队等待，连上 Wi-Fi 自动开始" +
+                "（已在下载的任务不中断）",
+            checked = state.cellularDownloadAllowed,
+            anchor = "network.cellularDownload",
+            onChange = events.onCellularDownloadAllowed,
+        )
+        Divider()
         Column(
             modifier = Modifier.fillMaxWidth().settingsAnchor("network.playQuality")
                 .padding(horizontal = 16.dp, vertical = 14.dp),

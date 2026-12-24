@@ -1,0 +1,25 @@
+{
+  "format": "mumusic-effect",
+  "formatVersion": 1,
+  "name": "纯净人声",
+  "author": "MuMusic",
+  "version": "1.0.0",
+  "description": "人声靠前，低频收干净（听感模拟，非品牌授权或原厂调音）",
+  "eq": [
+    -4,
+    -4,
+    -3,
+    -1,
+    2,
+    3,
+    5,
+    5,
+    3,
+    1
+  ],
+  "bass": 10,
+  "surround": 15,
+  "reverb": 5,
+  "loudness": 25,
+  "preGainDb": -3.5
+}

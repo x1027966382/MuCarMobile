@@ -175,8 +175,25 @@ object PluginDownload {
         urls: List<String>,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): Pair<List<Fetched>, List<Pair<String, String>>> {
+        val result = fetchAllDetailed(urls, onProgress)
+        return result.fetched to result.failures
+    }
+
+    /** fetchAll 详细结果：额外给出被识别为订阅清单的输入 URL。 */
+    data class FetchAllResult(
+        val fetched: List<Fetched>,
+        val failures: List<Pair<String, String>>,
+        /** 输入中拉到订阅清单（plugins 数组）的 URL，供保存为订阅源 */
+        val manifestUrls: List<String>,
+    )
+
+    suspend fun fetchAllDetailed(
+        urls: List<String>,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+    ): FetchAllResult {
         val failures = mutableListOf<Pair<String, String>>()
         val fetched = mutableListOf<Fetched>()
+        val manifestUrls = mutableListOf<String>()
         val seen = mutableSetOf<String>()
         var queue = urls.map { it.trim() }.filter { it.isNotEmpty() && seen.add(it) }
         var done = 0
@@ -214,8 +231,11 @@ object PluginDownload {
                         sub == null -> fetched += f
                         sub.isEmpty() -> failures += hostOf(url).ifBlank { url } to
                             "订阅清单里没有有效的插件链接"
-                        else -> sub.forEach { e ->
-                            if (seen.add(e.url)) next += e.url
+                        else -> {
+                            manifestUrls += url
+                            sub.forEach { e ->
+                                if (seen.add(e.url)) next += e.url
+                            }
                         }
                     }
                 }.onFailure { e ->
@@ -230,6 +250,6 @@ object PluginDownload {
             }
             expand = false
         }
-        return fetched to failures
+        return FetchAllResult(fetched, failures, manifestUrls)
     }
 }

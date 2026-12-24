@@ -23,10 +23,14 @@ data class EffectProfile(
     val surround: Int = 0,           // 0..100 Virtualizer
     val reverb: Int = 0,             // 0..100 混响综合强度
     val loudnessCompensation: Int = 0, // 0..100 固定响度补偿
+    val author: String = "",           // 音效插件作者（.mueffect.json）
+    val effectVersion: String = "",    // 音效插件版本，如 1.0.0
+    val preGainDbOverride: Float? = null, // 插件指定预增益（只衰减，-12..0 dB）
 ) {
-    /** 防削顶预增益：最大提升越多，整体先衰减越多（只衰减不放大）。 */
+    /** 防削顶预增益：插件指定优先，否则按最大提升自动衰减（只衰减不放大）。 */
     val preGainDb: Float
         get() {
+            preGainDbOverride?.let { return it.coerceIn(-MAX_DB, 0f) }
             val maxBoost = eqBandsDb.maxOrNull() ?: 0f
             val bassExtra = bassBoost / 100f * 3f
             return -(maxOf(0f, maxBoost) * 0.7f + bassExtra * 0.5f)
@@ -34,6 +38,10 @@ data class EffectProfile(
 
     fun normalized(): EffectProfile = copy(
         name = name.take(MAX_NAME_LEN).ifBlank { "自定义音效" },
+        author = author.take(32),
+        effectVersion = effectVersion.take(16),
+        preGainDbOverride = preGainDbOverride
+            ?.takeIf { it.isFinite() }?.coerceIn(-MAX_DB, 0f),
         eqBandsDb = List(BAND_COUNT) { i ->
             (eqBandsDb.getOrNull(i) ?: 0f).coerceIn(-MAX_DB, MAX_DB)
         },
@@ -47,7 +55,7 @@ data class EffectProfile(
     fun signature(): String = buildString {
         append(id); append('|')
         eqBandsDb.forEach { append("%.1f,".format(it)) }
-        append("|$bassBoost|$surround|$reverb|$loudnessCompensation")
+        append("|$bassBoost|$surround|$reverb|$loudnessCompensation|${"%.1f".format(preGainDb)}")
     }
 
     companion object {
@@ -184,7 +192,8 @@ object EffectProfileJson {
     fun encode(profile: EffectProfile): String {
         val p = profile.normalized()
         val eq = p.eqBandsDb.joinToString(",") { "%.1f".format(it) }
-        return """{"version":$FORMAT_VERSION,"id":${quote(p.id)},"name":${quote(p.name)},"desc":${quote(p.desc)},"category":"${p.category.name}","eqBandsDb":[$eq],"bassBoost":${p.bassBoost},"surround":${p.surround},"reverb":${p.reverb},"loudnessCompensation":${p.loudnessCompensation}}"""
+        val preGain = p.preGainDbOverride?.let { ""","preGainDb":${"%.1f".format(it)}""" } ?: ""
+        return """{"version":$FORMAT_VERSION,"id":${quote(p.id)},"name":${quote(p.name)},"desc":${quote(p.desc)},"category":"${p.category.name}","author":${quote(p.author)},"effectVersion":${quote(p.effectVersion)},"eqBandsDb":[$eq],"bassBoost":${p.bassBoost},"surround":${p.surround},"reverb":${p.reverb},"loudnessCompensation":${p.loudnessCompensation}$preGain}"""
     }
 
     fun encodeList(profiles: List<EffectProfile>): String =
@@ -226,6 +235,9 @@ object EffectProfileJson {
             surround = intField("surround"),
             reverb = intField("reverb"),
             loudnessCompensation = intField("loudnessCompensation"),
+            author = (obj["author"] as? String)?.take(32) ?: "",
+            effectVersion = (obj["effectVersion"] as? String)?.take(16) ?: "",
+            preGainDbOverride = (obj["preGainDb"] as? Number)?.toFloat(),
         ).normalized()
     }
 

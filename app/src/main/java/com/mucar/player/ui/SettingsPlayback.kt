@@ -126,6 +126,15 @@ internal fun SettingsPlaybackSection(
         )
         Divider()
         ToggleRow(
+            title = "同时播放（不抢音频焦点）",
+            subtitle = "开启后 MuMusic 不再抢占音频焦点，可与其它应用同时出声；" +
+                "来电或其它应用播放时不会自动让出。拔耳机仍会自动暂停",
+            checked = state.allowSimultaneousPlay,
+            anchor = "playback.simultaneous",
+            onChange = events.onAllowSimultaneousPlay,
+        )
+        Divider()
+        ToggleRow(
             title = "蓝牙重连后自动继续",
             subtitle = "只有'上次是因为断开才停的'才继续；你自己手动暂停的，不会突然出声",
             checked = state.resumeOnBtReconnect,
@@ -305,6 +314,15 @@ internal fun SettingsPlaybackSection(
                 }
             }
         }
+        Divider()
+        ToggleRow(
+            title = "定时关闭等当前曲放完",
+            subtitle = "睡眠定时到点后不立刻暂停，等当前这首播完再停（下一首不会开始）；" +
+                "手动切歌会取消这次等待",
+            checked = state.sleepWaitTrackEnd,
+            anchor = "playback.sleepWaitTrackEnd",
+            onChange = events.onSleepWaitTrackEnd,
+        )
         Divider()
         Column(
             modifier = Modifier.fillMaxWidth().settingsAnchor("playback.speedDefault")

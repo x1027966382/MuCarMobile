@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -90,7 +91,7 @@ import kotlinx.coroutines.launch
 import com.mucar.player.ui.theme.Dimens
 import java.io.File
 
-private const val PL_RECENT = "最近播放"
+private const val PL_RECENT = "播放历史"
 private const val PL_TOP = "最常播放"
 
 @Composable
@@ -107,6 +108,11 @@ fun LibraryScreen(
     onImportPlaylist: () -> Unit,
     playCounts: Map<Long, Int>,
     recentIds: List<Long>,
+    playHistory: List<com.mucar.player.data.PlayHistoryEntry> = emptyList(),
+    onRemovePlayHistory: (Long) -> Unit = {},
+    onClearPlayHistory: () -> Unit = {},
+    playlistSortMode: Int = com.mucar.player.data.PlaylistSort.ADDED_ORDER,
+    onPlaylistSortChange: (Int) -> Unit = {},
     isPlaying: Boolean,
     onQueryChange: (String) -> Unit,
     onRequestPermission: () -> Unit,
@@ -135,6 +141,7 @@ fun LibraryScreen(
     var albumFilter by remember { mutableStateOf<Long?>(null) }
     var artistFilter by remember { mutableStateOf<String?>(null) }
     var folderFilter by remember { mutableStateOf<String?>(null) }
+    var folderBrowsePath by remember { mutableStateOf<String?>(null) }
     var openPlaylist by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(tabRequest.second) {
         if (tabRequest.second > 0) {
@@ -163,6 +170,8 @@ fun LibraryScreen(
     var sortMenuOpen by remember { mutableStateOf(false) }
     var showNewPlaylistDialog by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<String?>(null) }
+    var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var playlistSortMenuOpen by remember { mutableStateOf(false) }
     // 3.4.19：网络搜索合并到曲库搜索
     var netResults by remember { mutableStateOf<List<OnlineSearch.Result>>(emptyList()) }
     var netLoading by remember { mutableStateOf(false) }
@@ -187,9 +196,7 @@ fun LibraryScreen(
                 (folderFilter == null || File(song.path).parent == folderFilter) &&
                 (
                     query.isBlank() ||
-                        song.title.contains(query, ignoreCase = true) ||
-                        song.artist.contains(query, ignoreCase = true) ||
-                        song.album.contains(query, ignoreCase = true)
+                        com.mucar.player.data.PinyinSearch.matchesSong(song, query)
                     )
         }
     }
@@ -235,15 +242,22 @@ fun LibraryScreen(
             .sortedBy { it.first }
     }
 
-    val playlistSongs = remember(openPlaylist, songsById, songs, onlineSongs, recentIds, playCounts, playlists) {
+    val playlistSongs = remember(
+        openPlaylist, songsById, songs, onlineSongs, recentIds, playCounts, playlists,
+        playHistory, playlistSortMode,
+    ) {
         when (openPlaylist) {
-            PL_RECENT -> recentIds.mapNotNull { songsById[it] }
+            PL_RECENT -> playHistory.mapNotNull { songsById[it.songId] }
             PL_TOP -> (songs + onlineSongs).distinctBy { it.id }
                 .filter { (playCounts[it.id] ?: 0) > 0 }
                 .sortedByDescending { playCounts[it.id] ?: 0 }
             null -> null
             else -> playlists.find { it.name == openPlaylist }
-                ?.let { p -> p.songIds.mapNotNull { songsById[it] } }
+                ?.let { p ->
+                    com.mucar.player.data.PlaylistSort.sort(
+                        p.songIds.mapNotNull { songsById[it] }, playlistSortMode,
+                    )
+                }
         }
     }
 
@@ -345,7 +359,7 @@ fun LibraryScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
-            placeholder = { Text("搜索歌曲、歌手、专辑") },
+            placeholder = { Text("搜索歌曲、歌手、专辑（支持拼音）") },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
             singleLine = true,
             shape = RoundedCornerShape(50.dp), // iOS 26 胶囊搜索框
@@ -504,6 +518,51 @@ fun LibraryScreen(
                 }) {
                     Text("播放全部")
                 }
+                if (openPlaylist != PL_RECENT && openPlaylist != PL_TOP) {
+                    Box {
+                        TextButton(onClick = { playlistSortMenuOpen = true }) {
+                            Text(
+                                "歌单排序：" +
+                                    com.mucar.player.data.PlaylistSort
+                                        .label(playlistSortMode),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = playlistSortMenuOpen,
+                            onDismissRequest = { playlistSortMenuOpen = false },
+                        ) {
+                            com.mucar.player.data.PlaylistSort.MODES.forEach { mode ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (playlistSortMode == mode) {
+                                                "· " + com.mucar.player.data
+                                                    .PlaylistSort.label(mode)
+                                            } else {
+                                                com.mucar.player.data
+                                                    .PlaylistSort.label(mode)
+                                            },
+                                            color = if (playlistSortMode == mode) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                        )
+                                    },
+                                    onClick = {
+                                        onPlaylistSortChange(mode)
+                                        playlistSortMenuOpen = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                if (openPlaylist == PL_RECENT && playHistory.isNotEmpty()) {
+                    TextButton(onClick = { showClearHistoryDialog = true }) {
+                        Text("清空历史")
+                    }
+                }
             }
         }
 
@@ -519,7 +578,20 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 12.dp),
                 ) {
+                    if (openPlaylist == PL_RECENT && (playlistSongs ?: emptyList()).isEmpty()) {
+                        item {
+                            Text(
+                                "暂无播放历史，播一首歌就会记在这里。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                            )
+                        }
+                    }
                     itemsIndexed(playlistSongs ?: emptyList(), key = { _, s -> s.id }, contentType = { _, _ -> "song" }) { index, song ->
+                        val historyEntry = if (openPlaylist == PL_RECENT) {
+                            playHistory.firstOrNull { it.songId == song.id }
+                        } else null
                         SongRow(
                             song = song,
                             isCurrent = song.id == currentSongId,
@@ -528,6 +600,14 @@ fun LibraryScreen(
                             onClick = { onPlay(playlistSongs ?: emptyList(), index) },
                             onLongPress = { onSongDetail(song) },
                             onToggleFavorite = { onToggleFavorite(song) },
+                            trailingLabel = historyEntry?.let {
+                                com.mucar.player.data.PlayHistoryLogic.timeLabel(
+                                    it.playedAtMs, System.currentTimeMillis(),
+                                )
+                            },
+                            onDelete = if (historyEntry != null) {
+                                { onRemovePlayHistory(song.id) }
+                            } else null,
                         )
                     }
                 }
@@ -536,7 +616,7 @@ fun LibraryScreen(
                     contentPadding = PaddingValues(bottom = 12.dp),
                 ) {
                     item {
-                        CategoryRow(Icons.Rounded.History, "最近播放", recentIds.size) {
+                        CategoryRow(Icons.Rounded.History, "播放历史", playHistory.size) {
                             openPlaylist = PL_RECENT
                         }
                         CategoryRow(Icons.Rounded.LocalFireDepartment, "最常播放", playCounts.count { it.value > 0 }) {
@@ -709,13 +789,71 @@ fun LibraryScreen(
                         }
                     }
                 }
-                else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    itemsIndexed(folders, key = { _, f -> f.first }) { _, folder ->
-                        FolderRow(folder.second.size, folder.third, folder.first) {
-                            folderFilter = folder.first
-                            albumFilter = null
-                            artistFilter = null
-                            tab = 0
+                else -> {
+                    // 文件夹层级浏览：面包屑 + 子目录 + 本目录歌曲
+                    val localSongs = songs.filter { it.path.startsWith("/") }
+                    val root = com.mucar.player.data.FolderBrowse
+                        .rootDir(localSongs.map { it.path })
+                    val currentDir = folderBrowsePath
+                        ?.takeIf { it == root || it.startsWith("$root/") } ?: root
+                    val (subDirs, herePaths) = com.mucar.player.data.FolderBrowse
+                        .childrenOf(localSongs.map { it.path }, currentDir)
+                    val byPath = localSongs.associateBy { it.path }
+                    val hereSongs = herePaths.mapNotNull { byPath[it] }
+                    val crumbs = com.mucar.player.data.FolderBrowse
+                        .breadcrumbs(root, currentDir)
+                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (currentDir != root) {
+                                    TextButton(onClick = {
+                                        folderBrowsePath =
+                                            com.mucar.player.data.FolderBrowse
+                                                .parentOf(currentDir)
+                                    }) { Text("< 上级") }
+                                }
+                                Text(
+                                    text = crumbs.joinToString(" / ") { it.first },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (subDirs.isEmpty() && hereSongs.isEmpty()) {
+                                Text(
+                                    "这个目录下没有歌曲",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(
+                                        horizontal = 20.dp, vertical = 12.dp,
+                                    ),
+                                )
+                            }
+                        }
+                        itemsIndexed(subDirs, key = { _, d -> d.path }) { _, dir ->
+                            FolderRow(dir.songCount, dir.name, dir.path) {
+                                folderBrowsePath = dir.path
+                            }
+                        }
+                        itemsIndexed(
+                            hereSongs, key = { _, s -> "folder-" + s.id },
+                            contentType = { _, _ -> "song" },
+                        ) { index, song ->
+                            SongRow(
+                                song = song,
+                                isCurrent = song.id == currentSongId,
+                                isCurrentPlaying = song.id == currentSongId && isPlaying,
+                                isFavorite = song.id in favorites,
+                                onClick = { onPlay(hereSongs, index) },
+                                onLongPress = { onSongDetail(song) },
+                                onToggleFavorite = { onToggleFavorite(song) },
+                            )
                         }
                     }
                 }
@@ -745,6 +883,23 @@ fun LibraryScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showNewPlaylistDialog = false }) { Text("取消") }
+            },
+        )
+    }
+
+    if (showClearHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryDialog = false },
+            title = { Text("清空播放历史") },
+            text = { Text("确定清空全部播放历史吗？首页「最近播放」也会一起清掉，播放次数不受影响。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    onClearPlayHistory()
+                    showClearHistoryDialog = false
+                }) { Text("清空") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryDialog = false }) { Text("取消") }
             },
         )
     }
@@ -946,6 +1101,9 @@ private fun SongRow(
     onClick: () -> Unit,
     onLongPress: () -> Unit,
     onToggleFavorite: () -> Unit,
+    /** 播放历史行：副标题后附播放时刻，并显示单删按钮 */
+    trailingLabel: String? = null,
+    onDelete: (() -> Unit)? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -973,7 +1131,8 @@ private fun SongRow(
                 color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = "${song.artist} · ${song.album}",
+                text = "${song.artist} · ${song.album}" +
+                    (trailingLabel?.let { " · $it" } ?: ""),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall,
@@ -995,7 +1154,18 @@ private fun SongRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Spacer(Modifier.width(12.dp))
+        if (onDelete != null) {
+            IconButton(onClick = onDelete) {
+                Icon(
+                    Icons.Rounded.DeleteOutline,
+                    contentDescription = "删除这条播放历史",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        } else {
+            Spacer(Modifier.width(12.dp))
+        }
     }
     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
         DropdownMenuItem(

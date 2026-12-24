@@ -59,6 +59,11 @@ class ScriptAutoDisableTest {
             ScriptAutoDisable.FailKind.NETWORK,
             ScriptAutoDisable.classify("JS 引擎繁忙"),
         )
+        // 繁忙文本带「超时」字样也不能误分类成插件超时计数
+        assertEquals(
+            ScriptAutoDisable.FailKind.NETWORK,
+            ScriptAutoDisable.classify("JS 引擎繁忙：排队超时"),
+        )
     }
 
     @Test

@@ -40,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +55,11 @@ import com.mucar.player.audio.EffectPresets
 import com.mucar.player.audio.EffectProfile
 import com.mucar.player.audio.EffectState
 import com.mucar.player.ui.theme.hyperOsTopSafe
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @Composable
@@ -73,6 +79,8 @@ fun EffectsScreen(
 ) {
     val context = LocalContext.current
     var showSaveDialog by remember { mutableStateOf(false) }
+    var showOnlineDialog by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var notice by remember { mutableStateOf<String?>(null) }
 
     val importLauncher = rememberLauncherForActivityResult(
@@ -82,7 +90,7 @@ fun EffectsScreen(
             val text = runCatching {
                 context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
             }.getOrNull()
-            notice = if (text != null && onImportJson(text) > 0) "导入成功" else "导入失败：文件不是有效的音效 JSON"
+            notice = if (text != null && onImportJson(text) > 0) "音效插件导入成功" else "导入失败：不是有效的 .mueffect.json 插件"
         }
     }
     val exportLauncher = rememberLauncherForActivityResult(
@@ -95,7 +103,7 @@ fun EffectsScreen(
                 }
                 true
             }.getOrDefault(false)
-            notice = if (ok) "已导出当前音效" else "导出失败"
+            notice = if (ok) "已导出音效插件" else "导出失败"
         }
     }
 
@@ -160,7 +168,7 @@ fun EffectsScreen(
             )
 
             if (customProfiles.isNotEmpty()) {
-                SectionTitle("我的音效")
+                SectionTitle("我的音效插件")
                 customProfiles.chunked(2).forEach { row ->
                     Row(Modifier.fillMaxWidth().padding(bottom = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -205,10 +213,11 @@ fun EffectsScreen(
                 TextButton(onClick = { showSaveDialog = true }) { Text("保存为我的音效") }
                 TextButton(onClick = {
                     importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                }) { Text("导入") }
+                }) { Text("导入插件") }
+                TextButton(onClick = { showOnlineDialog = true }) { Text("在线导入") }
                 TextButton(onClick = {
-                    exportLauncher.launch("mumusic-effect.json")
-                }) { Text("导出") }
+                    exportLauncher.launch("mumusic-effect.mueffect.json")
+                }) { Text("导出插件") }
             }
 
             Surface(
@@ -254,7 +263,63 @@ fun EffectsScreen(
             },
         )
     }
+
+    if (showOnlineDialog) {
+        var url by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!busy) showOnlineDialog = false },
+            title = { Text("在线导入音效插件") },
+            text = {
+                Column {
+                    Text("粘贴 .mueffect.json 链接，每行一个。插件是纯数据参数，不执行代码。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = url, onValueChange = { url = it },
+                        label = { Text("https://…/xxx.mueffect.json") })
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    busy = true
+                    scope.launch {
+                        val texts = withContext(Dispatchers.IO) {
+                            url.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                                .mapNotNull { downloadEffectPlugin(it) }
+                        }
+                        val count = texts.sumOf { onImportJson(it) }
+                        busy = false
+                        showOnlineDialog = false
+                        notice = if (count > 0) "在线导入成功 $count 个音效插件"
+                        else "在线导入失败：链接无效或不是音效插件"
+                    }
+                }) { Text(if (busy) "导入中…" else "导入") }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { showOnlineDialog = false }) { Text("取消") }
+            },
+        )
+    }
 }
+
+/** 下载音效插件文本：仅 http/https、上限 256KB、超时 10s。失败返回 null。 */
+private fun downloadEffectPlugin(link: String): String? = runCatching {
+    val url = URL(link)
+    require(url.protocol == "http" || url.protocol == "https")
+    val conn = url.openConnection() as HttpURLConnection
+    conn.connectTimeout = 10_000
+    conn.readTimeout = 10_000
+    conn.instanceFollowRedirects = true
+    conn.setRequestProperty("User-Agent", "MuMusic")
+    try {
+        if (conn.responseCode !in 200..299) return null
+        val bytes = conn.inputStream.use { it.readBytes() }
+        if (bytes.size > 256 * 1024) null else bytes.toString(Charsets.UTF_8)
+    } finally {
+        conn.disconnect()
+    }
+}.getOrNull()
 
 @Composable
 private fun ToggleCard(title: String, subtitle: String, checked: Boolean,
@@ -319,6 +384,14 @@ private fun PresetCard(preset: EffectProfile, selected: Boolean,
             Spacer(Modifier.height(4.dp))
             Text(preset.desc, style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (preset.author.isNotBlank() || preset.effectVersion.isNotBlank()) {
+                Text(
+                    listOf(preset.author, preset.effectVersion.takeIf { it.isNotBlank() }?.let { "v$it" })
+                        .filterNotNull().filter { it.isNotBlank() }.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }

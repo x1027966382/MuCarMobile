@@ -66,6 +66,9 @@ object ScriptAutoDisable {
     /** 纯函数：按失败原因文本分类。超时单独一类（调用方也可直接传 TIMEOUT）。 */
     fun classify(reason: String): FailKind {
         val r = reason.lowercase()
+        // 闸门繁忙优先判定：原因文本可能同时带「超时」字样（如排队超时），
+        // 本机挤占绝不能被误分类成插件超时计数
+        if ("引擎繁忙" in r) return FailKind.NETWORK
         if ("超时" in r || "timeout" in r || "timed out" in r) return FailKind.TIMEOUT
         if (NETWORK_MARKERS.any { it in r }) return FailKind.NETWORK
         return FailKind.SCRIPT

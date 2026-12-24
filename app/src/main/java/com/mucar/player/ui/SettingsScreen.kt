@@ -92,6 +92,9 @@ fun SettingsScreen(
         if (entry.page == SettingsPage.Plugins) {
             next = SettingsNav.push(next, SettingsPage.Library)
         }
+        if (entry.page == SettingsPage.Downloads) {
+            next = SettingsNav.push(next, SettingsPage.Network)
+        }
         updateStack(SettingsNav.push(next, entry.page))
     }
     // 高亮只闪几秒，之后清除，避免用户自己逛回来还亮着。
@@ -277,7 +280,13 @@ fun SettingsScreen(
                     },
                 )
                 SettingsPage.Plugins -> PluginsSection(cardColor = card)
-                SettingsPage.Network -> SettingsNetworkSection(state, events)
+                SettingsPage.Network -> SettingsNetworkSection(
+                    state, events,
+                    onOpenDownloads = {
+                        updateStack(SettingsNav.push(stack, SettingsPage.Downloads))
+                    },
+                )
+                SettingsPage.Downloads -> SettingsDownloadsSection(events)
                 SettingsPage.Data -> {
                     SettingsDiagnosticsSection(events)
                     SettingsAboutSection()

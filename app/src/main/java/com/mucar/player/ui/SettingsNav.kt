@@ -15,6 +15,7 @@ enum class SettingsPage(val title: String) {
     Library("媒体库与在线"),
     Plugins("插件"),
     Network("网络与存储"),
+    Downloads("下载管理"),
     Data("数据与关于"),
 }
 

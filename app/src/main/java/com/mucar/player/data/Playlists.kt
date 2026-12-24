@@ -158,4 +158,55 @@ object PlaylistStore {
         sp.edit().putString("recent", arr.toString()).apply()
         return list
     }
+
+    fun removeRecent(id: Long): List<Long> {
+        if (!ready) return emptyList()
+        val list = loadRecentLocked()
+        list.remove(id)
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        sp.edit().putString("recent", arr.toString()).apply()
+        return list
+    }
+
+    fun clearRecent(): List<Long> {
+        if (ready) sp.edit().remove("recent").apply()
+        return emptyList()
+    }
+
+    // ---------- 播放历史（带时刻，最多 200 条，历史页用） ----------
+
+    fun loadHistory(): List<PlayHistoryEntry> {
+        if (!ready) return emptyList()
+        val raw = sp.getString("playHistory", null)
+        if (raw != null) return PlayHistoryLogic.decode(raw)
+        // 首次升级：用旧最近播放做种子（无时刻），并落盘避免每次重迁
+        val seeded = PlayHistoryLogic.seedFromRecent(loadRecentLocked())
+        if (seeded.isNotEmpty()) {
+            sp.edit().putString("playHistory", PlayHistoryLogic.encode(seeded)).apply()
+        }
+        return seeded
+    }
+
+    private fun saveHistory(history: List<PlayHistoryEntry>): List<PlayHistoryEntry> {
+        if (ready) {
+            sp.edit().putString("playHistory", PlayHistoryLogic.encode(history)).apply()
+        }
+        return history
+    }
+
+    fun pushHistory(id: Long, playedAtMs: Long): List<PlayHistoryEntry> {
+        if (!ready) return emptyList()
+        return saveHistory(PlayHistoryLogic.push(loadHistory(), id, playedAtMs))
+    }
+
+    fun removeHistory(id: Long): List<PlayHistoryEntry> {
+        if (!ready) return emptyList()
+        return saveHistory(PlayHistoryLogic.remove(loadHistory(), id))
+    }
+
+    fun clearHistory(): List<PlayHistoryEntry> {
+        if (ready) sp.edit().remove("playHistory").apply()
+        return emptyList()
+    }
 }

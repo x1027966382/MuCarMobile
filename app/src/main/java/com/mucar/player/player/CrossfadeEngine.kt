@@ -624,6 +624,7 @@ object CrossfadeEngine {
         if (!main.playWhenReady) return "playWhenReady=false"
         if (main.playbackState != Player.STATE_READY) return "状态非 READY"
         if (main.repeatMode == Player.REPEAT_MODE_ONE) return "单曲循环"
+        if (PlayerHolder.sleepWaitTrackEndPending) return "睡眠定时等当前曲放完"
         if (!main.hasNextMediaItem()) return "无下一首"
         if (main.mediaItemCount < 2) return "队列仅一首"
         val duration = main.duration

@@ -198,6 +198,20 @@ fun MainViewModel.play(list: List<Song>, index: Int) {
     val cleanList = list.distinctBy { it.id }
     if (cleanList.isEmpty()) return
     val start = index.coerceIn(0, cleanList.lastIndex)
+    // 移动网络播放关：起始曲是网络曲目就不开始（队列保持原样，可改播本地歌）
+    if (!com.mucar.player.data.CellularNetwork
+            .canPlaySong(getApplication(), cleanList[start])
+    ) {
+        _onlineStatus.value =
+            com.mucar.player.data.CellularPolicy.PLAY_BLOCKED_MESSAGE
+        android.widget.Toast.makeText(
+            getApplication(),
+            com.mucar.player.data.CellularPolicy.PLAY_BLOCKED_MESSAGE,
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+        record("移动网络播放已关，拦截播放: ${cleanList[start].title}")
+        return
+    }
     playSession++ // 作废仍在进行的后台补全
     onlineConsecutiveFailures = 0
     cleanList.getOrNull(index.coerceIn(0, cleanList.lastIndex))?.let {
@@ -263,6 +277,16 @@ fun MainViewModel.play(list: List<Song>, index: Int) {
  */
 
 fun MainViewModel.playOnline(song: Song) {
+    if (com.mucar.player.data.CellularNetwork.isPlayBlocked(getApplication())) {
+        _onlineStatus.value =
+            com.mucar.player.data.CellularPolicy.PLAY_BLOCKED_MESSAGE
+        android.widget.Toast.makeText(
+            getApplication(),
+            com.mucar.player.data.CellularPolicy.PLAY_BLOCKED_MESSAGE,
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+        return
+    }
     if (!com.mucar.player.data.Prefs.pluginEnabled) {
         _onlineStatus.value = "未启用 MusicFree 插件，无法在线播放"
         record("在线播放: 未启用 MusicFree 插件")
@@ -389,6 +413,13 @@ internal fun MainViewModel.ensureOnlineResolved(
 ) {
     val song = _queue.value.getOrNull(index) ?: return
     val ref = com.mucar.player.data.online.OnlineTrack.refOf(song) ?: return
+    if (com.mucar.player.data.CellularNetwork.isPlayBlocked(getApplication())) {
+        if (index == _index.value) {
+            _onlineStatus.value =
+                com.mucar.player.data.CellularPolicy.PLAY_BLOCKED_MESSAGE
+        }
+        return
+    }
     if (com.mucar.player.data.online.OnlineUrlCache.isResolved(song.uri)) {
         if (index == _index.value) {
             val resolved = com.mucar.player.data.online.OnlineUrlCache.peek(song.uri)
@@ -570,6 +601,19 @@ fun MainViewModel.playNext(song: Song) {
 }
 
 fun MainViewModel.jumpTo(index: Int) {
+    val target = _queue.value.getOrNull(index)
+    if (target != null &&
+        !com.mucar.player.data.CellularNetwork.canPlaySong(getApplication(), target)
+    ) {
+        _onlineStatus.value =
+            com.mucar.player.data.CellularPolicy.PLAY_BLOCKED_MESSAGE
+        android.widget.Toast.makeText(
+            getApplication(),
+            com.mucar.player.data.CellularPolicy.PLAY_BLOCKED_MESSAGE,
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+        return
+    }
     if (index in 0 until player.mediaItemCount) {
         com.mucar.player.player.CrossfadeEngine.cancel()
         player.seekTo(index, 0L)
@@ -592,6 +636,18 @@ fun MainViewModel.togglePlay() {
     // 耳机单击是延迟执行的，界面上刚点过就别让那一击再补一次
     com.mucar.player.player.MediaButtons.cancelPending()
     val current = _queue.value.getOrNull(_index.value)
+    if (!player.isPlaying && current != null &&
+        !com.mucar.player.data.CellularNetwork.canPlaySong(getApplication(), current)
+    ) {
+        _onlineStatus.value =
+            com.mucar.player.data.CellularPolicy.PLAY_BLOCKED_MESSAGE
+        android.widget.Toast.makeText(
+            getApplication(),
+            com.mucar.player.data.CellularPolicy.PLAY_BLOCKED_MESSAGE,
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
+        return
+    }
     if (!player.isPlaying && current != null &&
         com.mucar.player.data.online.OnlineTrack.isOnline(current) &&
         !com.mucar.player.data.online.OnlineUrlCache.isResolved(current.uri)
@@ -658,6 +714,7 @@ fun MainViewModel.cycleRepeat() {
 
 fun MainViewModel.startSleepTimer(minutes: Int) {
     sleepJob?.cancel()
+    clearSleepWaitPending()
     val total = minutes * 60
     _sleepRemainSec.value = total
     sleepJob = viewModelScope.launch {
@@ -668,8 +725,24 @@ fun MainViewModel.startSleepTimer(minutes: Int) {
             _sleepRemainSec.value = remain
         }
         if (isActive) {
-            player.pause()
-            _sleepRemainSec.value = null
+            when (com.mucar.player.data.SleepTimerLogic.onExpire(
+                waitTrackEnd = _sleepWaitTrackEnd.value,
+                isPlaying = player.isPlaying,
+            )) {
+                com.mucar.player.data.SleepTimerLogic.ExpireAction.PAUSE_NOW -> {
+                    player.pause()
+                    _sleepRemainSec.value = null
+                }
+                com.mucar.player.data.SleepTimerLogic.ExpireAction.WAIT_TRACK_END -> {
+                    // 挂待停：曲终由 pauseAtEnd 暂停、或自动切歌时 VM 暂停；
+                    // 混音引擎见 PlayerHolder 标记后不再启动交叉。
+                    _sleepWaitPending.value = true
+                    com.mucar.player.player.PlayerHolder
+                        .sleepWaitTrackEndPending = true
+                    runCatching { player.setPauseAtEndOfMediaItems(true) }
+                    record("睡眠定时到点，等当前曲放完再停")
+                }
+            }
         }
     }
 }
@@ -678,6 +751,84 @@ fun MainViewModel.cancelSleepTimer() {
     sleepJob?.cancel()
     sleepJob = null
     _sleepRemainSec.value = null
+    clearSleepWaitPending()
+}
+
+/** 清待停标记并恢复曲终不暂停（不改变当前播放状态）。 */
+internal fun MainViewModel.clearSleepWaitPending() {
+    if (_sleepWaitPending.value) {
+        _sleepWaitPending.value = false
+        _sleepRemainSec.value = null
+    }
+    com.mucar.player.player.PlayerHolder.sleepWaitTrackEndPending = false
+    runCatching { player.setPauseAtEndOfMediaItems(false) }
+}
+
+/** 待停期间切歌：自动/重播/混音交接 → 暂停收尾；手动切歌 → 只取消待停。 */
+internal fun MainViewModel.handleSleepWaitTransition(reason: Int) {
+    val autoOrRepeat = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+        reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT ||
+        com.mucar.player.player.CrossfadeEngine.isTransitioning()
+    when (com.mucar.player.data.SleepTimerLogic.onTransition(
+        pending = _sleepWaitPending.value,
+        autoOrRepeat = autoOrRepeat,
+    )) {
+        com.mucar.player.data.SleepTimerLogic.TransitionAction.PAUSE_AND_CLEAR -> {
+            clearSleepWaitPending()
+            player.pause()
+            record("当前曲放完，睡眠定时暂停")
+        }
+        com.mucar.player.data.SleepTimerLogic.TransitionAction.CLEAR_ONLY ->
+            clearSleepWaitPending()
+        com.mucar.player.data.SleepTimerLogic.TransitionAction.IGNORE -> Unit
+    }
+}
+
+/** pauseAtEndOfMediaItems 曲终暂停（未切歌）时收尾待停。 */
+internal fun MainViewModel.handleSleepWaitPausedAtEnd() {
+    if (!_sleepWaitPending.value) return
+    val duration = player.duration
+    val nearEnd = duration > 0L && player.currentPosition >= duration - 1_500L
+    if (nearEnd || player.playbackState == Player.STATE_ENDED) {
+        clearSleepWaitPending()
+        player.pause()
+        record("当前曲放完，睡眠定时暂停")
+    }
+}
+
+fun MainViewModel.setSleepWaitTrackEnd(enabled: Boolean) {
+    Prefs.sleepWaitTrackEnd = enabled
+    _sleepWaitTrackEnd.value = enabled
+    if (com.mucar.player.data.SleepTimerLogic.shouldPauseWhenWaitDisabled(
+            pending = _sleepWaitPending.value,
+            newWaitTrackEnd = enabled,
+        )
+    ) {
+        clearSleepWaitPending()
+        player.pause()
+        _sleepRemainSec.value = null
+    }
+}
+
+fun MainViewModel.setCellularPlayAllowed(enabled: Boolean) {
+    Prefs.cellularPlayAllowed = enabled
+    _cellularPlayAllowed.value = enabled
+}
+
+fun MainViewModel.setCellularDownloadAllowed(enabled: Boolean) {
+    Prefs.cellularDownloadAllowed = enabled
+    _cellularDownloadAllowed.value = enabled
+    // 开启后立刻让排队等待的下载开始；关闭不中断已在下载的任务
+    if (enabled) {
+        com.mucar.player.data.online.DownloadQueueManager.pumpNow()
+    }
+}
+
+fun MainViewModel.setAllowSimultaneousPlay(enabled: Boolean) {
+    Prefs.allowSimultaneousPlay = enabled
+    _allowSimultaneousPlay.value = enabled
+    com.mucar.player.player.PlayerHolder.applyAudioFocusPolicy()
+    record("同时播放" + if (enabled) "开（不抢音频焦点）" else "关（标准音频焦点）")
 }
 
 // ---------- 音效 ----------
@@ -768,4 +919,76 @@ internal fun MainViewModel.errorCodeName(code: Int): String = when (code) {
     PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED -> "音频输出初始化失败(采样率/位深不支持)"
     PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED -> "音频输出写入失败"
     else -> "未知错误"
+}
+
+/**
+ * 外部打开音频文件（文件管理器 VIEW intent，含 m4b）：读元数据组一首歌直接播。
+ * 已在曲库里的文件优先用曲库条目（封面/歌词/收藏都对得上）。
+ */
+fun MainViewModel.playExternal(uri: android.net.Uri, mimeType: String?) {
+    val app = getApplication<Application>()
+    viewModelScope.launch {
+        val song = withContext(Dispatchers.IO) {
+            val displayName = runCatching {
+                app.contentResolver.query(
+                    uri,
+                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                    null, null, null,
+                )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            }.getOrNull() ?: uri.lastPathSegment
+            if (!com.mucar.player.data.ExternalAudio.isAudio(
+                    displayName.orEmpty(), mimeType,
+                )
+            ) {
+                return@withContext null
+            }
+            // 曲库里已有同 uri 的直接用
+            _rawSongs.value.firstOrNull { it.uri == uri.toString() }
+                ?.let { return@withContext it }
+            var title = com.mucar.player.data.ExternalAudio.titleOf(displayName)
+            var artist = "未知艺术家"
+            var album = "外部文件"
+            var durationMs = 0L
+            runCatching {
+                val retriever = android.media.MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(app, uri)
+                    retriever.extractMetadata(
+                        android.media.MediaMetadataRetriever.METADATA_KEY_TITLE,
+                    )?.takeIf { it.isNotBlank() }?.let { title = it }
+                    retriever.extractMetadata(
+                        android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST,
+                    )?.takeIf { it.isNotBlank() }?.let { artist = it }
+                    retriever.extractMetadata(
+                        android.media.MediaMetadataRetriever.METADATA_KEY_ALBUM,
+                    )?.takeIf { it.isNotBlank() }?.let { album = it }
+                    durationMs = retriever.extractMetadata(
+                        android.media.MediaMetadataRetriever.METADATA_KEY_DURATION,
+                    )?.toLongOrNull() ?: 0L
+                } finally {
+                    retriever.release()
+                }
+            }
+            Song(
+                id = com.mucar.player.data.ExternalAudio.externalId(uri.toString()),
+                uri = uri.toString(),
+                title = title,
+                artist = artist,
+                album = album,
+                albumId = 0L,
+                durationMs = durationMs,
+                path = displayName.orEmpty(),
+                dateAdded = System.currentTimeMillis() / 1000L,
+            )
+        }
+        if (song == null) {
+            record("外部打开：不是可识别的音频文件")
+            android.widget.Toast.makeText(
+                app, "不是可识别的音频文件", android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        } else {
+            record("外部打开播放: ${song.title}")
+            play(listOf(song), 0)
+        }
+    }
 }

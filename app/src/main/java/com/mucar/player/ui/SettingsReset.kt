@@ -93,6 +93,8 @@ internal fun applySettingsReset(
     events.onCrossfadeSeconds(SettingsDefaults.CROSSFADE_SECONDS)
     events.onAlbumGapless(SettingsDefaults.ALBUM_GAPLESS)
     events.onSleepTimerDefault(SettingsDefaults.SLEEP_TIMER_DEFAULT)
+    events.onSleepWaitTrackEnd(SettingsDefaults.SLEEP_WAIT_TRACK_END)
+    events.onAllowSimultaneousPlay(SettingsDefaults.ALLOW_SIMULTANEOUS_PLAY)
     events.onPlaybackSpeedDefault(SettingsDefaults.PLAYBACK_SPEED_DEFAULT)
 
     // 歌词与通知
@@ -112,4 +114,6 @@ internal fun applySettingsReset(
 
     // 网络与存储（服务器、缓存与下载不重置）
     events.onSubsonicPageSize(SettingsDefaults.SUBSONIC_PAGE_SIZE)
+    events.onCellularPlayAllowed(SettingsDefaults.CELLULAR_PLAY_ALLOWED)
+    events.onCellularDownloadAllowed(SettingsDefaults.CELLULAR_DOWNLOAD_ALLOWED)
 }

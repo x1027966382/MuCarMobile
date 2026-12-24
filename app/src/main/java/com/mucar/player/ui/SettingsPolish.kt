@@ -73,6 +73,8 @@ object SettingsValues {
         "playback.sleepDefault" ->
             if (state.sleepTimerDefault == 0) "关" else "${state.sleepTimerDefault} 分钟"
         "playback.speedDefault" -> PlaybackDefaults.speedLabel(state.playbackSpeedDefault)
+        "playback.sleepWaitTrackEnd" -> onOff(state.sleepWaitTrackEnd)
+        "playback.simultaneous" -> onOff(state.allowSimultaneousPlay)
         "lyrics.floating" -> onOff(state.floatingLyrics)
         "lockscreen.inNotification" -> onOff(state.lyricInNotification)
         "lockscreen.replaceArtist" -> onOff(state.lyricReplaceArtist)
@@ -86,6 +88,8 @@ object SettingsValues {
         "js.enabled" -> onOff(jsEnabled)
         "network.navidrome" -> networkSummary(state)
         "network.pageSize" -> subsonicPageSizeLabel(state.subsonicPageSize)
+        "network.cellularPlay" -> onOff(state.cellularPlayAllowed)
+        "network.cellularDownload" -> onOff(state.cellularDownloadAllowed)
         "about.version", "about.update" -> "v$versionName"
         else -> null
     }
@@ -125,6 +129,8 @@ object SettingsDefaults {
     const val AUTO_MIX = true
     const val AUTO_MIX_STRENGTH = 1 // 标准
     const val SLEEP_TIMER_DEFAULT = 0
+    const val SLEEP_WAIT_TRACK_END = false
+    const val ALLOW_SIMULTANEOUS_PLAY = false
     const val PLAYBACK_SPEED_DEFAULT = 1f
 
     const val FLOATING_LYRICS = false
@@ -139,6 +145,8 @@ object SettingsDefaults {
     const val ONLINE_AUTO_COVER = true
 
     const val SUBSONIC_PAGE_SIZE = 0 // 自动
+    const val CELLULAR_PLAY_ALLOWED = true
+    const val CELLULAR_DOWNLOAD_ALLOWED = true
 
     /** 本分区是否已经全是默认值（重置行据此显示「已是默认」）。 */
     fun isAtDefaults(
@@ -162,6 +170,8 @@ object SettingsDefaults {
                 state.autoMix == AUTO_MIX &&
                 state.autoMixStrength == AUTO_MIX_STRENGTH &&
                 state.sleepTimerDefault == SLEEP_TIMER_DEFAULT &&
+                state.sleepWaitTrackEnd == SLEEP_WAIT_TRACK_END &&
+                state.allowSimultaneousPlay == ALLOW_SIMULTANEOUS_PLAY &&
                 state.playbackSpeedDefault == PLAYBACK_SPEED_DEFAULT
         SettingsResetSection.Lyrics ->
             state.floatingLyrics == FLOATING_LYRICS &&
@@ -175,7 +185,9 @@ object SettingsDefaults {
                 state.onlineAutoLyrics == ONLINE_AUTO_LYRICS &&
                 state.onlineAutoCover == ONLINE_AUTO_COVER
         SettingsResetSection.Network ->
-            state.subsonicPageSize == SUBSONIC_PAGE_SIZE
+            state.subsonicPageSize == SUBSONIC_PAGE_SIZE &&
+                state.cellularPlayAllowed == CELLULAR_PLAY_ALLOWED &&
+                state.cellularDownloadAllowed == CELLULAR_DOWNLOAD_ALLOWED
     }
     /** 全部设置是否已经都是默认值（统一重置行据此显示「已是默认」）。 */
     fun isAllAtDefaults(state: SettingsState, glassEnabled: Boolean): Boolean =

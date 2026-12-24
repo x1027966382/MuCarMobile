@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -41,7 +42,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mucar.player.data.Song
@@ -75,6 +79,11 @@ fun SearchScreen(
     onSearchNavidrome: (String, (List<Song>) -> Unit) -> Unit = { _, done -> done(emptyList()) },
     /** 专辑/歌手/歌单结果点击进发现页详情 */
     onOpenCatalogEntry: (PluginCatalog.Entry) -> Unit = {},
+    /** 搜索历史（新词在前）；回车搜索或点开结果时记录，避免输入中间态污染 */
+    searchHistory: List<String> = emptyList(),
+    onRecordSearch: (String) -> Unit = {},
+    onRemoveSearchHistory: (String) -> Unit = {},
+    onClearSearchHistory: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var netResults by remember { mutableStateOf<List<OnlineSearch.Result>>(emptyList()) }
@@ -150,7 +159,7 @@ fun SearchScreen(
             value = query,
             onValueChange = onQueryChange,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            placeholder = { Text("搜索歌曲、专辑、歌手、歌单") },
+            placeholder = { Text("搜索歌曲、专辑、歌手、歌单（本地支持拼音）") },
             leadingIcon = { Icon(Icons.Rounded.MusicNote, contentDescription = null) },
             trailingIcon = if (query.isNotEmpty()) {
                 {
@@ -161,6 +170,10 @@ fun SearchScreen(
             } else null,
             singleLine = true,
             shape = RoundedCornerShape(Dimens.RadiusLarge),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(
+                onSearch = { if (query.isNotBlank()) onRecordSearch(query) },
+            ),
         )
 
         Row(
@@ -212,13 +225,80 @@ fun SearchScreen(
 
         val localFiltered = remember(query, localSongs) {
             if (query.isBlank()) emptyList() else localSongs.filter { s ->
-                s.title.contains(query, ignoreCase = true) ||
-                    s.artist.contains(query, ignoreCase = true) ||
-                    s.album.contains(query, ignoreCase = true)
+                com.mucar.player.data.PinyinSearch.matchesSong(s, query)
             }
         }
 
         LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+            if (query.isBlank()) {
+                if (searchHistory.isEmpty()) {
+                    item {
+                        Text(
+                            "暂无搜索历史。输入关键词后按回车搜索，或点开一条结果，就会记在这里。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                        )
+                    }
+                } else {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Rounded.History,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "搜索历史",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            androidx.compose.material3.TextButton(
+                                onClick = onClearSearchHistory,
+                            ) { Text("清空") }
+                        }
+                    }
+                    itemsIndexed(
+                        searchHistory,
+                        key = { _, term -> "hist-$term" },
+                    ) { _, term ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    onRecordSearch(term)
+                                    onQueryChange(term)
+                                }
+                                .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                term,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = { onRemoveSearchHistory(term) }) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "删除这条搜索历史",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             if (searchType != "music" && query.isNotBlank()) {
                 if (catalogLoading) {
                     item {
@@ -241,7 +321,7 @@ fun SearchScreen(
                         catalogResults,
                         key = { _, e -> "cat-${e.pluginId}-${e.id}-${e.title}" },
                     ) { _, entry ->
-                        CatalogEntryRow(entry) { onOpenCatalogEntry(entry) }
+                        CatalogEntryRow(entry) { onRecordSearch(query); onOpenCatalogEntry(entry) }
                     }
                 }
             }
@@ -256,7 +336,7 @@ fun SearchScreen(
                     )
                 }
                 itemsIndexed(navResults, key = { _, s -> "nav-${s.id}" }) { index, song ->
-                    LocalSearchRow(song = song, onClick = { onPlayLocal(navResults, index) })
+                    LocalSearchRow(song = song, onClick = { onRecordSearch(query); onPlayLocal(navResults, index) })
                 }
             }
 
@@ -271,7 +351,7 @@ fun SearchScreen(
                     )
                 }
                 itemsIndexed(localFiltered, key = { _, s -> "loc-${s.id}" }) { index, song ->
-                    LocalSearchRow(song = song, onClick = { onPlayLocal(localFiltered, index) })
+                    LocalSearchRow(song = song, onClick = { onRecordSearch(query); onPlayLocal(localFiltered, index) })
                 }
             }
 
@@ -307,7 +387,7 @@ fun SearchScreen(
                         item = item,
                         isFavorite = onlineSong.id in favorites,
                         downloading = "${item.source}|${item.songId}" in downloadingKeys,
-                        onClick = { onPlayOnlineResults(netResults, index) },
+                        onClick = { onRecordSearch(query); onPlayOnlineResults(netResults, index) },
                         onDownload = { onDownload(item) },
                         onToggleFavorite = { onToggleFavorite(onlineSong) },
                     )

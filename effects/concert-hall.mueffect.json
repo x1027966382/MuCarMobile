@@ -1,0 +1,25 @@
+{
+  "format": "mumusic-effect",
+  "formatVersion": 1,
+  "name": "音乐厅现场",
+  "author": "MuMusic",
+  "version": "1.0.0",
+  "description": "长混响大空间，古典交响氛围（听感模拟，非品牌授权或原厂调音）",
+  "eq": [
+    2,
+    2,
+    2,
+    1,
+    1,
+    0,
+    2,
+    3,
+    3,
+    2
+  ],
+  "bass": 45,
+  "surround": 70,
+  "reverb": 85,
+  "loudness": 15,
+  "preGainDb": -3.0
+}

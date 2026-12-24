@@ -281,15 +281,24 @@ object OnlineSearch {
         // （网络整体断开不批量误关，见 ScriptAutoDisable.countable）
         val autoFailures =
             java.util.concurrent.ConcurrentLinkedQueue<ScriptAutoDisable.Failure>()
-        val winner = OnlineResolve.race(
-            attempts,
-            window = raceWindow,
-            budgetMs = budgetMs,
+        // 仍在闸门排队（繁忙重试中、从未真正执行）的尝试 key：
+        // 硬超时打断排队不是插件超时，不计自动关闭/健康
+        val busyQueued = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        suspend fun runRace(
+            raceAttempts: List<ResolveAttempt>,
+            window: Int,
+            raceBudgetMs: Long,
+            holdMs: Long,
+        ): Pair<ResolveAttempt, ResolvedOnline>? = OnlineResolve.race(
+            raceAttempts,
+            window = window,
+            timeoutMs = if (raceAttempts.size == 1 && window == 1) {
+                10_000L
+            } else OnlineResolve.ATTEMPT_TIMEOUT_MS,
+            budgetMs = raceBudgetMs,
             // 高音质短等：首个可播结果估计低于所选档、且还有尝试声明
             // 支持更高档时，最多再等 1.5s 收集更高档（见 PlayQuality）。
-            holdWindowMs = if (PlayQuality.rank(quality) > PlayQuality.rank("128k")) {
-                PlayQuality.HOLD_WINDOW_MS
-            } else 0L,
+            holdWindowMs = holdMs,
             scoreOf = { resolved: ResolvedOnline ->
                 PlayQuality.rank(resolved.actualQuality ?: quality)
             },
@@ -301,6 +310,15 @@ object OnlineSearch {
                 )
             },
             onAttemptTimeout = { attempt ->
+                if (attempt.key in busyQueued) {
+                    failures += "${attempt.sourceKey}:JS 引擎繁忙"
+                    AppLog.w(
+                        TAG,
+                        "竞速尝试排队超时 ${attempt.pluginName}[${attempt.sourceKey}] " +
+                            "闸门繁忙未真正执行，不计失败",
+                    )
+                    return@race
+                }
                 // 硬超时（1.4.14）：插件阻塞打不断，超时即记失败进下一批
                 failures += "${attempt.sourceKey}:超时"
                 autoFailures += ScriptAutoDisable.Failure(
@@ -334,8 +352,13 @@ object OnlineSearch {
                         result.title, result.artist, quality, priority,
                     )
                 }
+                if (one.text == null && "引擎繁忙" in one.note) {
+                    busyQueued += attempt.key
+                } else {
+                    busyQueued -= attempt.key
+                }
                 if (priority && one.text == null && "引擎繁忙" in one.note &&
-                    busyRetries < 2 && elapsed() < 6_000L
+                    busyRetries < 4 && elapsed() < 14_000L
                 ) {
                     busyRetries++
                     kotlinx.coroutines.delay(1_500L)
@@ -384,6 +407,10 @@ object OnlineSearch {
             val headers = OnlinePlayback.extractHeaders(r.text)
             val probe = DirectLinkProbe.probe(url, headers)
             if (!probe.usable) {
+                // 死链清源缓存：否则 maxAge 内同歌同档反复命中同死链
+                MusicFreeHost.invalidateMediaSource(
+                    attempt.pluginId, attempt.mfItemJson, quality,
+                )
                 val reason = probe.failureReason()
                 failures += "${attempt.sourceKey}:$reason"
                 // 探活被拒：插件给的是死链，属插件类失败（网络类探活错不计数）
@@ -423,6 +450,34 @@ object OnlineSearch {
                 actualQuality = estimate.tier,
                 actualBitrateKbps = estimate.bitrateKbps,
                 actualFormat = estimate.format,
+            )
+        }
+        // 对齐官方取源：先只调歌曲所属插件（主候选精确尝试，单次
+        // 10s），失败再竞速其余插件换源。此前 4 路同时竞速+自搜
+        // 抢闸门是全繁忙主因之一；所属插件成功即返回，不等更高档。
+        val primary = attempts.firstOrNull {
+            !it.fallbackSearch && it.candidateIndex == 0
+        }
+        val raceStarted = android.os.SystemClock.elapsedRealtime()
+        var winner: Pair<ResolveAttempt, ResolvedOnline>? = null
+        if (primary != null && attempts.size > 1) {
+            AppLog.i(TAG, "所属插件优先取源 ${result.title} -> ${primary.pluginName}")
+            winner = runRace(listOf(primary), 1, minOf(10_000L, budgetMs), 0L)
+            if (winner == null) {
+                AppLog.i(TAG, "所属插件取源失败，竞速换源 ${result.title}")
+            }
+        }
+        if (winner == null) {
+            val rest = if (primary != null && attempts.size > 1) {
+                attempts - primary
+            } else attempts
+            val elapsedMs = android.os.SystemClock.elapsedRealtime() - raceStarted
+            val restBudget = (budgetMs - elapsedMs).coerceAtLeast(1_000L)
+            winner = runRace(
+                rest, raceWindow, restBudget,
+                if (PlayQuality.rank(quality) > PlayQuality.rank("128k")) {
+                    PlayQuality.HOLD_WINDOW_MS
+                } else 0L,
             )
         }
         // 自动关闭落账：成功组合清零；失败按分类计数，连续达阈值关平台/插件。
@@ -492,9 +547,11 @@ object OnlineSearch {
             error = error,
         )
         val work = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).async {
-            val hits = runCatching { MusicFreeHost.search(meta, "晴天 周杰伦") }
-                .getOrDefault(emptyList())
-            val hit = hits.firstOrNull() ?: return@async "搜索无结果"
+            val (hits, searchNote) = runCatching {
+                MusicFreeHost.searchWithNote(meta, "晴天 周杰伦")
+            }.getOrDefault(emptyList<MusicFreeHost.Hit>() to "")
+            val hit = hits.firstOrNull()
+                ?: return@async searchNote.ifBlank { "搜索无结果" }
             val r = MusicFreeHost.getMediaSource(
                 meta, hit.itemJson, hit.title, hit.artist, DownloadQuality.DEFAULT,
             )
@@ -505,15 +562,18 @@ object OnlineSearch {
         }
         val failure = withTimeoutOrNull(TEST_TIMEOUT_MS) { work.await() }
         if (failure == null) work.cancel()
-        ScriptHealthStore.record(
-            meta.name, key,
-            when {
-                failure == null -> ScriptHealth.Outcome.TIMEOUT
-                failure.isEmpty() -> ScriptHealth.Outcome.SUCCESS
-                failure.startsWith("直链") -> ScriptHealth.Outcome.PROBE_FAIL
-                else -> ScriptHealth.Outcome.PARSE_FAIL
-            },
-        )
+        // 繁忙是本机排队挤占，不记插件健康（成功/失败都不记）
+        if (failure == null || "引擎繁忙" !in failure) {
+            ScriptHealthStore.record(
+                meta.name, key,
+                when {
+                    failure == null -> ScriptHealth.Outcome.TIMEOUT
+                    failure.isEmpty() -> ScriptHealth.Outcome.SUCCESS
+                    failure.startsWith("直链") -> ScriptHealth.Outcome.PROBE_FAIL
+                    else -> ScriptHealth.Outcome.PARSE_FAIL
+                },
+            )
+        }
         val status = when {
             failure == null -> done(false, "超时")
             failure.isEmpty() -> done(true)

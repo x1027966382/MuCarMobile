@@ -113,6 +113,11 @@ object OnlineUrlCache {
         excluded.getOrPut(uri) {
             java.util.Collections.newSetFromMap(ConcurrentHashMap())
         }.add(entry.resolved.attemptKey)
+        // 播放失效的直链清源缓存（attemptKey 首段为插件 id），
+        // 否则 maxAge 内换档/重播仍可能命中同死链
+        MediaSourceCache.invalidatePlugin(
+            entry.resolved.attemptKey.substringBefore('|'),
+        )
         AppLog.w(TAG, "直链失效已排除 ${entry.resolved.pluginName}，下次解析换源")
         return true
     }

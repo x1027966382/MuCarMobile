@@ -124,6 +124,9 @@ fun NowPlayingScreen(
     lyrics: Lyrics?,
     sleepRemainSec: Int?,
     sleepDefaultMinutes: Int = 0,
+    sleepWaitTrackEnd: Boolean = false,
+    sleepWaitPending: Boolean = false,
+    onSleepWaitTrackEndChange: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     onTogglePlay: () -> Unit,
     onPrevious: () -> Unit,
@@ -157,6 +160,8 @@ fun NowPlayingScreen(
     onLoadMoreComments: () -> Unit = {},
     /** 3.2.1：改歌名/歌手重新解析曲目（两个参数是歌名、歌手） */
     onRetryComments: (String, String) -> Unit = { _, _ -> },
+    /** 手动关联/编辑歌词保存后刷新当前歌词 */
+    onLyricsSaved: () -> Unit = {},
 ) {
     var drag by remember { mutableStateOf<Float?>(null) }
     var detail by remember(song?.id) { mutableStateOf<com.mucar.player.data.SongDetail?>(null) }
@@ -185,6 +190,8 @@ fun NowPlayingScreen(
     }
     var showOffsetDialog by remember { mutableStateOf(false) }
     var showMatch by remember { mutableStateOf(false) }
+    var showManualLyrics by remember { mutableStateOf(false) }
+    var showEditLyrics by remember { mutableStateOf(false) }
     var editQuery by remember { mutableStateOf(false) }
     var matchTitle by remember { mutableStateOf("") }
     var matchArtist by remember { mutableStateOf("") }
@@ -562,10 +569,16 @@ fun NowPlayingScreen(
                         editQuery = false
                         onMatchOnline(matchTitle, matchArtist)
                     }
+                    item("手动搜索歌词") { showManualLyrics = true }
+                    item("编辑歌词") { showEditLyrics = true }
                     item("歌曲详情") { onShowDetail() }
                     item(
-                        if (sleepRemainSec != null) "睡眠定时 · 剩余 " + formatDuration(sleepRemainSec * 1000L)
-                        else "睡眠定时"
+                        when {
+                            sleepWaitPending -> "睡眠定时 · 等当前曲放完"
+                            sleepRemainSec != null -> "睡眠定时 · 剩余 " +
+                                formatDuration(sleepRemainSec * 1000L)
+                            else -> "睡眠定时"
+                        }
                     ) { showSleepDialog = true }
                     HorizontalDivider()
                     item("在线设置 / 插件") { onOpenOnlineSettings() }
@@ -1079,9 +1092,26 @@ fun NowPlayingScreen(
             title = { Text("睡眠定时") },
             text = {
                 Column {
-                    if (sleepRemainSec != null) {
+                    if (sleepWaitPending) {
                         Text(
-                            text = "剩余 ${formatDuration(sleepRemainSec * 1000L)}，到点自动暂停播放。",
+                            text = "定时已到点，等当前曲放完再暂停（下一首不会开始）。",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        TextButton(onClick = {
+                            onSleepCancel()
+                            showSleepDialog = false
+                        }) {
+                            Text("取消等待，继续播放")
+                        }
+                    } else if (sleepRemainSec != null) {
+                        Text(
+                            text = "剩余 ${formatDuration(sleepRemainSec * 1000L)}，" +
+                                if (sleepWaitTrackEnd) {
+                                    "到点等当前曲放完再暂停。"
+                                } else {
+                                    "到点自动暂停播放。"
+                                },
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Spacer(Modifier.height(8.dp))
@@ -1114,6 +1144,30 @@ fun NowPlayingScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable {
+                                onSleepWaitTrackEndChange(!sleepWaitTrackEnd)
+                            },
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "等当前曲放完再停",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                "到点不立刻暂停，当前这首播完再停",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        BrandSwitch(
+                            checked = sleepWaitTrackEnd,
+                            onCheckedChange = onSleepWaitTrackEndChange,
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -1132,6 +1186,21 @@ fun NowPlayingScreen(
         )
     }
 
+    if (showManualLyrics && song != null) {
+        ManualLyricsDialog(
+            song = song,
+            onDismiss = { showManualLyrics = false },
+            onSaved = onLyricsSaved,
+        )
+    }
+    if (showEditLyrics && song != null) {
+        EditLyricsDialog(
+            song = song,
+            currentLyrics = lyrics,
+            onDismiss = { showEditLyrics = false },
+            onSaved = onLyricsSaved,
+        )
+    }
     if (showMatch) {
         OnlineMatchDialog(
             ui = matchUi,

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lan
@@ -112,6 +113,8 @@ internal fun SettingsLibrarySection(
         ActionRow(Icons.Rounded.Refresh, "重新扫描音乐",
             "把新下载的歌曲加进曲库", anchor = "library.rescan", onClick = events.onRefreshLibrary)
         Divider()
+        ScanDirsRow(events)
+        Divider()
         ActionRow(Icons.Rounded.TravelExplore, "重新匹配当前歌曲",
             state.onlineNote.ifBlank { "强制重查封面 / 歌词 / 详情；查不到会保留已有缓存" },
             anchor = "library.rematch", onClick = events.onRematchOnline)
@@ -122,7 +125,7 @@ internal fun SettingsLibrarySection(
     SectionHeader("MusicFree 插件")
     SettingsCard(cardColor = card) {
         NavRow(Icons.Rounded.Build, "插件",
-            "导入 MusicFree 插件、订阅清单、优先级、连通性检测",
+            "导入 MusicFree 插件、订阅源管理与一键更新、优先级、连通性检测",
             value = if (com.mucar.player.data.Prefs.pluginEnabled) "开" else "关",
             anchor = "library.jsNav") { onOpenPlugins() }
     }
@@ -291,28 +294,66 @@ internal fun PluginsSection(cardColor: Color) {
     var onlineError by remember { mutableStateOf("") }
     var onlinePending by remember { mutableStateOf<List<PendingOnlineScript>>(emptyList()) }
     var onlineFailures by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var onlineManifestUrls by remember { mutableStateOf<List<String>>(emptyList()) }
 
-    /** 把一个已验证插件并入列表：同 SHA 更新、priority 排末尾。返回新列表与是否更新已有。 */
+    // 订阅源管理状态
+    var subscriptions by remember {
+        mutableStateOf(com.mucar.player.data.online.PluginSubscriptions.all())
+    }
+    var pluginAutoUpdate by remember {
+        mutableStateOf(com.mucar.player.data.Prefs.pluginAutoUpdate)
+    }
+    var syncBusy by remember { mutableStateOf(false) }
+    var syncProgress by remember { mutableStateOf("") }
+    var showAddSubscription by remember { mutableStateOf(false) }
+    var subName by remember { mutableStateOf("") }
+    var subUrl by remember { mutableStateOf("") }
+    var subError by remember { mutableStateOf("") }
+
+    /** 同步后刷新插件与订阅源列表（同步引擎已落盘）。 */
+    fun refreshPluginsAndSubscriptions() {
+        scripts = com.mucar.player.data.online.PluginStore.all()
+        subscriptions =
+            com.mucar.player.data.online.PluginSubscriptions.all()
+        enabled = com.mucar.player.data.Prefs.pluginEnabled
+    }
+
+    /** 跑一次同步（更新全部/单个订阅源），结果弹窗展示。 */
+    fun launchPluginSync(
+        block: suspend ((String) -> Unit) ->
+            com.mucar.player.data.online.PluginSync.Report,
+    ) {
+        if (syncBusy) return
+        syncBusy = true
+        syncProgress = "正在同步…"
+        importScope.launch {
+            try {
+                val report = block { syncProgress = it }
+                refreshPluginsAndSubscriptions()
+                importSummary = "插件同步结果\n" + report.detailText()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                importSummary = "插件同步失败：" +
+                    (e.message ?: "未知错误").take(120)
+            } finally {
+                syncBusy = false
+                syncProgress = ""
+            }
+        }
+    }
+
+    /**
+     * 把一个已验证插件并入列表：同名视为更新（防降级，旧版不覆盖
+     * 新版）、同内容无变化、更新保留开关/优先级/userVariables。
+     * 规则见 PluginInstall，导入/订阅同步/srcUrl 更新共用。
+     */
     fun mergeImported(
         current: List<com.mucar.player.data.online.PluginStore.Meta>,
         content: String,
         init: com.mucar.player.data.online.PluginStore.InitResult,
-    ): Pair<List<com.mucar.player.data.online.PluginStore.Meta>, Boolean> {
-        val sha = com.mucar.player.data.online.PluginStore.computeSha256(content)
-        val old = current.firstOrNull { it.sha256 == sha }
-        val duplicate = old != null
-        val kept = current.filterNot { it.sha256 == sha }
-        val meta = com.mucar.player.data.online.PluginStore.Meta(
-            id = java.util.UUID.randomUUID().toString(),
-            name = init.name, version = init.version, author = init.author,
-            description = init.description, content = content, enabled = true,
-            sha256 = sha, priority = kept.size, sources = init.sources, actions = init.actions, qualitys = init.qualitys, protocol = init.protocol,
-            // 同内容更新时保留用户已填的 userVariables 值，定义以新版声明为准
-            userVars = old?.userVars ?: emptyMap(),
-            userVariables = init.userVariables,
-        )
-        return (kept + meta) to duplicate
-    }
+    ): com.mucar.player.data.online.PluginInstall.Result =
+        com.mucar.player.data.online.PluginInstall.merge(current, content, init)
 
     fun persistImported(next: List<com.mucar.player.data.online.PluginStore.Meta>) {
         com.mucar.player.data.online.PluginStore.save(next)
@@ -418,9 +459,21 @@ internal fun PluginsSection(cardColor: Color) {
                 outcomes.forEach { (ok, bad) ->
                     failures += bad
                     ok.forEach { (_, content, init) ->
-                        val (next, duplicate) = mergeImported(current, content, init)
-                        current = next
-                        okNames += init.name + if (duplicate) "（已更新）" else ""
+                        val result = mergeImported(current, content, init)
+                        current = result.list
+                        if (result.outcome ==
+                            com.mucar.player.data.online.PluginInstall
+                                .Outcome.DOWNGRADE_REFUSED
+                        ) {
+                            failures += init.name to result.message
+                        } else {
+                            okNames += result.message +
+                                if (result.warning.isNotBlank()) {
+                                    "\n⚠ " + result.warning
+                                } else {
+                                    ""
+                                }
+                        }
                     }
                 }
                 if (okNames.isNotEmpty()) persistImported(current)
@@ -498,6 +551,28 @@ internal fun PluginsSection(cardColor: Color) {
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        val appVersionWarning = com.mucar.player.data.online
+                            .PluginVersion.appVersionWarning(
+                                meta.appVersionReq,
+                                com.mucar.player.data.online.MusicFreeHost
+                                    .HOST_APP_VERSION,
+                            )
+                        if (appVersionWarning.isNotBlank()) {
+                            Text(
+                                text = "⚠ " + appVersionWarning,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        if (meta.srcUrl.isNotBlank()) {
+                            Text(
+                                text = "更新地址 " + com.mucar.player.data
+                                    .online.PluginDownload.hostOf(meta.srcUrl) +
+                                    "（更新全部时检查）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 IconButton(enabled = index > 0, onClick = {
@@ -714,6 +789,7 @@ internal fun PluginsSection(cardColor: Color) {
                 onlineUrlText = lines.joinToString("\n")
             }
             onlineError = ""; onlinePending = emptyList(); onlineFailures = emptyList()
+            onlineManifestUrls = emptyList()
             showOnlineImport = true
         }
         ActionRow(Icons.Rounded.Add, "粘贴导入 MusicFree 插件",
@@ -743,6 +819,235 @@ internal fun PluginsSection(cardColor: Color) {
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
 
+    }
+
+
+    // ---------- 订阅源管理 ----------
+    SectionHeader("订阅源")
+    SettingsCard(cardColor = cardColor) {
+        ToggleRow(
+            title = "启动时自动更新插件",
+            subtitle = "启动后后台同步全部订阅源并检查插件更新地址（srcUrl），" +
+                "旧版不覆盖新版；插件总开关关闭时不执行",
+            checked = pluginAutoUpdate,
+            anchor = "js.subscriptions",
+            onChange = {
+                pluginAutoUpdate = it
+                com.mucar.player.data.Prefs.pluginAutoUpdate = it
+            },
+        )
+        Divider()
+        ActionRow(
+            Icons.Rounded.Refresh,
+            if (syncBusy) "正在更新全部插件…" else "一键更新全部插件",
+            "同步全部订阅源，并检查已装插件的更新地址（srcUrl）；" +
+                "防降级，旧版不覆盖新版",
+        ) {
+            launchPluginSync { onProgress ->
+                com.mucar.player.data.online.PluginSync
+                    .updateAll(onProgress)
+            }
+        }
+        if (syncProgress.isNotBlank()) {
+            Text(
+                text = syncProgress,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+        Divider()
+        if (subscriptions.isEmpty()) {
+            Text(
+                text = "还没有订阅源：添加订阅清单链接后可一键更新全部插件；" +
+                    "在线导入订阅清单时也会自动保存到这里。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        } else {
+            subscriptions.forEachIndexed { index, sub ->
+                Row(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            sub.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            com.mucar.player.data.online.PluginSubscriptions
+                                .displayUrl(sub.url),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = buildString {
+                                if (sub.pluginCount >= 0) {
+                                    append("${sub.pluginCount} 个插件 · ")
+                                }
+                                if (sub.lastSyncMs > 0L) {
+                                    append(
+                                        "上次同步 " + java.text.SimpleDateFormat(
+                                            "MM-dd HH:mm",
+                                            java.util.Locale.CHINA,
+                                        ).format(java.util.Date(sub.lastSyncMs)),
+                                    )
+                                    if (sub.lastResult.isNotBlank()) {
+                                        append(" · " + sub.lastResult)
+                                    }
+                                } else {
+                                    append("从未同步")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(
+                        enabled = !syncBusy,
+                        onClick = {
+                            launchPluginSync { onProgress ->
+                                com.mucar.player.data.online.PluginSync
+                                    .syncOne(sub.id, onProgress)
+                            }
+                        },
+                    ) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = "同步此订阅源",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(
+                        enabled = !syncBusy,
+                        onClick = {
+                            subscriptions = com.mucar.player.data.online
+                                .PluginSubscriptions.remove(sub.id)
+                            Toast.makeText(
+                                ctx, "已删除订阅源「${sub.name}」",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                    ) {
+                        Icon(
+                            Icons.Rounded.Delete,
+                            contentDescription = "删除订阅源",
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+                if (index < subscriptions.lastIndex) Divider()
+            }
+        }
+        Divider()
+        ActionRow(
+            Icons.Rounded.Add, "添加订阅源",
+            "粘贴订阅清单（.json 含 plugins 数组）链接，添加后立即同步一次",
+        ) {
+            subName = ""; subUrl = ""; subError = ""
+            showAddSubscription = true
+        }
+    }
+
+
+    if (showAddSubscription) {
+        AlertDialog(
+            onDismissRequest = { if (!syncBusy) showAddSubscription = false },
+            title = { Text("添加订阅源") },
+            text = {
+                Column {
+                    Text(
+                        "订阅清单链接（.json 含 plugins 数组）。保存后可在" +
+                            "「订阅源」里一键更新全部，也可开启启动自动更新。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = subName, onValueChange = { subName = it },
+                        label = { Text("名称（可选，默认域名）") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = subUrl,
+                        onValueChange = { subUrl = it; subError = "" },
+                        label = { Text("订阅清单链接") },
+                        placeholder = {
+                            Text("https://example.com/plugins.json")
+                        },
+                        singleLine = true, modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (com.mucar.player.data.online.PluginDownload
+                            .isPlainHttp(subUrl)
+                    ) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "⚠ http 明文链接，传输不加密，插件可能被篡改，请谨慎。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (subError.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            subError,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !syncBusy && subUrl.isNotBlank(),
+                    onClick = {
+                        val urlError = com.mucar.player.data.online
+                            .PluginDownload.validateUrl(subUrl)
+                        if (urlError != null) {
+                            subError = urlError
+                        } else {
+                            val added = com.mucar.player.data.online
+                                .PluginSubscriptions.add(subUrl, subName)
+                            if (added == null) {
+                                subError = "订阅源链接不合法"
+                            } else {
+                                val (next, sub, isNew) = added
+                                subscriptions = next
+                                showAddSubscription = false
+                                Toast.makeText(
+                                    ctx,
+                                    if (isNew) {
+                                        "已添加订阅源「${sub.name}」，正在同步…"
+                                    } else {
+                                        "订阅源已存在，正在同步…"
+                                    },
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                                launchPluginSync { onProgress ->
+                                    com.mucar.player.data.online.PluginSync
+                                        .syncOne(sub.id, onProgress)
+                                }
+                            }
+                        }
+                    },
+                ) { Text("添加并同步") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !syncBusy,
+                    onClick = { showAddSubscription = false },
+                ) { Text("取消") }
+            },
+        )
     }
 
     if (showImport) {
@@ -791,11 +1096,23 @@ internal fun PluginsSection(cardColor: Color) {
                                 val init = com.mucar.player.data.online
                                     .PluginStore.initialize(f.text)
                                 if (init.ok) {
-                                    val (next, duplicate) =
+                                    val result =
                                         mergeImported(current, f.text, init)
-                                    current = next
-                                    okNames += init.name +
-                                        if (duplicate) "（已更新）" else ""
+                                    current = result.list
+                                    if (result.outcome ==
+                                        com.mucar.player.data.online
+                                            .PluginInstall.Outcome
+                                            .DOWNGRADE_REFUSED
+                                    ) {
+                                        failures += init.name to result.message
+                                    } else {
+                                        okNames += result.message +
+                                            if (result.warning.isNotBlank()) {
+                                                "\n⚠ " + result.warning
+                                            } else {
+                                                ""
+                                            }
+                                    }
                                 } else {
                                     failures += com.mucar.player.data.online
                                         .PluginDownload.hostOf(f.url) to
@@ -829,20 +1146,29 @@ internal fun PluginsSection(cardColor: Color) {
                         if (!init.ok) {
                             importError = init.error.ifBlank { "插件初始化失败" }
                         } else {
-                            val duplicate = scripts.any {
-                                it.sha256 == com.mucar.player.data.online
-                                    .PluginStore.computeSha256(importText)
+                            val result = mergeImported(scripts, importText, init)
+                            if (result.outcome ==
+                                com.mucar.player.data.online.PluginInstall
+                                    .Outcome.DOWNGRADE_REFUSED
+                            ) {
+                                // 防降级拒绝：不保存、弹窗保留并说明原因
+                                importError = result.message
+                            } else {
+                                persistImported(result.list)
+                                showImport = false
+                                importText = ""
+                                importError = ""
+                                Toast.makeText(
+                                    ctx,
+                                    result.message +
+                                        if (result.warning.isNotBlank()) {
+                                            "\n⚠ " + result.warning
+                                        } else {
+                                            ""
+                                        },
+                                    Toast.LENGTH_LONG,
+                                ).show()
                             }
-                            val (next, _) = mergeImported(scripts, importText, init)
-                            persistImported(next)
-                            showImport = false
-                            importText = ""
-                            importError = ""
-                            Toast.makeText(
-                                ctx,
-                                if (duplicate) "已更新同内容插件：${init.name}" else "已导入：${init.name}",
-                                Toast.LENGTH_SHORT,
-                            ).show()
                         }
                     }
                 }) { Text("导入并验证") }
@@ -854,7 +1180,12 @@ internal fun PluginsSection(cardColor: Color) {
     importSummary?.let { summary ->
         AlertDialog(
             onDismissRequest = { importSummary = null },
-            title = { Text("导入结果") },
+            title = {
+                Text(
+                    if (summary.startsWith("插件同步")) "同步结果"
+                    else "导入结果",
+                )
+            },
             text = {
                 Text(
                     summary,
@@ -893,6 +1224,7 @@ internal fun PluginsSection(cardColor: Color) {
                             onlineUrlText = it
                             // 改了链接就作废上一轮待确认结果，避免确认错插件
                             onlinePending = emptyList(); onlineFailures = emptyList()
+                            onlineManifestUrls = emptyList()
                             onlineError = ""
                         },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp, max = 160.dp),
@@ -920,7 +1252,13 @@ internal fun PluginsSection(cardColor: Color) {
                     if (onlinePending.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "已下载并验证通过，确认后导入：",
+                            "已下载并验证通过，确认后导入：" +
+                                if (onlineManifestUrls.isNotEmpty()) {
+                                    "（其中 ${onlineManifestUrls.size} 个订阅清单" +
+                                        "将保存为订阅源，可一键更新）"
+                                } else {
+                                    ""
+                                },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -943,6 +1281,12 @@ internal fun PluginsSection(cardColor: Color) {
                                         .joinToString("/").ifBlank { "播放解析" })
                                     append("\nSHA " + pending.sha256.take(12))
                                     append(" · 来自 " + pending.host)
+                                    com.mucar.player.data.online.PluginInstall
+                                        .downgradeNote(scripts, pending.init)
+                                        ?.let { append("\n⚠ " + it) }
+                                    if (pending.init.warning.isNotBlank()) {
+                                        append("\n⚠ " + pending.init.warning)
+                                    }
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                             )
@@ -981,10 +1325,15 @@ internal fun PluginsSection(cardColor: Color) {
                                 // 展开其中每个插件批量获取，进度按已完成数涨。
                                 onlineProgress = "正在获取 0/${urls.size}…"
                                 try {
-                                    val (fetched, fetchBad) = com.mucar.player
-                                        .data.online.PluginDownload.fetchAll(urls) { done, total ->
+                                    val fetchResult = com.mucar.player
+                                        .data.online.PluginDownload
+                                        .fetchAllDetailed(urls) { done, total ->
                                             onlineProgress = "正在获取 $done/$total…"
                                         }
+                                    val fetched = fetchResult.fetched
+                                    val fetchBad = fetchResult.failures
+                                    onlineManifestUrls =
+                                        fetchResult.manifestUrls
                                     val pending = mutableListOf<PendingOnlineScript>()
                                     val failures = fetchBad.toMutableList()
                                     fetched.forEachIndexed { i, f ->
@@ -1031,23 +1380,57 @@ internal fun PluginsSection(cardColor: Color) {
                         onClick = {
                             var current = scripts
                             var updated = 0
+                            var refused = 0
+                            var unchanged = 0
                             onlinePending.forEach { pending ->
-                                val (next, duplicate) =
-                                    mergeImported(current, pending.content, pending.init)
-                                current = next
-                                if (duplicate) updated++
+                                val result = mergeImported(
+                                    current, pending.content, pending.init,
+                                )
+                                current = result.list
+                                when (result.outcome) {
+                                    com.mucar.player.data.online.PluginInstall
+                                        .Outcome.UPDATED -> updated++
+                                    com.mucar.player.data.online.PluginInstall
+                                        .Outcome.DOWNGRADE_REFUSED -> refused++
+                                    com.mucar.player.data.online.PluginInstall
+                                        .Outcome.UNCHANGED -> unchanged++
+                                    else -> {}
+                                }
                             }
                             persistImported(current)
+                            // 订阅清单链接自动保存为订阅源，后续一键更新
+                            var savedSubs = 0
+                            onlineManifestUrls.forEach { manifestUrl ->
+                                val added = com.mucar.player.data.online
+                                    .PluginSubscriptions.add(manifestUrl)
+                                if (added != null && added.third) savedSubs++
+                            }
+                            if (onlineManifestUrls.isNotEmpty()) {
+                                subscriptions = com.mucar.player.data.online
+                                    .PluginSubscriptions.all()
+                            }
                             Toast.makeText(
                                 ctx,
-                                "已导入 ${onlinePending.size} 个插件" +
-                                    if (updated > 0) "（其中 $updated 个为更新）" else "",
-                                Toast.LENGTH_SHORT,
+                                "已处理 ${onlinePending.size} 个插件" +
+                                    if (savedSubs > 0) {
+                                        "，已保存 $savedSubs 个订阅源"
+                                    } else {
+                                        ""
+                                    } +
+                                    if (updated > 0) "（更新 $updated 个）" else "" +
+                                    if (unchanged > 0) "（已最新 $unchanged 个）" else "" +
+                                    if (refused > 0) {
+                                        "（拒绝降级 $refused 个，未覆盖新版）"
+                                    } else {
+                                        ""
+                                    },
+                                Toast.LENGTH_LONG,
                             ).show()
                             showOnlineImport = false
                             onlineUrlText = ""
                             onlinePending = emptyList()
                             onlineFailures = emptyList()
+                            onlineManifestUrls = emptyList()
                         },
                     ) { Text("确认导入（${onlinePending.size}）") }
                 }
@@ -1074,6 +1457,142 @@ internal fun HealthProgressBar(fraction: Float) {
         Box(
             modifier = Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(4.dp)
                 .background(MaterialTheme.colorScheme.onBackground),
+        )
+    }
+}
+
+/** 扫描目录黑白名单入口行 + 管理弹窗（SAF 选目录或手动填路径）。 */
+@Composable
+internal fun ScanDirsRow(events: SettingsEvents) {
+    val ctx = LocalContext.current
+    var show by remember { mutableStateOf(false) }
+    var mode by remember { mutableStateOf(com.mucar.player.data.Prefs.scanMode) }
+    var dirs by remember {
+        mutableStateOf(com.mucar.player.data.Prefs.scanDirs.sorted())
+    }
+    var manualPath by remember { mutableStateOf("") }
+
+    fun persist(newMode: Int, newDirs: List<String>) {
+        mode = newMode
+        dirs = newDirs.distinct().sorted()
+        com.mucar.player.data.Prefs.scanMode = newMode
+        com.mucar.player.data.Prefs.scanDirs = dirs.toSet()
+        events.onRefreshLibrary()
+    }
+
+    val treeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            val docId = runCatching {
+                android.provider.DocumentsContract.getTreeDocumentId(uri)
+            }.getOrNull()
+            val path = docId?.let {
+                com.mucar.player.data.ScanFilter.treeDocIdToPath(it)
+            }
+            if (path.isNullOrBlank()) {
+                Toast.makeText(ctx, "这个目录无法转成路径，请手动填路径",
+                    Toast.LENGTH_LONG).show()
+            } else {
+                persist(mode, dirs + path)
+                Toast.makeText(ctx, "已添加扫描目录：$path", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val summary = when (mode) {
+        com.mucar.player.data.ScanFilter.MODE_WHITELIST ->
+            if (dirs.isEmpty()) "白名单未选目录（暂按全部扫描）"
+            else "只扫所选 ${dirs.size} 个目录"
+        com.mucar.player.data.ScanFilter.MODE_BLACKLIST ->
+            if (dirs.isEmpty()) "黑名单未选目录（暂按全部扫描）"
+            else "排除所选 ${dirs.size} 个目录"
+        else -> "扫描全部目录"
+    }
+    ActionRow(
+        Icons.Rounded.Folder, "扫描目录", summary,
+        anchor = "library.scanDirs",
+    ) { show = true }
+
+    if (show) {
+        AlertDialog(
+            onDismissRequest = { show = false },
+            title = { Text("扫描目录") },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 500.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        "按目录过滤曲库（基于系统媒体库，已下载歌曲不受影响）。" +
+                            "白名单=只显示所选目录的歌；黑名单=隐藏所选目录的歌。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    SettingsChipRow {
+                        ModeChip("全部扫描", mode == 0) { persist(0, dirs) }
+                        ModeChip("只扫所选", mode == 1) { persist(1, dirs) }
+                        ModeChip("排除所选", mode == 2) { persist(2, dirs) }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    if (dirs.isEmpty()) {
+                        Text(
+                            "还没选目录。点下方「选择目录」用系统文件选择器选，" +
+                                "或手动填路径（如 /storage/emulated/0/Music）。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        dirs.forEach { dir ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    dir,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = {
+                                    persist(mode, dirs - dir)
+                                }) { Text("移除") }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        manualPath, { manualPath = it },
+                        label = { Text("手动填目录路径") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row {
+                        TextButton(onClick = { treeLauncher.launch(null) }) {
+                            Text("选择目录")
+                        }
+                        TextButton(
+                            enabled = manualPath.trim().startsWith("/"),
+                            onClick = {
+                                persist(mode, dirs + manualPath.trim())
+                                manualPath = ""
+                            },
+                        ) { Text("添加路径") }
+                    }
+                    if (mode != 0 && dirs.isEmpty()) {
+                        Text(
+                            "注意：已选黑/白名单但没选目录，暂时仍按全部扫描，" +
+                                "选好目录后立即生效。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { show = false }) { Text("完成") }
+            },
         )
     }
 }

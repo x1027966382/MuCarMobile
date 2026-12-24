@@ -5,6 +5,8 @@ import com.mucar.player.data.AppLog
 import com.mucar.player.data.Song
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * 在线歌曲下载到本地曲库（1.4.6 重做）。
@@ -43,6 +45,23 @@ object OnlineDownloader {
 
     fun downloadDir(context: Context): File =
         File(context.filesDir, DL_DIR).apply { mkdirs() }
+
+    /** .part 残片名带曲目哈希：并发下载同名歌曲不互相踩；暂停保留、继续 Range 续传。 */
+    internal fun partBase(job: DownloadJob): String {
+        val safe = sanitize("${job.artist} - ${job.title}").take(70).ifBlank { "online" }
+        val hash = (job.source.source + "|" + job.source.songId + "|" + job.source.songmid)
+            .hashCode().toUInt().toString(16)
+        return "$safe-$hash"
+    }
+
+    fun partFile(context: Context, job: DownloadJob): File =
+        File(downloadDir(context), partBase(job) + ".part")
+
+    /** 删除某任务的 .part 残片与音质边车文件（队列移除/取消清理用）。 */
+    fun deletePart(context: Context, job: DownloadJob) {
+        runCatching { partFile(context, job).delete() }
+        runCatching { File(downloadDir(context), partBase(job) + ".part.meta").delete() }
+    }
 
     /** 已下载曲目（清单 + 文件存在性校验），供 MusicRepository 并入曲库。 */
     fun downloadedSongs(context: Context): List<Song> {
@@ -131,9 +150,22 @@ object OnlineDownloader {
         val dir = downloadDir(context)
         val safeBase = sanitize("${job.artist} - ${job.title}").take(90)
             .ifBlank { "online-${System.currentTimeMillis()}" }
-        val tmpFile = File(dir, "$safeBase.part")
+        val tmpFile = partFile(context, job)
+        val metaFile = File(dir, partBase(job) + ".part.meta")
         var ext = "mp3"
         try {
+            val partBytes = if (tmpFile.isFile) tmpFile.length() else 0L
+            val partQuality = runCatching {
+                if (metaFile.isFile) metaFile.readText().trim() else null
+            }.getOrNull()
+            // 残片音质与本次解析音质不同：先丢残片，避免把两种码率拼成坏文件
+            val stalePart = partBytes > 0 && !partQuality.isNullOrBlank() &&
+                partQuality != res.quality
+            if (stalePart) {
+                tmpFile.delete()
+                AppLog.w(TAG, "残片音质 $partQuality 与本次 ${res.quality} 不同，整首重下 ${job.title}")
+            }
+            val resumeFrom = if (stalePart) 0L else partBytes
             val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
             conn.connectTimeout = 15_000
             conn.readTimeout = 30_000
@@ -141,16 +173,31 @@ object OnlineDownloader {
             if (headers.keys.none { it.equals("User-Agent", true) }) {
                 conn.setRequestProperty("User-Agent", "MuMusic/1.4.6")
             }
+            if (resumeFrom > 0) conn.setRequestProperty("Range", "bytes=$resumeFrom-")
             conn.useCaches = false
             val code = conn.responseCode
+            if (code == 416 && resumeFrom > 0) {
+                // 残片已不小于远端文件：清掉让用户重试整首下
+                tmpFile.delete(); metaFile.delete()
+                throw IllegalStateException("断点残片已失效，已清除，请重试")
+            }
             if (code !in 200..299) throw IllegalStateException("HTTP $code")
-            val total = conn.contentLengthLong
+            val mode = DownloadQueueLogic.resumeMode(
+                resumeFrom, partQuality, res.quality, code,
+            )
+            val append = mode == DownloadQueueLogic.ResumeMode.Append
+            val already = if (append) resumeFrom else 0L
+            val total = if (conn.contentLengthLong > 0) already + conn.contentLengthLong else -1L
             ext = guessExt(url, conn.contentType)
+            metaFile.writeText(res.quality)
+            if (append) AppLog.i(TAG, "断点续传 ${job.title}: 从 ${already}B 继续")
             conn.inputStream.use { input ->
-                FileOutputStream(tmpFile).use { output ->
+                FileOutputStream(tmpFile, append).use { output ->
                     val buffer = ByteArray(64 * 1024)
-                    var done = 0L
+                    var done = already
                     while (true) {
+                        // 暂停/取消：协程取消在此抛出，.part 保留供继续续传
+                        currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
                         if (read < 0) break
                         output.write(buffer, 0, read)
@@ -160,12 +207,16 @@ object OnlineDownloader {
                 }
             }
             if (tmpFile.length() < 50_000L) {
-                throw IllegalStateException("下载文件异常过小（${tmpFile.length()}B），可能直链已失效")
+                val len = tmpFile.length()
+                tmpFile.delete(); metaFile.delete()
+                throw IllegalStateException("下载文件异常过小（${len}B），可能直链已失效")
             }
         } catch (t: Throwable) {
-            tmpFile.delete()
+            // 取消（暂停）与网络失败都保留 .part：继续/重试时 Range 续传；
+            // 残片在下载管理页移除任务或清理未登记文件时删掉。
             throw t
         }
+        runCatching { metaFile.delete() }
 
         // 落盘：用户选了 SAF 目录就写那里（新下载进新目录，已下载不迁移），
         // 否则 App 私有 downloads。SAF 写失败回退私有目录，不让歌下不下来。

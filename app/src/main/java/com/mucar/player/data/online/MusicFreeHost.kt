@@ -21,16 +21,29 @@ import javax.crypto.spec.SecretKeySpec
  * 借鉴 maotoumao/MusicFree（AGPL-3.0）的插件协议，未复制其代码：
  * 插件是 CommonJS 模块，module.exports 导出 platform/search/
  * getMediaSource/getLyric/getTopLists 等方法；宿主注入 require
- * （axios/crypto-js/qs/dayjs/he/big-integer 轻量模拟，cheerio 等
- * 重库明确报错）、env.userVariables。插件由用户自行导入。
+ * （axios/crypto-js/qs/dayjs/he/big-integer 轻量模拟，cheerio/webdav
+ * 为自研最小兼容层，见 PluginRequireCompat）、env.userVariables。
+ * 插件由用户自行导入。
  *
- * QuickJS 实例闸门与同步 HTTP 层在 PluginStore，每次调用独立实例、
- * 超时放弃等待、close 等 evaluate 真正结束（1.4.15 闪退修复模型）。
+ * 对齐官方宿主模型：插件实例常驻复用（每插件一个 QuickJS 实例、
+ * 同插件串行调用、不同插件可并发），顶层只在首次调用时求值一次，
+ * axios defaults 等插件状态按插件隔离保留；插件内容/userVariables
+ * 变化或删除时失效重建。全局闸门只限同时执行的调用数（同步 HTTP
+ * 堵线程，与官方异步 axios 的差异），超时放弃等待、close 等
+ * evaluate 真正结束（1.4.15 闪退修复模型）。导入校验用临时实例，
+ * 不污染常驻池。
  */
 object MusicFreeHost {
 
     private const val TAG = "MusicFree"
     const val PROTOCOL = "musicfree"
+
+    /**
+     * 宿主协议版本：env.appVersion 暴露给插件、插件 appVersion
+     * 要求也按此判定。不等于 MuMusic 自身 versionName——插件的
+     * appVersion 约束的是 MusicFree 宿主协议代际。
+     */
+    const val HOST_APP_VERSION = "1.0.0"
 
     /** 插件搜索命中（原始 item JSON 保留，getMediaSource 原样回传）。 */
     data class Hit(
@@ -129,6 +142,11 @@ object MusicFreeHost {
                 qualitys = mapOf(key to listOf("128k", "192k", "320k", "flac", "flac24bit")),
                 protocol = PROTOCOL,
                 userVariables = userVariables,
+                srcUrl = o.optString("srcUrl").trim(),
+                appVersionReq = o.optString("appVersion").trim(),
+                warning = PluginVersion.appVersionWarning(
+                    o.optString("appVersion"), HOST_APP_VERSION,
+                ),
             )
         }
 
@@ -161,7 +179,7 @@ object MusicFreeHost {
         method: String,
         args: JSONArray,
         priority: Boolean = false,
-    ): PluginStore.FetchResult = callRaw(meta.content, method, args, meta.userVars, priority)
+    ): PluginStore.FetchResult = callRaw(meta.content, method, args, meta.userVars, priority, meta = meta)
 
     // ---------- 搜索 / 取链 / 歌词 ----------
 
@@ -170,14 +188,28 @@ object MusicFreeHost {
         keyword: String,
         page: Int = 1,
         type: String = "music",
-    ): List<Hit> = withContext(Dispatchers.IO) {
+        priority: Boolean = false,
+    ): List<Hit> = searchWithNote(meta, keyword, page, type, priority).first
+
+    /**
+     * 搜索并保留失败原因：闸门繁忙必须透传给调用方（竞速繁忙重试/
+     * 自动关闭不计数），此前繁忙被吞成空结果，上层包装成「自搜无
+     * 结果」按插件类失败计数误关。返回 (命中, 失败原因)。
+     */
+    suspend fun searchWithNote(
+        meta: PluginStore.Meta,
+        keyword: String,
+        page: Int = 1,
+        type: String = "music",
+        priority: Boolean = false,
+    ): Pair<List<Hit>, String> = withContext(Dispatchers.IO) {
         val args = JSONArray().put(keyword).put(page).put(type)
-        val raw = callRaw(meta.content, "search", args, meta.userVars, priority = false)
+        val raw = callRaw(meta.content, "search", args, meta.userVars, priority, meta = meta)
         val text = raw.text ?: run {
             AppLog.w(TAG, "插件搜索失败 ${meta.name}: ${raw.note}")
-            return@withContext emptyList()
+            return@withContext emptyList<Hit>() to raw.note
         }
-        parseHits(text)
+        parseHits(text) to ""
     }
 
     /** 解析 search 返回（{data:[...], isEnd} 或直接数组），纯函数可单测。 */
@@ -227,18 +259,37 @@ object MusicFreeHost {
         priority: Boolean = false,
     ): PluginStore.FetchResult = withContext(Dispatchers.IO) {
         var item = itemJson
+        val exactItem = item.isNotBlank()
+        val cacheItemId = if (exactItem) {
+            MediaSourceCache.itemIdOf(item, title, artist)
+        } else ""
+        if (exactItem) {
+            MediaSourceCache.get(meta.id, cacheItemId, quality)?.let { cached ->
+                AppLog.i(TAG, "音源缓存命中 ${meta.name} $title")
+                return@withContext PluginStore.FetchResult(cached, "MusicFree 插件（源缓存）")
+            }
+        }
         if (item.isBlank()) {
-            val hits = search(meta, "$title $artist".trim())
+            // 自搜与取链同通道：此前自搜固定后台通道（只剩 2 名额+
+            // 800ms 快跳），竞速 4 路自搜必然 2 路繁忙被判失败
+            val (hits, note) = searchWithNote(
+                meta, "$title $artist".trim(), priority = priority,
+            )
             val best = hits.firstOrNull {
                 OnlineStore.normalize(OnlineStore.cleanTitle(it.title, it.artist)) ==
                     OnlineStore.normalize(OnlineStore.cleanTitle(title, artist))
             } ?: hits.firstOrNull()
-                ?: return@withContext PluginStore.FetchResult(null, "MusicFree 插件自搜无结果")
+                ?: return@withContext PluginStore.FetchResult(
+                    null,
+                    // 繁忙原样透传：上层重试且不计自动关闭
+                    if ("引擎繁忙" in note) "JS 引擎繁忙"
+                    else "MusicFree 插件自搜无结果",
+                )
             item = best.itemJson
         }
         val itemObj = runCatching { JSONObject(item) }.getOrDefault(JSONObject())
         val args = JSONArray().put(itemObj).put(mfQuality(quality))
-        val raw = callRaw(meta.content, "getMediaSource", args, meta.userVars, priority)
+        val raw = callRaw(meta.content, "getMediaSource", args, meta.userVars, priority, meta = meta)
         val text = raw.text ?: return@withContext raw
         val url = OnlinePlayback.extractUrl(text)
             ?: return@withContext PluginStore.FetchResult(null, "MusicFree 插件无直链")
@@ -250,10 +301,16 @@ object MusicFreeHost {
         }
         o?.optString("userAgent")?.takeIf { it.isNotBlank() }
             ?.let { headers.put("User-Agent", it) }
-        PluginStore.FetchResult(
-            JSONObject().put("url", url).put("headers", headers).toString(),
-            "MusicFree 插件",
-        )
+        val resultText =
+            JSONObject().put("url", url).put("headers", headers).toString()
+        // 源缓存只存精确 item 结果（自搜兜底不精确，官方同规则不落缓存）
+        if (exactItem) {
+            MediaSourceCache.put(
+                meta.id, cacheItemId, quality, resultText,
+                MediaSourceCache.maxAgeSec(text),
+            )
+        }
+        PluginStore.FetchResult(resultText, "MusicFree 插件")
     }
 
     /** getLyric：返回 LRC 文本（rawLrc），无则 null。 */
@@ -263,14 +320,26 @@ object MusicFreeHost {
         artist: String,
         album: String,
     ): PluginStore.FetchResult = withContext(Dispatchers.IO) {
-        val hits = search(meta, "$title $artist".trim())
+        val (hits, note) = searchWithNote(meta, "$title $artist".trim())
         val best = hits.firstOrNull {
             OnlineStore.normalize(OnlineStore.cleanTitle(it.title, it.artist)) ==
                 OnlineStore.normalize(OnlineStore.cleanTitle(title, artist))
-        } ?: return@withContext PluginStore.FetchResult(null, "MusicFree 插件自搜无匹配")
-        val itemObj = runCatching { JSONObject(best.itemJson) }.getOrDefault(JSONObject())
+        } ?: return@withContext PluginStore.FetchResult(
+            null,
+            if ("引擎繁忙" in note) "JS 引擎繁忙" else "MusicFree 插件自搜无匹配",
+        )
+        getLyricForItem(meta, best.itemJson)
+    }
+
+    /** 按精确 item 取歌词（手动搜索歌词选候选时用，不自搜匹配）。 */
+    suspend fun getLyricForItem(
+        meta: PluginStore.Meta,
+        itemJson: String,
+    ): PluginStore.FetchResult = withContext(Dispatchers.IO) {
+        val itemObj = runCatching { JSONObject(itemJson) }.getOrDefault(JSONObject())
         val raw = callRaw(
             meta.content, "getLyric", JSONArray().put(itemObj), meta.userVars, false,
+            meta = meta,
         )
         val text = raw.text ?: return@withContext raw
         val lrc = runCatching {
@@ -294,12 +363,260 @@ object MusicFreeHost {
         userVars: Map<String, String>,
         priority: Boolean,
         gateWaitMs: Long? = null,
+        meta: PluginStore.Meta? = null,
+    ): PluginStore.FetchResult {
+        // 已导入插件走常驻实例；导入校验（meta=null）走临时实例
+        if (meta != null && meta.id.isNotBlank()) {
+            return callResident(meta, method, args, priority, gateWaitMs)
+        }
+        return callEphemeral(content, method, args, userVars, priority, gateWaitMs)
+    }
+
+    /** 直链探活失败/失效时清源缓存，避免死链在 TTL 内反复命中。 */
+    fun invalidateMediaSource(pluginId: String, itemJson: String, quality: String) {
+        if (itemJson.isBlank()) return
+        MediaSourceCache.invalidate(
+            pluginId, MediaSourceCache.itemIdOf(itemJson, "", ""), quality,
+        )
+    }
+
+    // ---------- 常驻实例池（对齐官方：实例常驻、懒加载） ----------
+
+    /** 常驻实例上限：超出按 LRU 淘汰空闲实例（忙的跳过）。 */
+    private const val MAX_RESIDENT = 8
+
+    /**
+     * 常驻实例卡死退役宽限：放弃等待（12s）后 HTTP 预算（15s）内
+     * 多半自然结束；再等 6s 仍不结束就退役重建，不让同插件堵 42s。
+     */
+    private const val RESIDENT_RECLAIM_GRACE_MS = 6_000L
+
+    private class Resident(
+        val id: String,
+        val fingerprint: String,
+        val qjs: QuickJs,
+    ) {
+        /** 同插件串行优先级队列：当前曲目插队后台（补全/预热/目录）。 */
+        val queue = SerialPriorityQueue()
+        @Volatile var loaded = false
+        @Volatile var stale = false
+        @Volatile var busy = 0
+        @Volatile var httpDeadlineNs = 0L
+        @Volatile var lastUsedMs = System.currentTimeMillis()
+    }
+
+    private val residents = java.util.concurrent.ConcurrentHashMap<String, Resident>()
+    private val poolLock = Any()
+
+    /** 内容+userVariables 指纹：任一变化都重建实例（env 注入值随之更新）。 */
+    internal fun fingerprint(meta: PluginStore.Meta): String =
+        PluginStore.computeSha256(
+            meta.content + "\u0000" +
+                meta.userVars.entries.sortedBy { it.key }
+                    .joinToString("&") { "${it.key}=${it.value}" },
+        )
+
+    private fun residentFor(meta: PluginStore.Meta): Resident? {
+        val fp = fingerprint(meta)
+        synchronized(poolLock) {
+            val existing = residents[meta.id]
+            if (existing != null && existing.fingerprint == fp && !existing.stale) {
+                return existing
+            }
+            if (existing != null) {
+                residents.remove(meta.id, existing)
+                retireLocked(existing)
+                MediaSourceCache.invalidatePlugin(meta.id)
+            }
+            val qjs = runCatching { QuickJs.create(Dispatchers.IO) }.getOrNull()
+                ?: return null
+            val resident = Resident(meta.id, fp, qjs)
+            installHost(qjs) { resident.httpDeadlineNs }
+            residents[meta.id] = resident
+            evictLocked(keepId = meta.id)
+            return resident
+        }
+    }
+
+    /** 退役实例：空闲立即 close；忙则标记 stale，收尾时 close（不并发关引擎）。 */
+    private fun retireLocked(r: Resident) {
+        r.stale = true
+        if (r.busy == 0) runCatching { r.qjs.close() }
+    }
+
+    private fun evictLocked(keepId: String) {
+        while (residents.size > MAX_RESIDENT) {
+            val victim = residents.values
+                .filter { it.id != keepId && it.busy == 0 }
+                .minByOrNull { it.lastUsedMs } ?: return
+            residents.remove(victim.id, victim)
+            retireLocked(victim)
+            AppLog.i(TAG, "常驻实例 LRU 淘汰 ${victim.id}")
+        }
+    }
+
+    /**
+     * 插件列表保存后同步常驻池：已删除/内容或变量变化的实例退役、
+     * 源缓存清理；仅开关/优先级变化指纹不变，不动实例。
+     */
+    fun onPluginsSaved(list: List<PluginStore.Meta>) {
+        synchronized(poolLock) {
+            val byId = list.associateBy { it.id }
+            for (r in residents.values.toList()) {
+                val meta = byId[r.id]
+                if (meta == null || fingerprint(meta) != r.fingerprint) {
+                    residents.remove(r.id, r)
+                    retireLocked(r)
+                    MediaSourceCache.invalidatePlugin(r.id)
+                }
+            }
+        }
+    }
+
+    private suspend fun callResident(
+        meta: PluginStore.Meta,
+        method: String,
+        args: JSONArray,
+        priority: Boolean,
+        gateWaitMs: Long?,
+    ): PluginStore.FetchResult = withContext(Dispatchers.IO) {
+        val resident = residentFor(meta)
+            ?: return@withContext PluginStore.FetchResult(null, "JS 引擎不可用")
+        val gateWait = gateWaitMs
+            ?: if (priority) PluginStore.GATE_WAIT_PRIORITY_MS
+            else PluginStore.GATE_WAIT_MS
+        val gateReleased = java.util.concurrent.atomic.AtomicBoolean(true)
+        val busyCounted = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun releaseGateOnce() {
+            if (gateReleased.compareAndSet(false, true)) {
+                PluginStore.instanceGate.release(priority)
+            }
+        }
+        val outcome = AbandonableEval.run(
+            timeoutMs = PluginStore.SCRIPT_TIMEOUT_MS,
+            cleanup = {
+                synchronized(poolLock) {
+                    if (busyCounted.get()) resident.busy--
+                    resident.lastUsedMs = System.currentTimeMillis()
+                    if (resident.stale && resident.busy == 0) {
+                        runCatching { resident.qjs.close() }
+                    }
+                }
+                releaseGateOnce()
+            },
+            forceRelease = {
+                // 卡死实例：退役并移出池，下次调用建新实例；旧实例
+                // 不 close（native 并发关闭风险），自然结束时收尾 close
+                AppLog.w(TAG, "$method 常驻实例卡死，退役重建 ${meta.name}")
+                synchronized(poolLock) {
+                    residents.remove(meta.id, resident)
+                    resident.stale = true
+                }
+                releaseGateOnce()
+            },
+            forceAfterMs = RESIDENT_RECLAIM_GRACE_MS,
+        ) {
+            // 先等同插件串行队列再占闸门：排队不占执行名额；
+            // 排队超时返回繁忙（不执行过期任务、不计自动关闭）
+            if (!resident.queue.acquire(priority, gateWait)) {
+                return@run PluginStore.FetchResult(null, "JS 引擎繁忙")
+            }
+            try {
+                // stale 检查与 busy 计数必须同锁原子完成：否则插件更新/
+                // 删除的 retire 可能在两者之间看到 busy==0 并 close 引擎，
+                // 本次调用随后在已关闭实例上 evaluate。
+                val claimed = synchronized(poolLock) {
+                    if (resident.stale) {
+                        false
+                    } else {
+                        resident.busy++
+                        busyCounted.set(true)
+                        true
+                    }
+                }
+                if (!claimed) {
+                    return@run PluginStore.FetchResult(null, "MusicFree 插件已删除")
+                }
+                if (!PluginStore.instanceGate.acquire(gateWait, priority)) {
+                    AppLog.w(
+                        TAG,
+                        "$method JS 引擎繁忙，跳过（priority=$priority " +
+                            "wait=${gateWait}ms ${PluginStore.instanceGate.stats()}）",
+                    )
+                    return@run PluginStore.FetchResult(null, "JS 引擎繁忙")
+                }
+                gateReleased.set(false)
+                resident.httpDeadlineNs = System.nanoTime() +
+                    (PluginStore.SCRIPT_TIMEOUT_MS + 3_000L) * 1_000_000L
+                if (!resident.loaded) {
+                    val varsJson = JSONObject().apply {
+                        meta.userVars.forEach { (k, v) -> put(k, v) }
+                    }.toString()
+                    resident.qjs.evaluate<Any?>(
+                        bootstrap(varsJson), "musicfree-bootstrap.js",
+                    )
+                    resident.qjs.evaluate<Any?>(
+                        "(function(module,exports,require,__musicfree_require,console,env,URL,process){\n" +
+                            meta.content +
+                            "\n})(globalThis.__mfModule,globalThis.__mfModule.exports," +
+                            "globalThis.__mfRequire,globalThis.__mfRequire,globalThis.console," +
+                            "globalThis.__mfEnv,globalThis.URL,globalThis.process);",
+                        "musicfree-plugin.js",
+                    )
+                    resident.loaded = true
+                    AppLog.i(TAG, "常驻实例已加载 ${meta.name}")
+                }
+                val raw = resident.qjs.evaluate<String?>(
+                    "await __mfCall(${JSONObject.quote(method)}, " +
+                        "${JSONObject.quote(args.toString())})",
+                    "musicfree-call.js",
+                )
+                if (raw.isNullOrBlank() || raw == "null" || raw == "undefined") {
+                    PluginStore.FetchResult(null, "MusicFree 插件无返回")
+                } else {
+                    PluginStore.FetchResult(raw, "MusicFree 插件")
+                }
+            } finally {
+                resident.queue.release()
+            }
+        }
+        when (outcome) {
+            is AbandonableEval.Outcome.Completed -> outcome.value
+            is AbandonableEval.Outcome.TimedOut -> {
+                AppLog.w(TAG, "$method 超时，常驻实例后台收尾 ${meta.name}")
+                PluginStore.FetchResult(null, "插件超时")
+            }
+            is AbandonableEval.Outcome.Failed -> {
+                val msg = outcome.error.message?.take(200) ?: "未知"
+                AppLog.w(TAG, "$method 异常: $msg")
+                // 加载/执行异常后实例状态不可信：退役，下次重建
+                synchronized(poolLock) {
+                    residents.remove(meta.id, resident)
+                    retireLocked(resident)
+                }
+                PluginStore.FetchResult(null, "插件异常: $msg")
+            }
+        }
+    }
+
+    /** 临时实例调用（导入校验）：跑一遍插件并调用方法，返回 JSON 结果。 */
+    private suspend fun callEphemeral(
+        content: String,
+        method: String,
+        args: JSONArray,
+        userVars: Map<String, String>,
+        priority: Boolean,
+        gateWaitMs: Long? = null,
     ): PluginStore.FetchResult = withContext(Dispatchers.IO) {
         val gateWait = gateWaitMs
             ?: if (priority) PluginStore.GATE_WAIT_PRIORITY_MS
             else PluginStore.GATE_WAIT_MS
         if (!PluginStore.instanceGate.acquire(gateWait, priority)) {
-            AppLog.w(TAG, "$method JS 引擎繁忙，跳过")
+            AppLog.w(
+                TAG,
+                "$method JS 引擎繁忙，跳过（priority=$priority " +
+                    "wait=${gateWait}ms ${PluginStore.instanceGate.stats()}）",
+            )
             return@withContext PluginStore.FetchResult(null, "JS 引擎繁忙")
         }
         val qjs = runCatching { QuickJs.create(Dispatchers.IO) }.getOrNull()
@@ -307,14 +624,35 @@ object MusicFreeHost {
             PluginStore.instanceGate.release(priority)
             return@withContext PluginStore.FetchResult(null, "JS 引擎不可用")
         }
+        // 名额只释放一次：正常结束 cleanup 释放；卡死宽限回收只释放
+        // 名额不 close，晚结束时 cleanup 只 close 不重复释放
+        val gateReleased = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun releaseGateOnce() {
+            if (gateReleased.compareAndSet(false, true)) {
+                PluginStore.instanceGate.release(priority)
+            }
+        }
         val outcome = AbandonableEval.run(
             timeoutMs = PluginStore.SCRIPT_TIMEOUT_MS,
             cleanup = {
                 runCatching { qjs.close() }
-                PluginStore.instanceGate.release(priority)
+                releaseGateOnce()
             },
+            forceRelease = {
+                AppLog.w(
+                    TAG,
+                    "$method 实例卡死宽限回收闸门名额（不 close 引擎）" +
+                        PluginStore.instanceGate.stats(),
+                )
+                releaseGateOnce()
+            },
+            forceAfterMs = PluginStore.GATE_RECLAIM_GRACE_MS,
         ) {
-            installHost(qjs)
+            // HTTP 总预算 = 脚本超时 + 3s 收尾：放弃等待后请求尽快失败，
+            // 实例自然结束释放名额，不再占闸门数分钟
+            val httpDeadlineNs = System.nanoTime() +
+                (PluginStore.SCRIPT_TIMEOUT_MS + 3_000L) * 1_000_000L
+            installHost(qjs) { httpDeadlineNs }
             val varsJson = JSONObject().apply {
                 userVars.forEach { (k, v) -> put(k, v) }
             }.toString()
@@ -352,13 +690,14 @@ object MusicFreeHost {
         }
     }
 
-    private fun installHost(qjs: QuickJs) {
+    private fun installHost(qjs: QuickJs, httpDeadlineNs: () -> Long) {
         qjs.function("__mfHttp") { args ->
             val reqJson = args.getOrNull(0) as? String ?: "{}"
-            val resp = PluginStore.httpRequest(reqJson)
+            val resp = PluginStore.httpRequest(reqJson, httpDeadlineNs())
             JSONObject()
                 .put("statusCode", resp.statusCode)
                 .put("body", resp.body)
+                .put("bodyBase64", resp.bodyBase64)
                 .put("headers", JSONObject().apply {
                     resp.headers.forEach { (k, v) -> put(k, v) }
                 })
@@ -460,6 +799,7 @@ object MusicFreeHost {
 
     private fun bootstrap(userVarsJson: String): String =
         BOOTSTRAP.replace("__MF_USER_VARS__", userVarsJson)
+            .replace("__MF_HOST_VERSION__", HOST_APP_VERSION)
 
     private val BOOTSTRAP = """
 (function(){
@@ -512,7 +852,33 @@ object MusicFreeHost {
   globalThis.setInterval=function(){ return 0; };
   globalThis.clearInterval=function(){};
   globalThis.process={ env:{}, platform:'android', version:'', nextTick:function(fn){ fn&&fn(); } };
-  globalThis.__mfEnv={ userVariables: __MF_USER_VARS__, appVersion:'1.0.0', os:'android', lang:'zh-CN' };
+  globalThis.__mfEnv={ userVariables: __MF_USER_VARS__,
+    getUserVariables:function(){ return __MF_USER_VARS__; },
+    appVersion:'__MF_HOST_VERSION__', os:'android', lang:'zh-CN',
+    capabilities:{ structuredLyric:false } };
+  // 官方全局 fetch：同步 HTTP 层模拟，返回 Promise<Response> 常用面
+  globalThis.fetch=function(url,opts){
+    opts=opts||{};
+    var headers={};
+    if(opts.headers){ if(typeof opts.headers.forEach==='function')
+        opts.headers.forEach(function(v,k){ headers[k]=v; });
+      else Object.keys(opts.headers).forEach(function(k){ headers[k]=opts.headers[k]; }); }
+    var raw=__mfHttp(JSON.stringify({ url:String(url),
+      options:{ method:(opts.method||'GET').toUpperCase(), headers:headers,
+        body:typeof opts.body==='string'?opts.body:
+          (opts.body?JSON.stringify(opts.body):''),
+        timeout:opts.timeout||0 } }));
+    var r; try{ r=JSON.parse(raw); }catch(e){ r={statusCode:0,body:'',error:String(e)}; }
+    if(r.error) return Promise.reject(new Error(r.error));
+    var body=r.body||'', hdrs=r.headers||{};
+    return Promise.resolve({ ok:r.statusCode>=200&&r.statusCode<300,
+      status:r.statusCode||0, statusText:'',
+      headers:{ get:function(k){ return hdrs[String(k).toLowerCase()]||null; },
+        has:function(k){ return String(k).toLowerCase() in hdrs; } },
+      text:function(){ return Promise.resolve(body); },
+      json:function(){ return Promise.resolve(JSON.parse(body)); },
+      arrayBuffer:function(){ return Promise.resolve(new ArrayBuffer(0)); } });
+  };
   globalThis.env=globalThis.__mfEnv;
 
   // ---- URL 最小实现（QuickJS 无内置 URL）----
@@ -565,6 +931,7 @@ object MusicFreeHost {
       if(enc==='base64') return new MFBuffer(b64Bytes(input));
       if(enc==='hex') return new MFBuffer(hexBytes(input));
       return new MFBuffer(utf8Bytes(input)); }
+    if(input instanceof ArrayBuffer) return new MFBuffer(Array.from(new Uint8Array(input)));
     if(Array.isArray(input)||ArrayBuffer.isView(input)) return new MFBuffer(Array.from(input));
     return new MFBuffer([]); };
   MFBuffer.alloc=function(n){ return new MFBuffer(new Array(n).fill(0)); };
@@ -766,7 +1133,8 @@ object MusicFreeHost {
       else { body=JSON.stringify(config.data);
         if(!headers['Content-Type']) headers['Content-Type']='application/json'; } }
     var raw=__mfHttp(JSON.stringify({ url:url,
-      options:{ method:method, headers:headers, body:body } }));
+      options:{ method:method, headers:headers, body:body,
+        timeout:config.timeout||0 } }));
     var r; try{ r=JSON.parse(raw); }catch(e){ r={statusCode:0,body:'',error:String(e)}; }
     var data=r.body||'';
     if(config.responseType!=='text'&&config.responseType!=='arraybuffer'){
@@ -802,10 +1170,11 @@ object MusicFreeHost {
   }
   var axios=makeAxios({ headers:{} });
 
+""".trimIndent() + PluginRequireCompat.JS + """
   // ---- require ----
   var modules={
     'axios':axios, 'crypto-js':CryptoJS, 'qs':qs, 'dayjs':dayjs, 'he':he,
-    'big-integer':bigInt,
+    'big-integer':bigInt, 'cheerio':cheerioModule, 'webdav':webdavModule,
     'crypto':{
       createHash:function(algo){ var chunks=[];
         return { update:function(d){ chunks=chunks.concat(toBytes(d)); return this; },
@@ -828,7 +1197,7 @@ object MusicFreeHost {
   globalThis.__mfRequire=function(name){
     if(name in modules) return modules[name];
     throw new Error('MuMusic 不支持插件依赖: '+name+
-      '（cheerio/webdav 等重库未内置，请换不依赖它的插件）');
+      '（宿主仅内置 axios/cheerio/webdav/crypto-js/qs/dayjs/he/big-integer）');
   };
   globalThis.__mfModule={ exports:{} };
 
@@ -847,7 +1216,8 @@ object MusicFreeHost {
     }).filter(function(v){ return !!v.key; });
     return JSON.stringify({ platform:p.platform||'', version:p.version||'',
       author:p.author||'', description:p.description||'',
-      srcUrl:p.srcUrl||'', primaryKey:p.primaryKey||'',
+      srcUrl:p.srcUrl||'', appVersion:p.appVersion||'',
+      primaryKey:p.primaryKey||'',
       methods:methods, userVariables:uv });
   };
   globalThis.__mfCall=async function(method,argsJson){

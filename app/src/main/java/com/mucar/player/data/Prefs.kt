@@ -66,11 +66,52 @@ object Prefs {
         return next
     }
 
+    // ---------- 搜索历史（按本地档案隔离，见 SearchHistoryLogic） ----------
+
+    fun searchHistory(): List<String> {
+        if (!ready) return emptyList()
+        return SearchHistoryLogic.decode(
+            sp.getString(AccountStore.scopedKey("searchHistory"), null),
+        )
+    }
+
+    fun recordSearchHistory(term: String): List<String> {
+        val next = SearchHistoryLogic.add(searchHistory(), term)
+        if (ready) sp.edit()
+            .putString(AccountStore.scopedKey("searchHistory"), SearchHistoryLogic.encode(next))
+            .apply()
+        return next
+    }
+
+    fun removeSearchHistory(term: String): List<String> {
+        val next = SearchHistoryLogic.remove(searchHistory(), term)
+        if (ready) sp.edit()
+            .putString(AccountStore.scopedKey("searchHistory"), SearchHistoryLogic.encode(next))
+            .apply()
+        return next
+    }
+
+    fun clearSearchHistory(): List<String> {
+        if (ready) sp.edit().remove(AccountStore.scopedKey("searchHistory")).apply()
+        return emptyList()
+    }
+
     // ---------- 排序 ----------
 
     var sortMode: Int
         get() = if (ready) sp.getInt("sortMode", SORT_TITLE) else SORT_TITLE
         set(value) { if (ready) sp.edit().putInt("sortMode", value).apply() }
+
+    /** 歌单内排序模式（见 PlaylistSort；只作用于自建歌单详情） */
+    var playlistSortMode: Int
+        get() = PlaylistSort.normalize(
+            if (ready) sp.getInt("playlistSortMode", PlaylistSort.ADDED_ORDER)
+            else PlaylistSort.ADDED_ORDER,
+        )
+        set(value) {
+            if (ready) sp.edit()
+                .putInt("playlistSortMode", PlaylistSort.normalize(value)).apply()
+        }
 
     // ---------- 主题 ----------
 
@@ -90,6 +131,54 @@ object Prefs {
     var floatingLyrics: Boolean
         get() = if (ready) sp.getBoolean("floatingLyrics", false) else false
         set(value) { if (ready) sp.edit().putBoolean("floatingLyrics", value).apply() }
+
+    /** 悬浮歌词形态：0 桌面卡 / 1 状态栏条（见 FloatingLyricLogic） */
+    var floatingMode: Int
+        get() = if (ready) sp.getInt("floatingMode", 0).coerceIn(0, 1) else 0
+        set(value) { if (ready) sp.edit().putInt("floatingMode", value.coerceIn(0, 1)).apply() }
+    var floatingCardLocked: Boolean
+        get() = if (ready) sp.getBoolean("floatingCardLocked", false) else false
+        set(value) { if (ready) sp.edit().putBoolean("floatingCardLocked", value).apply() }
+    var floatingCardTouchThrough: Boolean
+        get() = if (ready) sp.getBoolean("floatingCardTouchThrough", false) else false
+        set(value) { if (ready) sp.edit().putBoolean("floatingCardTouchThrough", value).apply() }
+    var floatingCardFontSp: Int
+        get() = if (ready) sp.getInt("floatingCardFontSp", 15).coerceIn(11, 26) else 15
+        set(value) { if (ready) sp.edit().putInt("floatingCardFontSp", value.coerceIn(11, 26)).apply() }
+    var floatingCardBg: Int
+        get() = if (ready) sp.getInt("floatingCardBg", 0).coerceIn(0, 2) else 0
+        set(value) { if (ready) sp.edit().putInt("floatingCardBg", value.coerceIn(0, 2)).apply() }
+    var floatingCardBgAlpha: Int
+        get() = if (ready) sp.getInt("floatingCardBgAlpha", 70).coerceIn(0, 100) else 70
+        set(value) { if (ready) sp.edit().putInt("floatingCardBgAlpha", value.coerceIn(0, 100)).apply() }
+    var floatingShowTitle: Boolean
+        get() = if (ready) sp.getBoolean("floatingShowTitle", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("floatingShowTitle", value).apply() }
+    var floatingCardX: Int
+        get() = if (ready) sp.getInt("floatingCardX", 48) else 48
+        set(value) { if (ready) sp.edit().putInt("floatingCardX", value).apply() }
+    var floatingCardY: Int
+        get() = if (ready) sp.getInt("floatingCardY", 240) else 240
+        set(value) { if (ready) sp.edit().putInt("floatingCardY", value).apply() }
+    /** 状态栏条：距顶偏移 dp / 对齐 0左1中2右 / 字号 / 阴影 / 底色与透明度 */
+    var floatingBarTopDp: Int
+        get() = if (ready) sp.getInt("floatingBarTopDp", 0).coerceIn(0, 160) else 0
+        set(value) { if (ready) sp.edit().putInt("floatingBarTopDp", value.coerceIn(0, 160)).apply() }
+    var floatingBarAlign: Int
+        get() = if (ready) sp.getInt("floatingBarAlign", 1).coerceIn(0, 2) else 1
+        set(value) { if (ready) sp.edit().putInt("floatingBarAlign", value.coerceIn(0, 2)).apply() }
+    var floatingBarFontSp: Int
+        get() = if (ready) sp.getInt("floatingBarFontSp", 13).coerceIn(11, 26) else 13
+        set(value) { if (ready) sp.edit().putInt("floatingBarFontSp", value.coerceIn(11, 26)).apply() }
+    var floatingBarShadow: Boolean
+        get() = if (ready) sp.getBoolean("floatingBarShadow", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("floatingBarShadow", value).apply() }
+    var floatingBarBg: Int
+        get() = if (ready) sp.getInt("floatingBarBg", 2).coerceIn(0, 2) else 2
+        set(value) { if (ready) sp.edit().putInt("floatingBarBg", value.coerceIn(0, 2)).apply() }
+    var floatingBarBgAlpha: Int
+        get() = if (ready) sp.getInt("floatingBarBgAlpha", 55).coerceIn(0, 100) else 55
+        set(value) { if (ready) sp.edit().putInt("floatingBarBgAlpha", value.coerceIn(0, 100)).apply() }
 
     // ---------- 系统播放界面歌词（通知栏 / 锁屏 / 蓝牙） ----------
 
@@ -239,6 +328,21 @@ object Prefs {
             if (ready) sp.edit()
                 .putInt("sleepTimerDefaultMinutes", PlaybackDefaults.normalizeSleepMinutes(value))
                 .apply()
+        }
+
+    /** 睡眠定时到点等当前曲放完再停（关 = 到点立刻暂停） */
+    var sleepWaitTrackEnd: Boolean
+        get() = if (ready) sp.getBoolean("sleepWaitTrackEnd", false) else false
+        set(value) { if (ready) sp.edit().putBoolean("sleepWaitTrackEnd", value).apply() }
+
+    /**
+     * 同时播放：开 = 不抢占音频焦点（handleAudioFocus=false），
+     * 可与其他应用同时出声；关 = 标准行为（来电/其它 App 播放时让出）。
+     */
+    var allowSimultaneousPlay: Boolean
+        get() = if (ready) sp.getBoolean("allowSimultaneousPlay", false) else false
+        set(value) {
+            if (ready) sp.edit().putBoolean("allowSimultaneousPlay", value).apply()
         }
 
     /** 播放倍速默认值：启动时应用，设置里改动立即生效。 */
@@ -479,6 +583,15 @@ object Prefs {
         }.getOrDefault(emptyList())
     }
 
+    // ---------- 扫描目录黑白名单 ----------
+    /** 0 全部 / 1 白名单只扫所选 / 2 黑名单排除所选（见 ScanFilter） */
+    var scanMode: Int
+        get() = if (ready) sp.getInt("scanMode", 0).coerceIn(0, 2) else 0
+        set(value) { if (ready) sp.edit().putInt("scanMode", value.coerceIn(0, 2)).apply() }
+    var scanDirs: Set<String>
+        get() = if (ready) sp.getStringSet("scanDirs", emptySet()) ?: emptySet() else emptySet()
+        set(value) { if (ready) sp.edit().putStringSet("scanDirs", value).apply() }
+
     // ---------- 3.4.15：MusicFree 插件 ----------
 
     /** 是否启用 MusicFree 插件（默认关闭，用户导入插件后自行开启；存储键沿用旧 jsSourceEnabled） */
@@ -495,6 +608,25 @@ object Prefs {
     var playQuality: String
         get() = if (ready) sp.getString("playQuality", "320k") ?: "320k" else "320k"
         set(value) { if (ready) sp.edit().putString("playQuality", value).apply() }
+
+    /** 移动网络（计费网络）下允许播放在线/Navidrome 曲目（默认开，保持原行为） */
+    var cellularPlayAllowed: Boolean
+        get() = if (ready) sp.getBoolean("cellularPlayAllowed", true) else true
+        set(value) {
+            if (ready) sp.edit().putBoolean("cellularPlayAllowed", value).apply()
+        }
+
+    /** 移动网络（计费网络）下允许下载（默认开；关时排队等非计费网络） */
+    var cellularDownloadAllowed: Boolean
+        get() = if (ready) sp.getBoolean("cellularDownloadAllowed", true) else true
+        set(value) {
+            if (ready) sp.edit().putBoolean("cellularDownloadAllowed", value).apply()
+        }
+
+    /** 下载队列并发数 1..5（默认 2，改动立即影响调度） */
+    var downloadConcurrency: Int
+        get() = if (ready) sp.getInt("downloadConcurrency", 2).coerceIn(1, 5) else 2
+        set(value) { if (ready) sp.edit().putInt("downloadConcurrency", value.coerceIn(1, 5)).apply() }
 
     /** 下载目录 SAF tree Uri（空 = App 私有 downloads 目录）；改后只影响新下载 */
     var downloadTreeUri: String
@@ -518,8 +650,39 @@ object Prefs {
             if (ready) sp.edit().putString("lrcApiAuthEnc", SecretBox.encrypt(value.trim())).apply()
         }
 
+    // ---------- WebDAV 备份 ----------
+    var webDavBackupUrl: String
+        get() = if (ready) sp.getString("webDavBackupUrl", "") ?: "" else ""
+        set(value) { if (ready) sp.edit().putString("webDavBackupUrl", value.trim()).apply() }
+    var webDavBackupUser: String
+        get() = if (ready) sp.getString("webDavBackupUser", "") ?: "" else ""
+        set(value) { if (ready) sp.edit().putString("webDavBackupUser", value.trim()).apply() }
+    var webDavBackupFile: String
+        get() = if (ready) sp.getString("webDavBackupFile", "mumusic-backup.json") ?: "mumusic-backup.json" else "mumusic-backup.json"
+        set(value) { if (ready) sp.edit().putString("webDavBackupFile", value.trim().ifBlank { "mumusic-backup.json" }).apply() }
+    /** WebDAV 密码：Keystore AES-GCM 加密落盘，不进备份、不进日志 */
+    var webDavBackupPassword: String
+        get() = if (ready) SecretBox.decrypt(sp.getString("webDavBackupPasswordEnc", "")) else ""
+        set(value) {
+            if (ready) sp.edit().putString("webDavBackupPasswordEnc", SecretBox.encrypt(value)).apply()
+        }
+
     /** 插件列表：JSON 数组（存储键沿用旧 jsSources，旧 LX 记录 protocol=lx 保留但不支持） */
     var pluginListJson: String
         get() = if (ready) sp.getString("jsSources", "[]") ?: "[]" else "[]"
         set(value) { if (ready) sp.edit().putString("jsSources", value).apply() }
+
+    /** 插件订阅源列表：JSON 数组（见 PluginSubscriptions，URL 只存本机） */
+    var pluginSubscriptionsJson: String
+        get() = if (ready) sp.getString("pluginSubscriptions", "[]") ?: "[]" else "[]"
+        set(value) {
+            if (ready) sp.edit().putString("pluginSubscriptions", value).apply()
+        }
+
+    /** 启动时自动更新插件（订阅源 + srcUrl，默认关，用户在设置页开启） */
+    var pluginAutoUpdate: Boolean
+        get() = if (ready) sp.getBoolean("pluginAutoUpdate", false) else false
+        set(value) {
+            if (ready) sp.edit().putBoolean("pluginAutoUpdate", value).apply()
+        }
 }

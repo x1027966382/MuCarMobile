@@ -27,6 +27,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        com.mucar.player.data.ExternalOpenBus.offer(intent)
         // 通知栏 / 锁屏 / 小米焦点通知都依赖这个权限，启动就问，别等第一次播放
         ensureNotificationPermission()
         setContent {
@@ -72,6 +73,12 @@ class MainActivity : ComponentActivity() {
         }
         // 权限有，但用户可能在系统里把通知总开关关了
         if (nm?.areNotificationsEnabled() == false) openNotificationSettings()
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        com.mucar.player.data.ExternalOpenBus.offer(intent)
     }
 
     override fun onStart() {

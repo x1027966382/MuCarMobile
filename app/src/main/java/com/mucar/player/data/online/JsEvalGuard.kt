@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -106,6 +107,12 @@ class JsInstanceGate(
     val available: Int get() = synchronized(lock) {
         (maxInstances - active).coerceAtLeast(0)
     }
+
+    /** 诊断快照：繁忙日志带上占位构成，定位是被放弃实例还是真并发。 */
+    fun stats(): String = synchronized(lock) {
+        "active=$active/$maxInstances bg=$activeBackground " +
+            "waiters=${waiters.size}(pri=${waiters.count { it.priority }})"
+    }
 }
 
 /**
@@ -147,13 +154,29 @@ object AbandonableEval {
     suspend fun <T> run(
         timeoutMs: Long,
         cleanup: () -> Unit,
+        /**
+         * 超时/取消放弃后宽限回收：block 卡死永不结束时调用（只回收
+         * 闸门名额，不 close 引擎）。[forceAfterMs] 从放弃时刻起算；
+         * block 在宽限内结束则不调用。调用方须保证与 cleanup 里的
+         * 名额释放只生效一次。
+         */
+        forceRelease: (() -> Unit)? = null,
+        forceAfterMs: Long = 0L,
         block: suspend () -> T,
     ): Outcome<T> {
         val job = CoroutineScope(Dispatchers.IO + SupervisorJob()).async { block() }
         job.invokeOnCompletion { runCatching { cleanup() } }
+        fun scheduleForceRelease() {
+            if (forceRelease == null || forceAfterMs <= 0L) return
+            CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+                delay(forceAfterMs)
+                if (!job.isCompleted) runCatching { forceRelease() }
+            }
+        }
         return try {
             val value = withTimeoutOrNull(timeoutMs) { job.await() }
             if (value == null && !job.isCompleted) {
+                scheduleForceRelease()
                 Outcome.TimedOut
             } else {
                 @Suppress("UNCHECKED_CAST")
@@ -162,9 +185,72 @@ object AbandonableEval {
         } catch (t: CancellationException) {
             // 调用方被取消（竞速硬超时/切歌）：放弃等待，block 与 cleanup
             // 在后台自然收尾，取消继续向上传播。
+            scheduleForceRelease()
             throw t
         } catch (t: Throwable) {
             Outcome.Failed(t)
         }
+    }
+}
+
+/**
+ * 同插件串行优先级队列（常驻实例）：同时只跑一个调用，优先通道
+ * （当前曲目）插队后台等待者（补全/预热/目录/测试），同级 FIFO。
+ * 排队超时返回 false 且任务不执行——过期任务（旧搜索/已切歌解析）
+ * 不积压执行，调用方按「JS 引擎繁忙」处理（不计自动关闭/健康）。
+ */
+class SerialPriorityQueue {
+    private class Waiter(val priority: Boolean) {
+        val deferred = CompletableDeferred<Boolean>()
+        var granted = false
+    }
+
+    private val lock = Any()
+    private var running = false
+    private val waiters = ArrayDeque<Waiter>()
+
+    suspend fun acquire(priority: Boolean, timeoutMs: Long): Boolean {
+        val waiter = Waiter(priority)
+        synchronized(lock) {
+            val priorityWaiting = waiters.any { it.priority }
+            if (!running && (priority || !priorityWaiting)) {
+                running = true
+                waiter.granted = true
+                return true
+            }
+            waiters.addLast(waiter)
+        }
+        val got = try {
+            withTimeoutOrNull(timeoutMs) { waiter.deferred.await() } ?: false
+        } catch (t: CancellationException) {
+            synchronized(lock) {
+                if (waiter.granted) releaseLocked() else waiters.remove(waiter)
+            }
+            throw t
+        }
+        if (!got) {
+            synchronized(lock) {
+                if (waiter.granted) return true
+                waiters.remove(waiter)
+            }
+        }
+        return got
+    }
+
+    fun release() {
+        synchronized(lock) { releaseLocked() }
+    }
+
+    private fun releaseLocked() {
+        val next = waiters.firstOrNull { it.priority }
+            ?: waiters.firstOrNull()
+        if (next == null) {
+            running = false
+            return
+        }
+        waiters.remove(next)
+        next.granted = true
+        running = true
+        next.deferred.complete(true)
     }
 }

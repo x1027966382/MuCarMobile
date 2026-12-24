@@ -17,6 +17,7 @@ import com.mucar.player.importPlaylist
 import com.mucar.player.jumpTo
 import com.mucar.player.loadComments
 import com.mucar.player.loadLyrics
+import com.mucar.player.reloadLyricsForCurrent
 import com.mucar.player.loadMoreComments
 import com.mucar.player.loadSongs
 import com.mucar.player.lyricsStatus
@@ -24,6 +25,7 @@ import com.mucar.player.matchOnline
 import com.mucar.player.next
 import com.mucar.player.nudgeLyricOffset
 import com.mucar.player.play
+import com.mucar.player.playExternal
 import com.mucar.player.playAllShuffled
 import com.mucar.player.resumeLastSession
 import com.mucar.player.playNext
@@ -34,6 +36,11 @@ import com.mucar.player.searchNavidromeAll
 import com.mucar.player.previous
 import com.mucar.player.refreshComments
 import com.mucar.player.refreshLibrary
+import com.mucar.player.recordSearch
+import com.mucar.player.removePlayHistory
+import com.mucar.player.clearPlayHistory
+import com.mucar.player.removeSearchHistory
+import com.mucar.player.clearSearchHistory
 import com.mucar.player.refreshSongMetadata
 import com.mucar.player.rematchOnline
 import com.mucar.player.removeSubsonicServer
@@ -55,8 +62,13 @@ import com.mucar.player.setFloatingLyrics
 import com.mucar.player.setLyricsColor
 import com.mucar.player.setRestoreLastSession
 import com.mucar.player.setSortMode
+import com.mucar.player.setPlaylistSortMode
 import com.mucar.player.setSubsonicPageSize
 import com.mucar.player.startSleepTimer
+import com.mucar.player.setSleepWaitTrackEnd
+import com.mucar.player.setAllowSimultaneousPlay
+import com.mucar.player.setCellularPlayAllowed
+import com.mucar.player.setCellularDownloadAllowed
 import com.mucar.player.testSubsonicServer
 import com.mucar.player.toggleFavorite
 import com.mucar.player.togglePlay
@@ -167,47 +179,53 @@ private fun hasAudioPermission(context: Context): Boolean =
 @Composable
 fun AppRoot(vm: MainViewModel = viewModel()) {
     val context = LocalContext.current
-    val dlScope = rememberCoroutineScope()
-    val downloadingIds = remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 下载统一走队列（并发/暂停/重试/持久化，管理页在设置 → 网络与存储 → 下载管理）
+    val downloadTasks by com.mucar.player.data.online.DownloadQueueManager.tasks
+        .collectAsState()
+    val downloadingIds = remember(downloadTasks) {
+        mutableStateOf(
+            downloadTasks.filter { it.isActive }.map { it.key }.toSet(),
+        )
+    }
+    LaunchedEffect(Unit) {
+        com.mucar.player.data.online.DownloadQueueManager.restore(context)
+        com.mucar.player.data.online.DownloadQueueManager.onTaskFinished =
+            { task, ok, note ->
+                android.widget.Toast.makeText(
+                    context, note + "：" + task.title,
+                    if (ok) android.widget.Toast.LENGTH_SHORT
+                    else android.widget.Toast.LENGTH_LONG,
+                ).show()
+                if (ok) vm.refreshLibrary()
+            }
+    }
     fun startDownloadOnline(
         r: com.mucar.player.data.online.OnlineSearch.Result,
         quality: String,
     ) {
-        val key = r.source + "|" + r.songId
-        if (key in downloadingIds.value) {
-            android.widget.Toast.makeText(context, "正在下载: " + r.title, android.widget.Toast.LENGTH_SHORT).show()
-            return
-        }
-        downloadingIds.value = downloadingIds.value + key
-        android.widget.Toast.makeText(context, "开始下载: " + r.title, android.widget.Toast.LENGTH_SHORT).show()
-        dlScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching {
-                com.mucar.player.data.online.OnlineDownloader.download(
-                    context,
-                    com.mucar.player.data.online.OnlineDownloader.DownloadJob(
-                        title = r.title, artist = r.artist, album = r.album,
-                        durationMs = r.durationMs, sourceLabel = r.sourceLabel,
-                        coverUrl = r.coverUrl, source = r, quality = quality,
-                    ),
-                )
-            }.onSuccess { downloaded ->
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    downloadingIds.value = downloadingIds.value - key
-                    android.widget.Toast.makeText(
-                        context,
-                        if (downloaded.alreadyExisted) "已在本地曲库: " + r.title
-                        else "下载完成，已加入曲库: " + r.title,
-                        android.widget.Toast.LENGTH_SHORT,
-                    ).show()
-                    vm.refreshLibrary()
-                }
-            }.onFailure { e ->
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    downloadingIds.value = downloadingIds.value - key
-                    android.widget.Toast.makeText(context, "下载失败: " + e.message, android.widget.Toast.LENGTH_LONG).show()
-                }
-            }
-        }
+        val added = com.mucar.player.data.online.DownloadQueueManager.enqueue(
+            context,
+            com.mucar.player.data.online.OnlineDownloader.DownloadJob(
+                title = r.title, artist = r.artist, album = r.album,
+                durationMs = r.durationMs, sourceLabel = r.sourceLabel,
+                coverUrl = r.coverUrl, source = r, quality = quality,
+            ),
+        )
+        val waitingCellular = added &&
+            com.mucar.player.data.CellularNetwork.isDownloadBlocked(context)
+        android.widget.Toast.makeText(
+            context,
+            when {
+                waitingCellular -> "已加入下载队列：" + r.title + "（" +
+                    com.mucar.player.data.CellularPolicy
+                        .DOWNLOAD_WAITING_MESSAGE + "）"
+                added -> "已加入下载队列：" + r.title +
+                    "（设置 → 网络与存储 → 下载管理看进度）"
+                else -> "正在下载/排队中：" + r.title
+            },
+            if (waitingCellular) android.widget.Toast.LENGTH_LONG
+            else android.widget.Toast.LENGTH_SHORT,
+        ).show()
     }
 
     // 下载前选音质：默认档来自设置，弹窗里可临时改这一首
@@ -344,41 +362,23 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
         }
     }
 
-    // 3.4.19：数据迁移——导出/导入备份（跨包名迁移用）
-    val backupExportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        if (uri != null) {
-            val json = com.mucar.player.data.DataMigration.export(context)
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-                android.widget.Toast.makeText(context, "备份已导出", android.widget.Toast.LENGTH_SHORT).show()
-            }.onFailure {
-                android.widget.Toast.makeText(context, "导出失败：${it.message}", android.widget.Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-    val backupImportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            val json = com.mucar.player.data.DataMigration.readUri(context, uri)
-            val info = if (json != null) com.mucar.player.data.DataMigration.import(context, json) else null
-            if (info != null) {
-                android.widget.Toast.makeText(context, "已导入备份（${info.exportedAt}），请重新扫描本地库", android.widget.Toast.LENGTH_LONG).show()
-                vm.refreshLibrary()
-            } else {
-                android.widget.Toast.makeText(context, "导入失败：文件格式不对或版本不兼容", android.widget.Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
 
     LaunchedEffect(hasPermission) {
         if (hasPermission) vm.loadSongs()
+    }
+    // 外部打开音频（VIEW intent，含 m4b）：收到就播
+    val externalPending by com.mucar.player.data.ExternalOpenBus.pending
+        .collectAsState()
+    LaunchedEffect(externalPending) {
+        val req = externalPending ?: return@LaunchedEffect
+        com.mucar.player.data.ExternalOpenBus.consume()
+        requestNotificationPermission(context) { perm ->
+            notificationLauncher.launch(perm)
+        }
+        vm.playExternal(req.uri, req.mimeType)
     }
 
     val songs by vm.songs.collectAsState()
@@ -395,6 +395,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val onlineSongs by vm.onlineSongs.collectAsState()
     val favOnly by vm.favOnly.collectAsState()
     val sortMode by vm.sortMode.collectAsState()
+    val playlistSortMode by vm.playlistSortMode.collectAsState()
     val queue by vm.queue.collectAsState()
     val currentIndex by vm.currentIndex.collectAsState()
     val lyrics by vm.lyrics.collectAsState()
@@ -406,6 +407,8 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val playlistImportStatus by vm.playlistImportStatus.collectAsState()
     val playCounts by vm.playCounts.collectAsState()
     val recentIds by vm.recentIds.collectAsState()
+    val searchHistory by vm.searchHistory.collectAsState()
+    val playHistory by vm.playHistory.collectAsState()
     val floatingLyrics by vm.floatingLyrics.collectAsState()
     val focusNotification by vm.focusNotification.collectAsState()
     val lyricInNotification by vm.lyricInNotification.collectAsState()
@@ -420,6 +423,11 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val autoMixStrength by vm.autoMixStrength.collectAsState()
     val weatherEnabled by vm.weatherEnabled.collectAsState()
     val sleepTimerDefault by vm.sleepTimerDefault.collectAsState()
+    val sleepWaitTrackEnd by vm.sleepWaitTrackEnd.collectAsState()
+    val sleepWaitPending by vm.sleepWaitPending.collectAsState()
+    val allowSimultaneousPlay by vm.allowSimultaneousPlay.collectAsState()
+    val cellularPlayAllowed by vm.cellularPlayAllowed.collectAsState()
+    val cellularDownloadAllowed by vm.cellularDownloadAllowed.collectAsState()
     val playbackSpeedDefault by vm.playbackSpeedDefault.collectAsState()
     val libraryHealth by vm.libraryHealth.collectAsState()
     val batchFill by vm.batchFill.collectAsState()
@@ -626,6 +634,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 discoverInitialEntry = entry
                                 route = Route.Discover
                             },
+                            searchHistory = searchHistory,
+                            onRecordSearch = { vm.recordSearch(it) },
+                            onRemoveSearchHistory = { vm.removeSearchHistory(it) },
+                            onClearSearchHistory = { vm.clearSearchHistory() },
                             modifier = Modifier.fillMaxSize(),
                         )
                         Route.Library -> Column(modifier = Modifier.fillMaxSize()) {
@@ -646,6 +658,9 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 onImportPlaylist = { playlistLauncher.launch(arrayOf("audio/x-mpegurl", "application/vnd.apple.mpegurl", "application/x-mpegurl", "text/plain", "*/*")) },
                                 playCounts = playCounts,
                                 recentIds = recentIds,
+                                playHistory = playHistory,
+                                onRemovePlayHistory = { vm.removePlayHistory(it) },
+                                onClearPlayHistory = { vm.clearPlayHistory() },
                                 isPlaying = isPlaying,
                                 onPlay = { list, index ->
                                     requestNotificationPermission(context) { perm ->
@@ -664,6 +679,8 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 onToggleFavOnly = { vm.setFavOnly(!favOnly) },
                                 onToggleFavorite = { vm.toggleFavorite(it) },
                                 onSortChange = { vm.setSortMode(it) },
+                                playlistSortMode = playlistSortMode,
+                                onPlaylistSortChange = { vm.setPlaylistSortMode(it) },
                                 onSongDetail = { detailSong = it },
                                 onShuffleAll = { vm.playAllShuffled(songs) },
                                 onCreatePlaylist = { vm.createPlaylist(it) },
@@ -708,6 +725,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 subsonicServers = subsonicServers,
                                 weatherEnabled = weatherEnabled,
                                 sleepTimerDefault = sleepTimerDefault,
+                                sleepWaitTrackEnd = sleepWaitTrackEnd,
+                                allowSimultaneousPlay = allowSimultaneousPlay,
+                                cellularPlayAllowed = cellularPlayAllowed,
+                                cellularDownloadAllowed = cellularDownloadAllowed,
                                 playbackSpeedDefault = playbackSpeedDefault,
                                 libraryHealth = libraryHealth,
                                 batchFill = batchFill,
@@ -738,8 +759,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 onAutoMixStrength = { vm.setAutoMixStrength(it) },
                                 onDiagnostics = { vm.diagnostics() },
                                 onExportLog = { vm.exportDebugLog() },
-                                onExportBackup = { backupExportLauncher.launch(com.mucar.player.data.DataMigration.backupFileName()) },
-                                onImportBackup = { backupImportLauncher.launch(arrayOf("application/json", "*/*")) },
+                                onBackupRestored = { vm.refreshLibrary() },
                                 onLyricsStatus = { vm.lyricsStatus() },
                                 onFocusNotification = { vm.setFocusNotification(it) },
                                 onNotificationStatus = { vm.notificationStatus() },
@@ -752,6 +772,16 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 onWeatherEnabled = { vm.setWeatherEnabled(it) },
                                 onWeatherReauthorized = { vm.refreshSceneWeather() },
                                 onSleepTimerDefault = { vm.setSleepTimerDefault(it) },
+                                onSleepWaitTrackEnd = { vm.setSleepWaitTrackEnd(it) },
+                                onAllowSimultaneousPlay = {
+                                    vm.setAllowSimultaneousPlay(it)
+                                },
+                                onCellularPlayAllowed = {
+                                    vm.setCellularPlayAllowed(it)
+                                },
+                                onCellularDownloadAllowed = {
+                                    vm.setCellularDownloadAllowed(it)
+                                },
                                 onPlaybackSpeedDefault = { vm.setPlaybackSpeedDefault(it) },
                                 onScanLibraryHealth = { vm.scanLibraryHealth() },
                                 onCancelLibraryHealthScan = { vm.cancelLibraryHealthScan() },
@@ -975,6 +1005,9 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                 lyrics = lyrics,
                 sleepRemainSec = sleepRemainSec,
                 sleepDefaultMinutes = sleepTimerDefault,
+                sleepWaitTrackEnd = sleepWaitTrackEnd,
+                sleepWaitPending = sleepWaitPending,
+                onSleepWaitTrackEndChange = { vm.setSleepWaitTrackEnd(it) },
                 onBack = { route = playerReturn },
                 onTogglePlay = { vm.togglePlay() },
                 onPrevious = { vm.previous() },
@@ -1016,6 +1049,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                 onRefreshComments = { vm.refreshComments() },
                 onLoadMoreComments = { vm.loadMoreComments() },
                 onRetryComments = { t, a -> vm.retryCommentsWithQuery(t, a) },
+                onLyricsSaved = { vm.reloadLyricsForCurrent() },
             )
 
             Route.Effects -> EffectsScreen(

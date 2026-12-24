@@ -1,0 +1,25 @@
+{
+  "format": "mumusic-effect",
+  "formatVersion": 1,
+  "name": "Bose 风格",
+  "author": "MuMusic",
+  "version": "1.0.0",
+  "description": "人声居中，包围感强，久听不刺（听感模拟，非品牌授权或原厂调音）",
+  "eq": [
+    2,
+    3,
+    3,
+    1,
+    3,
+    3,
+    1,
+    1,
+    0,
+    0
+  ],
+  "bass": 60,
+  "surround": 75,
+  "reverb": 10,
+  "loudness": 20,
+  "preGainDb": -3.0
+}

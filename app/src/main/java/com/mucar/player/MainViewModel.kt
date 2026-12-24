@@ -59,6 +59,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val sortMode: StateFlow<Int> = _sortMode.asStateFlow()
 
+    internal val _playlistSortMode = MutableStateFlow(Prefs.playlistSortMode)
+    val playlistSortMode: StateFlow<Int> = _playlistSortMode.asStateFlow()
+
     val songs: StateFlow<List<Song>> = combine(_rawSongs, _sortMode) { list, mode ->
         sortList(list, mode)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -167,6 +170,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     internal val _sleepRemainSec = MutableStateFlow<Int?>(null)
     val sleepRemainSec: StateFlow<Int?> = _sleepRemainSec.asStateFlow()
     internal var sleepJob: Job? = null
+
+    /** 睡眠定时到点等当前曲放完再停（偏好，设置页/播放页对话框共用） */
+    internal val _sleepWaitTrackEnd = MutableStateFlow(Prefs.sleepWaitTrackEnd)
+    val sleepWaitTrackEnd: StateFlow<Boolean> = _sleepWaitTrackEnd.asStateFlow()
+
+    /** 定时已到点、正等当前曲放完（UI 显示「等当前曲放完」） */
+    internal val _sleepWaitPending = MutableStateFlow(false)
+    val sleepWaitPending: StateFlow<Boolean> = _sleepWaitPending.asStateFlow()
+
+    /** 移动网络播放/下载开关（默认开，见 CellularPolicy） */
+    internal val _cellularPlayAllowed = MutableStateFlow(Prefs.cellularPlayAllowed)
+    val cellularPlayAllowed: StateFlow<Boolean> = _cellularPlayAllowed.asStateFlow()
+    internal val _cellularDownloadAllowed =
+        MutableStateFlow(Prefs.cellularDownloadAllowed)
+    val cellularDownloadAllowed: StateFlow<Boolean> =
+        _cellularDownloadAllowed.asStateFlow()
+
+    /** 同时播放：不抢占音频焦点（见 Prefs.allowSimultaneousPlay） */
+    internal val _allowSimultaneousPlay = MutableStateFlow(Prefs.allowSimultaneousPlay)
+    val allowSimultaneousPlay: StateFlow<Boolean> =
+        _allowSimultaneousPlay.asStateFlow()
 
     // ---------- 音效 ----------
 
@@ -600,11 +624,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     internal val _recentIds = MutableStateFlow<List<Long>>(emptyList())
     val recentIds: StateFlow<List<Long>> = _recentIds.asStateFlow()
 
+    /** 播放历史（带时刻，历史页用；与 recentIds 同步单删/清空） */
+    internal val _playHistory = MutableStateFlow<List<com.mucar.player.data.PlayHistoryEntry>>(emptyList())
+    val playHistory: StateFlow<List<com.mucar.player.data.PlayHistoryEntry>> =
+        _playHistory.asStateFlow()
+
+    /** 搜索历史（新词在前，按档案隔离；记录时机见 SearchScreen） */
+    internal val _searchHistory = MutableStateFlow(Prefs.searchHistory())
+    val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
+
     init {
         viewModelScope.launch {
             _playlists.value = PlaylistStore.loadPlaylists()
             _playCounts.value = PlaylistStore.loadCounts()
             _recentIds.value = PlaylistStore.loadRecent()
+            _playHistory.value = PlaylistStore.loadHistory()
         }
         refreshSceneWeather()
     }
@@ -623,6 +657,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _isPlaying.value = isPlaying
+                // pauseAtEndOfMediaItems 在曲终暂停（不切歌）：待停时就此收尾
+                if (!isPlaying) handleSleepWaitPausedAtEnd()
                 // 睡眠定时默认：本次打开 App 首次出声时自动开启一次，
                 // 之后手动取消/重设都以手动为准，不反复自动开。
                 if (isPlaying && !sleepDefaultApplied) {
@@ -645,6 +681,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // 睡眠定时等曲终：自动切歌/单曲重播/混音交接到下一首时真正暂停；
+                // 手动切歌只取消待停。必须在同 id 早退前处理（单曲循环同 id）。
+                handleSleepWaitTransition(reason)
                 val idx = player.currentMediaItemIndex
                 if (idx >= 0) _index.value = idx
                 // 歌词同步会用 replaceMediaItem 刷新元数据，也会触发本回调。
@@ -663,6 +702,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // 等音频换手完成再做；手动切歌不延后，界面即时响应。
                 val song = _queue.value.firstOrNull { it.id.toString() == id }
                     ?: _queue.value.getOrNull(idx)
+                // 移动网络播放关：自动切到网络曲目时暂停拦截（本地歌照常）
+                if (song != null && player.playWhenReady &&
+                    !com.mucar.player.data.CellularNetwork
+                        .canPlaySong(getApplication(), song)
+                ) {
+                    player.pause()
+                    _onlineStatus.value =
+                        com.mucar.player.data.CellularPolicy.PLAY_BLOCKED_MESSAGE
+                    android.widget.Toast.makeText(
+                        getApplication(),
+                        com.mucar.player.data.CellularPolicy.PLAY_BLOCKED_MESSAGE,
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                    record("移动网络播放已关，拦截网络曲目: ${song.title}")
+                }
                 onScrobbleTransition(song)
                 _isOnlinePlay.value = song?.let {
                     com.mucar.player.data.online.OnlineTrack.isOnline(it)
@@ -685,6 +739,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     song?.let {
                         _playCounts.value = PlaylistStore.bumpCount(it.id)
                         _recentIds.value = PlaylistStore.pushRecent(it.id)
+                        _playHistory.value = PlaylistStore.pushHistory(
+                            it.id, System.currentTimeMillis(),
+                        )
                         MuCarWidgetProvider.push(getApplication())
                     }
                     SessionState.save(player, force = true)
@@ -694,7 +751,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 _duration.value = player.duration.coerceAtLeast(0L)
-                if (playbackState == Player.STATE_ENDED) onScrobbleEnded()
+                if (playbackState == Player.STATE_ENDED) {
+                    onScrobbleEnded()
+                    clearSleepWaitPending()
+                }
             }
 
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {

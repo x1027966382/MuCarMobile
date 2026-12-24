@@ -68,6 +68,31 @@ object PlayerHolder {
         ): AudioOffloadSupport = AudioOffloadSupport.DEFAULT_UNSUPPORTED
     }
 
+    /**
+     * 睡眠定时已到点、等当前曲放完再停（VM 维护）。
+     * 混音衔接引擎据此暂停启动交叉，避免下一首先叠进来。
+     */
+    @Volatile
+    var sleepWaitTrackEndPending: Boolean = false
+
+    /**
+     * 按「同时播放」偏好应用音频焦点策略（改开关时 VM 调用，立即生效）：
+     * 同时播放开 = 不请求/不抢占焦点，其它 App 可与 MuMusic 一起出声；
+     * 关 = Media3 标准焦点处理（被抢时降音量/暂停、抢回恢复）。
+     * 拔耳机自动暂停（becoming noisy）不受此开关影响，始终保留。
+     */
+    fun applyAudioFocusPolicy() {
+        val exo = instance ?: return
+        val attrs = AudioAttributes.Builder()
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .setUsage(C.USAGE_MEDIA)
+            .build()
+        exo.setAudioAttributes(
+            attrs,
+            /* handleAudioFocus = */ !com.mucar.player.data.Prefs.allowSimultaneousPlay,
+        )
+    }
+
     /** 当前媒体会话（PlaybackService 创建后写入），兜底通知与自检用 */
     @Volatile
     var session: androidx.media3.session.MediaLibraryService.MediaLibrarySession? = null
@@ -146,7 +171,11 @@ object PlayerHolder {
             .setMediaSourceFactory(mediaSourceFactory(app))
             .build()
         this.downsampleProcessor = downsampleProcessor
-        exo.setAudioAttributes(attrs, /* handleAudioFocus = */ true)
+        exo.setAudioAttributes(
+            attrs,
+            /* handleAudioFocus = */
+            !com.mucar.player.data.Prefs.allowSimultaneousPlay,
+        )
         exo.setHandleAudioBecomingNoisy(true)
         exo.setWakeMode(C.WAKE_MODE_NETWORK)
 

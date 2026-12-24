@@ -171,28 +171,39 @@ class AudioEffectEngine(private val persist: Boolean = true) {
         Prefs.saveCustomEffectProfiles(next)
     }
 
-    /** 导入 JSON（单个或数组）。返回成功导入条数；导入后应用第一条。 */
+    /**
+     * 导入音效插件（.mueffect.json 单个/合集）或旧版 JSON（单个/数组）。
+     * 同名同作者视为更新（保留原 id，不堆重复）；返回导入条数，导入后应用第一条。
+     */
     fun importProfiles(json: String): Int {
         if (!persist) return 0
-        val single = EffectProfileJson.decode(json)
-        val list = if (single != null) listOf(single) else EffectProfileJson.decodeList(json)
+        val pluginList = EffectPlugin.decode(json)
+        val list = pluginList.ifEmpty {
+            val single = EffectProfileJson.decode(json)
+            if (single != null) listOf(single) else EffectProfileJson.decodeList(json)
+        }
         if (list.isEmpty()) return 0
+        var next = _customProfiles.value
         val stamped = list.mapIndexed { i, p ->
-            p.copy(
-                id = "custom_${System.currentTimeMillis()}_$i",
+            val existing = next.firstOrNull {
+                it.name == p.name && it.author == p.author
+            }
+            val profile = p.copy(
+                id = existing?.id ?: "custom_${System.currentTimeMillis()}_$i",
                 category = EffectCategory.CUSTOM,
             ).normalized()
+            next = next.filterNot { it.id == profile.id } + profile
+            profile
         }
-        val next = (_customProfiles.value + stamped).takeLast(EffectProfileJson.MAX_CUSTOM)
+        next = next.takeLast(EffectProfileJson.MAX_CUSTOM)
         _customProfiles.value = next
         Prefs.saveCustomEffectProfiles(next)
         applyProfile(stamped.first())
         return stamped.size
     }
 
-    fun exportCurrentJson(): String = EffectProfileJson.encode(
-        _state.value.profile.copy(category = EffectCategory.CUSTOM)
-    )
+    /** 导出当前音效为 .mueffect.json 插件格式。 */
+    fun exportCurrentJson(): String = EffectPlugin.encode(_state.value.profile)
 
     fun release() {
         releaseEffects()
@@ -255,9 +266,8 @@ class AudioEffectEngine(private val persist: Boolean = true) {
                 val range = eq.bandLevelRange
                 val bands = eq.numberOfBands.toInt()
                 val freqs = (0 until bands).map { eq.getCenterFreq(it.toShort()) / 1000f }
-                val levels = if (on) {
-                    EqMapping.mapToDeviceBands(profile, freqs, range[0].toInt(), range[1].toInt())
-                } else List(bands) { 0 }
+                val levels = EffectChainMapping.eqBandLevels(
+                    profile, on, freqs, range[0].toInt(), range[1].toInt())
                 levels.forEachIndexed { i, level -> eq.setBandLevel(i.toShort(), level.toShort()) }
                 eq.enabled = on
             }
@@ -266,7 +276,7 @@ class AudioEffectEngine(private val persist: Boolean = true) {
         runCatching {
             bassBoost?.let { bb ->
                 if (bb.strengthSupported) {
-                    bb.setStrength((profile.bassBoost / 100f * 1000f).toInt().toShort())
+                    bb.setStrength(EffectChainMapping.bassStrength(profile))
                 }
                 bb.enabled = on && profile.bassBoost > 0
             }
@@ -275,7 +285,7 @@ class AudioEffectEngine(private val persist: Boolean = true) {
         runCatching {
             virtualizer?.let { v ->
                 if (v.strengthSupported) {
-                    v.setStrength((profile.surround / 100f * 1000f).toInt().toShort())
+                    v.setStrength(EffectChainMapping.surroundStrength(profile))
                 }
                 v.enabled = on && profile.surround > 0
             }
@@ -283,7 +293,7 @@ class AudioEffectEngine(private val persist: Boolean = true) {
 
         runCatching {
             loudness?.let { le ->
-                le.setTargetGain((profile.loudnessCompensation / 100f * 1500f).toInt())
+                le.setTargetGain(EffectChainMapping.loudnessGainMilliBel(profile))
                 le.enabled = on && profile.loudnessCompensation > 0
             }
         }
@@ -296,12 +306,12 @@ class AudioEffectEngine(private val persist: Boolean = true) {
         envReverb?.let { er ->
             runCatching {
                 if (active) {
-                    // 强度映射：房间 -2000..0 mB、衰减 800..3500ms、湿声 -2400..-600 mB
-                    er.roomLevel = (-2000 + strength * 20).toShort()
-                    er.decayTime = 800 + strength * 27
-                    er.reverbLevel = (-2400 + strength * 18).toShort()
-                    er.diffusion = 700.toShort()
-                    er.density = 700.toShort()
+                    val rp = EffectChainMapping.reverbParams(strength)
+                    er.roomLevel = rp.roomLevelMilliBel
+                    er.decayTime = rp.decayTimeMs
+                    er.reverbLevel = rp.reverbLevelMilliBel
+                    er.diffusion = rp.diffusionPermille
+                    er.density = rp.densityPermille
                 }
                 er.enabled = active
             }
@@ -310,10 +320,10 @@ class AudioEffectEngine(private val persist: Boolean = true) {
         presetReverb?.let { pr ->
             runCatching {
                 if (active) {
-                    pr.preset = when {
-                        strength < 25 -> PresetReverb.PRESET_SMALLROOM
-                        strength < 50 -> PresetReverb.PRESET_MEDIUMROOM
-                        strength < 75 -> PresetReverb.PRESET_LARGEROOM
+                    pr.preset = when (EffectChainMapping.presetReverbTier(strength)) {
+                        0 -> PresetReverb.PRESET_SMALLROOM
+                        1 -> PresetReverb.PRESET_MEDIUMROOM
+                        2 -> PresetReverb.PRESET_LARGEROOM
                         else -> PresetReverb.PRESET_LARGEHALL
                     }
                 }

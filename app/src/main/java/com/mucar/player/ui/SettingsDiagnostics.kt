@@ -97,6 +97,7 @@ internal fun SettingsDiagnosticsSection(events: SettingsEvents) {
     var crashText by remember { mutableStateOf<String?>(null) }
     var showLogChoice by remember { mutableStateOf(false) }
     var showClearLog by remember { mutableStateOf(false) }
+    var showBackup by remember { mutableStateOf(false) }
     var logFilter by remember {
         mutableStateOf(com.mucar.player.data.LogFilter.ALL)
     }
@@ -226,11 +227,13 @@ internal fun SettingsDiagnosticsSection(events: SettingsEvents) {
             else crashText = log
         }
         Divider()
-        ActionRow(Icons.Rounded.Backup, "导出数据备份",
-            "把歌单与设置导出为 JSON 文件", anchor = "diagnostics.backupExport") { events.onExportBackup() }
+        ActionRow(Icons.Rounded.Backup, "备份与恢复",
+            "勾选分类导出到文件/WebDAV，恢复前预览、选追加或替换",
+            anchor = "diagnostics.backupExport") { showBackup = true }
         Divider()
-        ActionRow(Icons.Rounded.Restore, "导入数据备份",
-            "从备份文件恢复歌单与设置", anchor = "diagnostics.backupImport") { events.onImportBackup() }
+        ActionRow(Icons.Rounded.Restore, "WebDAV 备份",
+            "把备份传到 NAS，或从 NAS 拉回恢复（密码加密存储）",
+            anchor = "diagnostics.backupImport") { showBackup = true }
         Divider()
         ActionRow(Icons.Rounded.BugReport, "诊断日志",
             "播放/歌词/封面/通知链路的完整 debug 日志，可复制或分享", anchor = "diagnostics.log") {
@@ -243,6 +246,12 @@ internal fun SettingsDiagnosticsSection(events: SettingsEvents) {
         }
     }
 
+    if (showBackup) {
+        BackupDialog(
+            onDismiss = { showBackup = false },
+            onRestored = { events.onBackupRestored() },
+        )
+    }
     if (showClearLog) {
         AlertDialog(
             onDismissRequest = { showClearLog = false },

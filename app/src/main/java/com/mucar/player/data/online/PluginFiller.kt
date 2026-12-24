@@ -61,16 +61,19 @@ object PluginFiller {
                 if (lrc != null) {
                     lyrics = lrc
                     notes += "歌词(${meta.name})"
-                } else {
+                } else if ("引擎繁忙" !in r.note) {
+                    // 繁忙是本机排队挤占，不是插件不行，不永久标记
                     failedActions += "${meta.id}|lyric"
                 }
             }
             if (needC && "search" in meta.actions &&
                 "${meta.id}|pic" !in failedActions
             ) {
-                val hits = runCatching {
-                    MusicFreeHost.search(meta, "${song.title} ${song.artist}".trim())
-                }.getOrDefault(emptyList())
+                val (hits, searchNote) = runCatching {
+                    MusicFreeHost.searchWithNote(
+                        meta, "${song.title} ${song.artist}".trim(),
+                    )
+                }.getOrDefault(emptyList<MusicFreeHost.Hit>() to "")
                 val best = hits.firstOrNull {
                     OnlineStore.normalize(OnlineStore.cleanTitle(it.title, it.artist)) ==
                         OnlineStore.normalize(OnlineStore.cleanTitle(song.title, song.artist))
@@ -79,7 +82,7 @@ object PluginFiller {
                 if (url != null) {
                     cover = url
                     notes += "封面(${meta.name})"
-                } else {
+                } else if ("引擎繁忙" !in searchNote) {
                     failedActions += "${meta.id}|pic"
                 }
             }

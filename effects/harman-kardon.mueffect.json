@@ -1,0 +1,25 @@
+{
+  "format": "mumusic-effect",
+  "formatVersion": 1,
+  "name": "哈曼卡顿风格",
+  "author": "MuMusic",
+  "version": "1.0.0",
+  "description": "低频饱满，节奏冲击强（听感模拟，非品牌授权或原厂调音）",
+  "eq": [
+    6,
+    5,
+    5,
+    1,
+    0,
+    0,
+    0,
+    1,
+    2,
+    1
+  ],
+  "bass": 80,
+  "surround": 55,
+  "reverb": 12,
+  "loudness": 25,
+  "preGainDb": -5.0
+}

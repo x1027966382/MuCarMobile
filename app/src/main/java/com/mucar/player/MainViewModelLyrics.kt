@@ -98,6 +98,11 @@ fun MainViewModel.loadLyrics(song: Song?) {
         val app = getApplication<Application>()
         val started = android.os.SystemClock.elapsedRealtime()
 
+        // 0) 手动关联歌词优先级最高（用户选的，纠正自动匹配）
+        val manual = runCatching {
+            com.mucar.player.data.ManualLyricsStore.load(app, song.id)
+        }.getOrNull()
+        if (manual != null && lyricsForId == song.id) _lyrics.value = manual
         // 1) 本地歌词（内嵌 > 同名 .lrc），完全不联网 —— 读到就立刻上屏
         val local = try {
             LyricsProvider.loadLocal(app, song)
@@ -111,7 +116,7 @@ fun MainViewModel.loadLyrics(song: Song?) {
                 "本地=${if (local != null) "${local.lines.size}行/${local.source}" else "无"} 歌曲=${song.title}" +
                     "(${android.os.SystemClock.elapsedRealtime() - started}ms)",
             )
-            if (local != null) _lyrics.value = local
+            if (manual == null && local != null) _lyrics.value = local
         }
 
         // 2) 按缺口决定要不要联网（FillNeeds）：本地歌词/封面已满足、
@@ -133,10 +138,10 @@ fun MainViewModel.loadLyrics(song: Song?) {
                 wantMeta = true,
                 // 本地歌词质量足够（带时间轴/逐字且行数完整）才算满足；
                 // 纯文本残句仍联网找带时间轴版升级
-                hasLocalLyrics = local != null &&
+                hasLocalLyrics = manual != null || (local != null &&
                     com.mucar.player.data.online.FillNeeds.localLyricsGoodEnough(
                         local.lines.size, local.synced, local.wordLevel,
-                    ),
+                    )),
                 hasLocalCover = hasLocalCover,
                 cached = cachedDetail?.let {
                     com.mucar.player.data.online.FillNeeds.Cached(
@@ -219,7 +224,8 @@ fun MainViewModel.loadLyrics(song: Song?) {
             l.synced -> 2
             else -> 1
         }
-        val result = if (quality(onlineLyrics) > quality(local)) onlineLyrics else local
+        val result = manual
+            ?: if (quality(onlineLyrics) > quality(local)) onlineLyrics else local
         if (lyricsForId == song.id && _queue.value.getOrNull(_index.value)?.id == song.id) {
             if (result !== local) _lyrics.value = result
         }
@@ -395,4 +401,11 @@ fun MainViewModel.lyricsStatus(): String = buildString {
     appendLine(com.mucar.player.player.MediaButtons.status())
     appendLine(com.mucar.player.player.AudioRouteMonitor.status())
     append(com.mucar.player.player.AudioRouteMonitor.describeRouteNow(getApplication()))
+}
+
+/** 手动关联/编辑歌词保存后重新加载当前歌词（绕过同曲缓存标记）。 */
+fun MainViewModel.reloadLyricsForCurrent() {
+    val song = _queue.value.getOrNull(_index.value) ?: return
+    lyricsForId = -1L
+    loadLyrics(song)
 }

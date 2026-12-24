@@ -219,7 +219,7 @@ fun NowPlayingScreen(
     val accentSwatch = LocalAccent.current
     val npAccent = accentSwatch.accent
     val npFg = Color(0xFFF5F5F7)
-    val npDim = Color(0xFFA8A8B0)
+    val npDim = Color(0xFFC2C2C8)
     val profile = LocalDeviceProfile.current
     Box(modifier = Modifier.fillMaxSize()) {
         // 背景交给全局 AmbientBackdrop（封面流光），此处不再叠加私有模糊层
@@ -483,7 +483,7 @@ fun NowPlayingScreen(
                             Text(
                                 text = "原因：${commentsUi.resolveNote}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = npDim.copy(alpha = 0.8f),
+                                color = npDim.copy(alpha = 0.9f),
                             )
                         }
                         Spacer(Modifier.height(6.dp))
@@ -531,7 +531,7 @@ fun NowPlayingScreen(
                         Text(
                             text = "评论内容来自 QQ音乐 / 网易云，仅在线展示；不落盘、不上传本机文件。",
                             style = MaterialTheme.typography.labelSmall,
-                            color = npDim.copy(alpha = 0.75f),
+                            color = npDim.copy(alpha = 0.88f),
                         )
                     }
                 }
@@ -738,7 +738,7 @@ fun NowPlayingScreen(
                 colors = SliderDefaults.colors(
                     thumbColor = npFg,
                     activeTrackColor = npFg.copy(alpha = 0.85f),
-                    inactiveTrackColor = npFg.copy(alpha = 0.25f),
+                    inactiveTrackColor = npFg.copy(alpha = 0.38f),
                 ),
             )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -867,7 +867,7 @@ fun NowPlayingScreen(
                     colors = SliderDefaults.colors(
                         thumbColor = npFg,
                         activeTrackColor = npFg.copy(alpha = 0.85f),
-                        inactiveTrackColor = npFg.copy(alpha = 0.25f),
+                        inactiveTrackColor = npFg.copy(alpha = 0.38f),
                     ),
                     modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                 )
@@ -1260,7 +1260,7 @@ private fun OffsetBadge(
 ) {
     val accent = LocalAccent.current.accent
     val fg = Color(0xFFF5F5F7)
-    val dim = Color(0xFFA8A8B0)
+    val dim = Color(0xFFC2C2C8)
     Row(
         modifier = modifier
             .clip(CircleShape)

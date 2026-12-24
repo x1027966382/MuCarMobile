@@ -134,7 +134,7 @@ fun RotatingAlbumArt(
                 Icon(
                     imageVector = Icons.Rounded.MusicNote,
                     contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.4f),
+                    tint = Color.White.copy(alpha = 0.65f),
                     modifier = Modifier.fillMaxSize(0.35f),
                 )
             }

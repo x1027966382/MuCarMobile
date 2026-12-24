@@ -45,12 +45,12 @@ private fun schemeFor(accent: Color, glow: Color, dark: Boolean, pureBlack: Bool
             onSecondary = Color.White,
             background = Color(0xFF000000),
             onBackground = Color(0xFFF2F3F7),
-            surface = if (pureBlack) Color(0xFF0A0A0A) else MToken.GroupedDark,
+            surface = if (pureBlack) Color(0xFF161618) else MToken.GroupedDark,
             onSurface = Color(0xFFF2F3F7),
-            surfaceVariant = if (pureBlack) Color(0xFF141418) else Color(0xFF2C2C2E),
+            surfaceVariant = if (pureBlack) Color(0xFF242428) else Color(0xFF2C2C2E),
             onSurfaceVariant = TokenSecDark,
             outline = MToken.SeparatorDark,
-            outlineVariant = Color(0xFF2C2C2E),
+            outlineVariant = Color(0xFF3A3A3E),
             surfaceTint = Color.Transparent,
         )
     } else {

@@ -21,16 +21,16 @@ object MToken {
     val PrimaryDark = AccentDark
     val LabelLight = Color(0xFF000000)
     val LabelDark = Color(0xFFFFFFFF)
-    val SecLight = Color(0xFF8E8E93)      // 次级灰字
-    val SecDark = Color(0xFF98989F)
+    val SecLight = Color(0xFF6F6F76)      // 次级灰字
+    val SecDark = Color(0xFFB8B8BE)
     val BgLight = Color(0xFFFFFFFF)
     val GroupedLight = Color(0xFFF2F2F7)  // 分组背景/搜索框填充
     val BgDark = Color(0xFF000000)
     val GroupedDark = Color(0xFF1C1C1E)
-    val SeparatorLight = Color(0xFFC6C6C8)
-    val SeparatorDark = Color(0xFF38383A)
+    val SeparatorLight = Color(0xFFAEAEB2)
+    val SeparatorDark = Color(0xFF545458)
     val GlassLight = Color(0xD9FFFFFF)   // 浅色玻璃 rgba(255,255,255,.85)，仅悬浮元素
-    val GlassDark = Color(0x14FFFFFF)    // 深色玻璃 rgba(255,255,255,.08)，仅悬浮元素
+    val GlassDark = Color(0x24FFFFFF)    // 深色玻璃 rgba(255,255,255,.14)，仅悬浮元素
 
     // 圆角
     val RadiusXS = 8.dp

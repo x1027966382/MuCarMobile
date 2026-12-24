@@ -328,11 +328,11 @@ internal fun ActionRow(
 @Composable
 internal fun Divider() {
     Box(modifier = Modifier.fillMaxWidth().padding(start = 16.dp).height(0.5.dp)
-        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)))
+        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)))
 }
 
 @Composable
 internal fun ThinDivider() {
     Box(modifier = Modifier.fillMaxWidth().padding(start = 16.dp).height(0.5.dp)
-        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)))
+        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)))
 }

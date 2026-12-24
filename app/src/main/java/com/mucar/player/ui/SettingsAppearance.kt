@@ -143,7 +143,7 @@ internal fun SettingsAppearanceSection(state: SettingsState, events: SettingsEve
                             .border(
                                 width = if (selected) 2.5f.dp else 1.dp,
                                 color = if (selected) MaterialTheme.colorScheme.onBackground
-                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
                                 shape = CircleShape,
                             )
                             .clickable { events.onLyricsColor(i) },

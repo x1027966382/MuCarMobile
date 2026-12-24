@@ -79,7 +79,7 @@ fun LyricsView(
     val sung = LyricAccentColors[colorIndex.coerceIn(0, LyricAccentColors.lastIndex)]
     // 3.0 流光沉浸深色背景：歌词用浅色文字，未唱行更淡，形成景深
     val onBg = Color(0xFFF2F2F5)
-    val dim = Color.White.copy(alpha = 0.55f)
+    val dim = Color.White.copy(alpha = 0.72f)
 
     if (lyrics == null || lyrics.lines.isEmpty()) {
         Box(modifier = modifier, contentAlignment = Alignment.Center) {

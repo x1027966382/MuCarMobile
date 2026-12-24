@@ -959,7 +959,7 @@ private fun CategoryRow(icon: ImageVector, label: String, count: Int, onClick: (
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                 modifier = Modifier.size(20.dp),
             )
         }

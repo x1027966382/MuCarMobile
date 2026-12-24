@@ -597,7 +597,7 @@ private fun GreetingHeader(
                 Icon(
                     Icons.Rounded.ChevronRight,
                     contentDescription = "查看逐小时天气",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                     modifier = Modifier.size(14.dp),
                 )
             }
@@ -1026,14 +1026,14 @@ private fun CategoryRow(
             }
             Icon(
                 Icons.Rounded.ChevronRight, contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                 modifier = Modifier.size(20.dp),
             )
         }
         if (!last) {
             Box(
                 Modifier.fillMaxWidth().padding(start = 38.dp).height(0.5.dp)
-                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
             )
         }
     }
@@ -1199,7 +1199,7 @@ private fun SubsonicHomeCard(servers: List<com.mucar.player.data.subsonic.Subson
                     Icon(
                         Icons.Rounded.ChevronRight,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -1541,7 +1541,7 @@ private fun CustomizeSectionsSheet(
                         color = if (entry.visible) {
                             MaterialTheme.colorScheme.onSurface
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -1549,7 +1549,7 @@ private fun CustomizeSectionsSheet(
                         Icons.Rounded.KeyboardArrowUp,
                         contentDescription = "上移${entry.section.label}",
                         tint = if (index == 0) {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                         } else {
                             MaterialTheme.colorScheme.onSurface
                         },
@@ -1563,7 +1563,7 @@ private fun CustomizeSectionsSheet(
                         Icons.Rounded.KeyboardArrowDown,
                         contentDescription = "下移${entry.section.label}",
                         tint = if (index == entries.lastIndex) {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                         } else {
                             MaterialTheme.colorScheme.onSurface
                         },
@@ -1585,7 +1585,7 @@ private fun CustomizeSectionsSheet(
                     Box(
                         Modifier.fillMaxWidth().height(0.5.dp)
                             .background(
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
                             ),
                     )
                 }

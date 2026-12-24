@@ -400,7 +400,7 @@ private fun PresetCard(preset: EffectProfile, selected: Boolean,
 @Composable
 private fun EqCurveEditor(eqBandsDb: List<Float>, onEqBand: (Int, Float) -> Unit) {
     val primary = MaterialTheme.colorScheme.primary
-    val grid = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
+    val grid = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,

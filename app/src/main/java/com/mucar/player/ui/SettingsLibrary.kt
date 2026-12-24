@@ -334,7 +334,8 @@ internal fun PluginsSection(cardColor: Color) {
         return uri.lastPathSegment?.substringAfterLast('/') ?: "插件文件"
     }
 
-    // 文件导入多选：一次选多个 .js/.json，并发上限 4 逐个读取→验证，
+    // 文件导入多选：一次选多个 .js/.json，并发上限 2 逐个读取→验证
+    // （验证本身在 PluginStore 全局串行，不抢 JS 闸门），
     // 单个失败/超时不中断其余；选到订阅清单 .json 时展开批量下载安装。
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetMultipleContents(),
@@ -345,7 +346,7 @@ internal fun PluginsSection(cardColor: Color) {
             val completed = java.util.concurrent.atomic.AtomicInteger(0)
             importProgress = "正在导入 0/${uris.size}…"
             try {
-                val semaphore = Semaphore(4)
+                val semaphore = Semaphore(2)
                 // 每文件产出 (成功列表, 失败列表)，订阅清单一文件可产出多个
                 val outcomes = coroutineScope {
                     uris.map { uri ->
@@ -356,7 +357,7 @@ internal fun PluginsSection(cardColor: Color) {
                                     com.mucar.player.data.online.PluginStore.InitResult>>()
                                 val bad = mutableListOf<Pair<String, String>>()
                                 try {
-                                    withTimeoutOrNull(120_000L) {
+                                    withTimeoutOrNull(300_000L) {
                                         val bytes = withContext(Dispatchers.IO) {
                                             val input = ctx.contentResolver.openInputStream(uri)
                                                 ?: throw IllegalStateException("无法打开文件")
@@ -992,7 +993,8 @@ internal fun PluginsSection(cardColor: Color) {
                                         val host = com.mucar.player.data.online
                                             .PluginDownload.hostOf(f.url)
                                             .ifBlank { "链接 ${i + 1}" }
-                                        val init = withTimeoutOrNull(30_000L) {
+                                        // 导入校验含闸门长排队+繁忙重试，超时须容纳多轮等待
+                                        val init = withTimeoutOrNull(90_000L) {
                                             com.mucar.player.data.online
                                                 .PluginStore.initialize(f.text)
                                         }

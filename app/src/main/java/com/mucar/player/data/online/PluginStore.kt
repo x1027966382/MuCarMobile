@@ -2,6 +2,8 @@ package com.mucar.player.data.online
 
 import com.mucar.player.data.AppLog
 import com.mucar.player.data.Prefs
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -42,6 +44,19 @@ object PluginStore {
 
     /** 优先通道排队上限：等被放弃的慢实例释放，头部插件必须真正执行。 */
     internal const val GATE_WAIT_PRIORITY_MS = 4_000L
+
+    /**
+     * 导入校验排队上限：导入是用户主动操作且全局串行（见 [importMutex]），
+     * 走优先通道借 1 个预留名额、长排队等慢实例释放；后台通道只剩
+     * 2 个名额 + 800ms 快跳，订阅整批导入会被预热/补全堵到全报繁忙。
+     */
+    internal const val GATE_WAIT_IMPORT_MS = 15_000L
+
+    /** 导入校验繁忙重试轮数（含首轮）：每轮长排队后仍繁忙才重试。 */
+    internal const val IMPORT_BUSY_ATTEMPTS = 3
+
+    /** 导入校验全局串行：订阅/多文件/在线/粘贴同时导入也不互相抢闸门。 */
+    private val importMutex = Mutex()
 
     /** 插件声明的 userVariables 一项（设置页填写 UI 用）。 */
     data class UserVariable(
@@ -236,7 +251,8 @@ object PluginStore {
                 error = "LX 脚本已不支持，仅支持 MusicFree 插件",
             )
         } else {
-            MusicFreeHost.initialize(content)
+            // 全局串行：一批订阅逐个验，任何入口并发导入也只占 1 个实例
+            importMutex.withLock { MusicFreeHost.initialize(content) }
         }
 
     /** 取回本次/上次运行的插件 console 日志（诊断用） */

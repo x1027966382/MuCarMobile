@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -104,6 +105,26 @@ class JsInstanceGate(
 
     val available: Int get() = synchronized(lock) {
         (maxInstances - active).coerceAtLeast(0)
+    }
+}
+
+/**
+ * 闸门繁忙重试：只对「JS 引擎繁忙」（没拿到名额、根本没执行）重试，
+ * 插件真执行后失败/超时不重试，避免重复跑插件顶层逻辑。
+ * 导入校验是用户主动操作，宁可多等几轮也不能整批报繁忙。
+ */
+suspend fun <T> retryGateBusy(
+    maxAttempts: Int,
+    delayMs: Long,
+    isBusy: (T) -> Boolean,
+    block: suspend (attempt: Int) -> T,
+): T {
+    var attempt = 1
+    while (true) {
+        val result = block(attempt)
+        if (!isBusy(result) || attempt >= maxAttempts) return result
+        delay(delayMs * attempt)
+        attempt++
     }
 }
 

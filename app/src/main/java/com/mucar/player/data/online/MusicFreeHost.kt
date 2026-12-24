@@ -68,7 +68,20 @@ object MusicFreeHost {
 
     suspend fun initialize(content: String): PluginStore.InitResult =
         withContext(Dispatchers.IO) {
-            val raw = callRaw(content, "__mfMeta", JSONArray(), emptyMap(), priority = false)
+            // 导入校验走优先通道 + 长排队 + 繁忙重试：后台通道只剩 2 个
+            // 名额且 800ms 快跳，订阅整批会被预热/补全的慢实例堵到全繁忙。
+            // 调用方 PluginStore 已全局串行，这里最多借 1 个预留名额。
+            val raw = retryGateBusy(
+                maxAttempts = PluginStore.IMPORT_BUSY_ATTEMPTS,
+                delayMs = 1_000L,
+                isBusy = { it.note == "JS 引擎繁忙" },
+            ) { attempt ->
+                if (attempt > 1) AppLog.w(TAG, "导入校验闸门繁忙，第 $attempt 轮重试")
+                callRaw(
+                    content, "__mfMeta", JSONArray(), emptyMap(),
+                    priority = true, gateWaitMs = PluginStore.GATE_WAIT_IMPORT_MS,
+                )
+            }
             if (raw.text == null) {
                 return@withContext PluginStore.InitResult(
                     false, "未命名插件", "", "", "",
@@ -280,8 +293,10 @@ object MusicFreeHost {
         args: JSONArray,
         userVars: Map<String, String>,
         priority: Boolean,
+        gateWaitMs: Long? = null,
     ): PluginStore.FetchResult = withContext(Dispatchers.IO) {
-        val gateWait = if (priority) PluginStore.GATE_WAIT_PRIORITY_MS
+        val gateWait = gateWaitMs
+            ?: if (priority) PluginStore.GATE_WAIT_PRIORITY_MS
             else PluginStore.GATE_WAIT_MS
         if (!PluginStore.instanceGate.acquire(gateWait, priority)) {
             AppLog.w(TAG, "$method JS 引擎繁忙，跳过")

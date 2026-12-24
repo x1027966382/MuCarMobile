@@ -2,6 +2,7 @@ package com.mucar.player.data
 
 import com.mucar.player.data.online.AbandonableEval
 import com.mucar.player.data.online.JsInstanceGate
+import com.mucar.player.data.online.retryGateBusy
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -140,5 +141,31 @@ class JsEvalGuardTest {
         gate.release()
         bg.join(); pri.join()
         assertEquals(listOf("pri", "bg"), order.toList())
+    }
+
+    @Test
+    fun retryGateBusyOnlyRetriesBusy() = runBlocking {
+        // 繁忙两轮后成功：重试到拿到结果
+        var calls = 0
+        val ok = retryGateBusy(3, 1L, isBusy = { it == "JS 引擎繁忙" }) {
+            calls++
+            if (calls < 3) "JS 引擎繁忙" else "ok"
+        }
+        assertEquals("ok", ok)
+        assertEquals(3, calls)
+        // 一直繁忙：到上限返回繁忙，不无限重试
+        calls = 0
+        val busy = retryGateBusy(3, 1L, isBusy = { it == "JS 引擎繁忙" }) {
+            calls++; "JS 引擎繁忙"
+        }
+        assertEquals("JS 引擎繁忙", busy)
+        assertEquals(3, calls)
+        // 插件真失败不重试
+        calls = 0
+        val failed = retryGateBusy(3, 1L, isBusy = { it == "JS 引擎繁忙" }) {
+            calls++; "插件异常"
+        }
+        assertEquals("插件异常", failed)
+        assertEquals(1, calls)
     }
 }

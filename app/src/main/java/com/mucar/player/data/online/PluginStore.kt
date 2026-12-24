@@ -224,20 +224,19 @@ object PluginStore {
     }
 
     /**
-     * 导入校验：只认 MusicFree 插件（module.exports）。
-     * LX 脚本与无法识别的内容直接拒绝并说明原因，不执行。
+     * 导入校验：只认 MusicFree 插件。
+     * 混淆插件文本里找不到 module.exports 字面量，不能靠文本检测拒绝：
+     * 除明确 LX 标记外一律执行后验 exports.platform/search/getMediaSource，
+     * 执行失败/缺方法再拒绝（require 不支持的依赖会在错误里点名）。
      */
     suspend fun initialize(content: String): InitResult =
-        when (ScriptProtocol.detect(content)) {
-            MusicFreeHost.PROTOCOL -> MusicFreeHost.initialize(content)
-            "lx" -> InitResult(
+        if (ScriptProtocol.detect(content) == "lx") {
+            InitResult(
                 false, "未命名插件", "", "", "", emptyList(), emptyList(),
-                error = "LX 脚本已不支持，仅支持 MusicFree 插件（module.exports 导出 platform/search/getMediaSource）",
+                error = "LX 脚本已不支持，仅支持 MusicFree 插件",
             )
-            else -> InitResult(
-                false, "未命名插件", "", "", "", emptyList(), emptyList(),
-                error = "无法识别为 MusicFree 插件（需 module.exports 导出 platform 与 search/getMediaSource）",
-            )
+        } else {
+            MusicFreeHost.initialize(content)
         }
 
     /** 取回本次/上次运行的插件 console 日志（诊断用） */

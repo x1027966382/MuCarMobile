@@ -23,8 +23,10 @@ class MusicFreeTest {
                     "async search(){},async getMediaSource(){}}",
             ),
         )
-        // 无标记无法识别（导入拒绝，不再默认 LX）
         assertEquals("unknown", ScriptProtocol.detect("var a=1"))
+        // 混淆插件无 module.exports 字面量：文本 unknown，但导入走执行后验不拒绝
+        val obfuscated = "var _a=['exp','orts'];module[_a[0]+_a[1]]={platform:'x'}"
+        assertEquals("unknown", ScriptProtocol.detect(obfuscated))
     }
 
     @Test

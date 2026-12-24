@@ -819,6 +819,7 @@ object MusicFreeHost {
 
   globalThis.__mfMeta=async function(){
     var p=globalThis.__mfModule.exports||{};
+    if(p && !p.platform && p.default) p=p.default;
     var methods=['search','getMediaSource','getLyric','getMusicInfo','getAlbumInfo',
       'getArtistWorks','getPlaylistInfo','getTopLists','getTopListDetail',
       'getRecommendPlaylistTags','getRecommendPlaylistsByTag','getMusicComments',
@@ -837,6 +838,7 @@ object MusicFreeHost {
   globalThis.__mfCall=async function(method,argsJson){
     if(method==='__mfMeta') return await globalThis.__mfMeta();
     var p=globalThis.__mfModule.exports||{};
+    if(p && !p.platform && p.default) p=p.default;
     if(typeof p[method]!=='function')
       throw new Error('插件未实现方法: '+method);
     var args=JSON.parse(argsJson||'[]');

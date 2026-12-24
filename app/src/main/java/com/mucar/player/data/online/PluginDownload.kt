@@ -18,7 +18,7 @@ import java.net.URL
  * 在线导入 MusicFree 插件的下载。
  *
  * 只负责把 URL 内容安全地拉下来：仅 http/https、超时各 10s、
- * 响应上限 2MB、UTF-8 解码。下载后必须再走 PluginStore.initialize
+ * 响应上限 4MB、UTF-8 解码。下载后必须再走 PluginStore.initialize
  * 验证并经用户确认才保存（见设置页在线导入弹窗），这里不落盘。
  * 支持订阅清单：.json 含 plugins 数组时批量展开每个插件 URL。
  * 日志只记 host，不记完整 URL（可能带 token 查询参数）与插件内容。
@@ -26,7 +26,7 @@ import java.net.URL
 object PluginDownload {
 
     private const val TAG = "插件在线导入"
-    const val MAX_BYTES = 2 * 1024 * 1024
+    const val MAX_BYTES = 4 * 1024 * 1024
     private const val TIMEOUT_MS = 10_000
 
     /** 订阅清单上限：防恶意/误填清单一次拉上千个插件。 */

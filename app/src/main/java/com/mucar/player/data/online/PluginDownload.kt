@@ -27,7 +27,7 @@ object PluginDownload {
 
     private const val TAG = "插件在线导入"
     const val MAX_BYTES = 4 * 1024 * 1024
-    private const val TIMEOUT_MS = 10_000
+    private const val TIMEOUT_MS = 20_000
 
     /** 订阅清单上限：防恶意/误填清单一次拉上千个插件。 */
     const val MAX_SUBSCRIPTION_PLUGINS = 100
@@ -117,7 +117,24 @@ object PluginDownload {
      * 下载插件内容（UTF-8）。失败抛 IllegalStateException，
      * message 为可直接展示给用户的原因。
      */
-    suspend fun fetch(rawUrl: String): String = withContext(Dispatchers.IO) {
+    suspend fun fetch(rawUrl: String): String {
+        // 代理站首连常超时/重置，网络类失败重试一次（HTTP 状态不重试）
+        return try {
+            fetchOnce(rawUrl)
+        } catch (e: IllegalStateException) {
+            if (e.message?.startsWith("网络请求失败") == true ||
+                e.message?.startsWith("下载中断") == true
+            ) {
+                AppLog.w(TAG, "下载重试 host=${hostOf(rawUrl)}")
+                fetchOnce(rawUrl)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private suspend fun fetchOnce(rawUrl: String): String =
+        withContext(Dispatchers.IO) {
         validateUrl(rawUrl)?.let { throw IllegalStateException(it) }
         val url = rawUrl.trim()
         val host = hostOf(url)
@@ -131,13 +148,21 @@ object PluginDownload {
             conn.readTimeout = TIMEOUT_MS
             conn.instanceFollowRedirects = true
             conn.useCaches = false
-            conn.setRequestProperty("User-Agent", "MuMusic")
+            // 代理站（gh-proxy 等）对陌生 UA 限流/拦截，用浏览器 UA
+            conn.setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+            )
             conn.setRequestProperty("Accept", "text/plain, application/javascript, */*")
             val code = try {
                 conn.responseCode
             } catch (e: Exception) {
                 AppLog.w(TAG, "下载失败 host=$host ${e.javaClass.simpleName}")
-                throw IllegalStateException("网络请求失败：${e.message ?: "请检查网络"}")
+                throw IllegalStateException(
+                    "网络请求失败：${e.javaClass.simpleName} " +
+                        (e.message ?: "请检查网络"),
+                )
             }
             if (code !in 200..299) {
                 AppLog.w(TAG, "下载失败 host=$host HTTP $code")

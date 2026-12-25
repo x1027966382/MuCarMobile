@@ -2,9 +2,11 @@ package com.mucar.player.data.online
 
 import com.mucar.player.data.AppLog
 import com.dokar.quickjs.QuickJs
+import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.function
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -383,7 +385,7 @@ object MusicFreeHost {
     // ---------- 常驻实例池（对齐官方：实例常驻、懒加载） ----------
 
     /** 常驻实例上限：超出按 LRU 淘汰空闲实例（忙的跳过）。 */
-    private const val MAX_RESIDENT = 8
+    private const val MAX_RESIDENT = 24
 
     /**
      * 常驻实例卡死退役宽限：放弃等待（12s）后 HTTP 预算（15s）内
@@ -431,7 +433,7 @@ object MusicFreeHost {
             val qjs = runCatching { QuickJs.create(Dispatchers.IO) }.getOrNull()
                 ?: return null
             val resident = Resident(meta.id, fp, qjs)
-            installHost(qjs) { resident.httpDeadlineNs }
+            installHost(qjs, meta.id) { resident.httpDeadlineNs }
             residents[meta.id] = resident
             evictLocked(keepId = meta.id)
             return resident
@@ -652,7 +654,7 @@ object MusicFreeHost {
             // 实例自然结束释放名额，不再占闸门数分钟
             val httpDeadlineNs = System.nanoTime() +
                 (PluginStore.SCRIPT_TIMEOUT_MS + 3_000L) * 1_000_000L
-            installHost(qjs) { httpDeadlineNs }
+            installHost(qjs, "") { httpDeadlineNs }
             val varsJson = JSONObject().apply {
                 userVars.forEach { (k, v) -> put(k, v) }
             }.toString()
@@ -690,19 +692,47 @@ object MusicFreeHost {
         }
     }
 
-    private fun installHost(qjs: QuickJs, httpDeadlineNs: () -> Long) {
-        qjs.function("__mfHttp") { args ->
+    /** 插件 HTTP 并发上限：聚合插件一次打十几个源、聚合搜索打全部
+     *  插件，无上限会爆 IO 线程；官方 OkHttp dispatcher 同理限流。 */
+    private val httpSemaphore = kotlinx.coroutines.sync.Semaphore(32)
+
+    private fun installHost(
+        qjs: QuickJs,
+        pluginId: String,
+        httpDeadlineNs: () -> Long,
+    ) {
+        // 异步宿主函数：插件 Promise.all/竞速真并行。此前同步 HTTP 把
+        // 聚合插件的多源竞速串行化，单源 1-4.5s、十源串行必超插件
+        // 截止时间与脚本超时，表现为「完全播放不了」。
+        qjs.asyncFunction<String>("__mfHttp") { args ->
             val reqJson = args.getOrNull(0) as? String ?: "{}"
-            val resp = PluginStore.httpRequest(reqJson, httpDeadlineNs())
+            val resp = httpSemaphore.withPermit {
+                withContext(Dispatchers.IO) {
+                    PluginStore.httpRequest(reqJson, httpDeadlineNs(), pluginId)
+                }
+            }
             JSONObject()
                 .put("statusCode", resp.statusCode)
                 .put("body", resp.body)
                 .put("bodyBase64", resp.bodyBase64)
+                .put("finalUrl", resp.finalUrl)
                 .put("headers", JSONObject().apply {
                     resp.headers.forEach { (k, v) -> put(k, v) }
                 })
-                .apply { if (resp.statusCode == 0) put("error", "网络请求失败") }
+                .apply {
+                    if (resp.statusCode == 0) {
+                        put("error", resp.error.ifBlank { "网络请求失败" })
+                    }
+                }
                 .toString()
+        }
+        // 真定时器：此前 setTimeout 立即执行，插件的竞速超时 Promise
+        // 瞬间获胜、delay/退避全失效
+        qjs.asyncFunction<String>("__mfDelay") { args ->
+            val ms = ((args.getOrNull(0) as? Number)?.toLong() ?: 0L)
+                .coerceIn(0L, 30_000L)
+            if (ms > 0) kotlinx.coroutines.delay(ms)
+            ""
         }
         qjs.function("__mfLog") { args ->
             val line = args.getOrNull(0) as? String
@@ -847,10 +877,28 @@ object MusicFreeHost {
     info:function(){ __mfLog('[info] '+Array.prototype.slice.call(arguments).join(' ')); },
     debug:function(){}
   };
-  globalThis.setTimeout=function(fn,ms){ try{ fn&&fn(); }catch(e){ __mfLog('[setTimeout err] '+(e&&e.message)); } return 0; };
-  globalThis.clearTimeout=function(){};
-  globalThis.setInterval=function(){ return 0; };
-  globalThis.clearInterval=function(){};
+  // 真定时器（宿主 __mfDelay 异步等待）：立即执行会让插件竞速的
+  // 超时 Promise 瞬间获胜、delay/退避失效
+  var __mfTimers={}; var __mfTimerSeq=0;
+  globalThis.setTimeout=function(fn,ms){ var id=++__mfTimerSeq;
+    __mfTimers[id]=1;
+    var args=Array.prototype.slice.call(arguments,2);
+    Promise.resolve(__mfDelay(Math.max(0,ms||0))).then(function(){
+      if(__mfTimers[id]){ delete __mfTimers[id];
+        try{ fn&&fn.apply(null,args); }
+        catch(e){ __mfLog('[setTimeout err] '+(e&&e.message)); } } });
+    return id; };
+  globalThis.clearTimeout=function(id){ delete __mfTimers[id]; };
+  globalThis.setInterval=function(fn,ms){ var id=++__mfTimerSeq;
+    __mfTimers[id]=1;
+    var args=Array.prototype.slice.call(arguments,2); var n=0;
+    (function loop(){ if(!__mfTimers[id]||++n>1000) return;
+      Promise.resolve(__mfDelay(Math.max(1,ms||0))).then(function(){
+        if(__mfTimers[id]){
+          try{ fn&&fn.apply(null,args); }catch(e){}
+          loop(); } }); })();
+    return id; };
+  globalThis.clearInterval=function(id){ delete __mfTimers[id]; };
   globalThis.process={ env:{}, platform:'android', version:'', nextTick:function(fn){ fn&&fn(); } };
   globalThis.__mfEnv={ userVariables: __MF_USER_VARS__,
     getUserVariables:function(){ return __MF_USER_VARS__; },
@@ -862,22 +910,44 @@ object MusicFreeHost {
     var headers={};
     if(opts.headers){ if(typeof opts.headers.forEach==='function')
         opts.headers.forEach(function(v,k){ headers[k]=v; });
-      else Object.keys(opts.headers).forEach(function(k){ headers[k]=opts.headers[k]; }); }
-    var raw=__mfHttp(JSON.stringify({ url:String(url),
-      options:{ method:(opts.method||'GET').toUpperCase(), headers:headers,
-        body:typeof opts.body==='string'?opts.body:
-          (opts.body?JSON.stringify(opts.body):''),
-        timeout:opts.timeout||0 } }));
-    var r; try{ r=JSON.parse(raw); }catch(e){ r={statusCode:0,body:'',error:String(e)}; }
-    if(r.error) return Promise.reject(new Error(r.error));
-    var body=r.body||'', hdrs=r.headers||{};
-    return Promise.resolve({ ok:r.statusCode>=200&&r.statusCode<300,
-      status:r.statusCode||0, statusText:'',
-      headers:{ get:function(k){ return hdrs[String(k).toLowerCase()]||null; },
-        has:function(k){ return String(k).toLowerCase() in hdrs; } },
-      text:function(){ return Promise.resolve(body); },
-      json:function(){ return Promise.resolve(JSON.parse(body)); },
-      arrayBuffer:function(){ return Promise.resolve(new ArrayBuffer(0)); } });
+      else Object.keys(opts.headers).forEach(function(k){
+        headers[k]=opts.headers[k]; }); }
+    var body='',bodyBase64='';
+    if(typeof opts.body==='string') body=opts.body;
+    else if(opts.body instanceof ArrayBuffer)
+      bodyBase64=bytesB64(Array.from(new Uint8Array(opts.body)));
+    else if(opts.body&&ArrayBuffer.isView(opts.body))
+      bodyBase64=bytesB64(Array.from(new Uint8Array(
+        opts.body.buffer,opts.body.byteOffset,opts.body.byteLength)));
+    else if(opts.body) body=JSON.stringify(opts.body);
+    return Promise.resolve(__mfHttp(JSON.stringify({ url:String(url),
+      options:{ method:(opts.method||'GET').toUpperCase(),
+        headers:headers, body:body, bodyBase64:bodyBase64,
+        timeout:opts.timeout||0,
+        maxRedirects:opts.redirect==='manual'?0:undefined } })))
+      .then(function(raw){
+        var r; try{ r=JSON.parse(raw); }
+        catch(e){ r={statusCode:0,body:'',error:String(e)}; }
+        if(r.error) throw new Error(r.error);
+        var text=r.body||'', hdrs=r.headers||{};
+        return { ok:r.statusCode>=200&&r.statusCode<300,
+          status:r.statusCode||0, statusText:'',
+          url:r.finalUrl||String(url),
+          redirected:!!(r.finalUrl&&r.finalUrl!==String(url)),
+          headers:{ get:function(k){
+              return hdrs[String(k).toLowerCase()]||null; },
+            has:function(k){ return String(k).toLowerCase() in hdrs; },
+            forEach:function(fn){ Object.keys(hdrs).forEach(
+              function(k){ fn(hdrs[k],k); }); },
+            entries:function(){ return Object.keys(hdrs).map(
+              function(k){ return [k,hdrs[k]]; })[Symbol.iterator](); } },
+          text:function(){ return Promise.resolve(text); },
+          json:function(){ return Promise.resolve(JSON.parse(text)); },
+          arrayBuffer:function(){ return Promise.resolve(
+            new Uint8Array(b64Bytes(r.bodyBase64||'')).buffer); },
+          blob:function(){ return Promise.resolve(
+            new Uint8Array(b64Bytes(r.bodyBase64||'')).buffer); } };
+      });
   };
   globalThis.env=globalThis.__mfEnv;
 
@@ -1113,62 +1183,193 @@ object MusicFreeHost {
     }
   };
 
-  // ---- axios 模拟（同步 HTTP 层）----
-  function axiosRequest(defaults,config){
-    config=Object.assign({},defaults||{},config||{});
+  // ---- axios 模拟（异步 HTTP 层，语义对齐真 axios 常用面）----
+  // 拦截器真跑（请求逆序/响应顺序）、defaults.headers
+  // common+method 合并、transformRequest/Response、paramsSerializer、
+  // responseType arraybuffer/blob、headers.get、request.responseURL。
+  function mfHeaders(obj){
+    var h={};
+    if(obj) Object.keys(obj).forEach(function(k){
+      if(typeof obj[k]!=='function') h[k.toLowerCase()]=obj[k]; });
+    h.get=function(k){ var v=h[String(k).toLowerCase()];
+      return v===undefined?null:v; };
+    h.has=function(k){ return String(k).toLowerCase() in h; };
+    h.set=function(k,v){ h[String(k).toLowerCase()]=v; return h; };
+    h.delete=function(k){ delete h[String(k).toLowerCase()]; return h; };
+    h.toJSON=function(){ var o={}; Object.keys(h).forEach(function(k){
+      if(typeof h[k]!=='function') o[k]=h[k]; }); return o; };
+    return h;
+  }
+  function mergeHeaders(defaults,config,method){
+    var out={};
+    function put(src){ if(!src) return;
+      Object.keys(src).forEach(function(k){
+        if(typeof src[k]==='function') return;
+        if(src[k]!==undefined&&src[k]!==null) out[k]=src[k]; }); }
+    var dh=(defaults&&defaults.headers)||{};
+    put(dh.common); put(dh[method.toLowerCase()]); put(dh);
+    // dh 本身含 common/get/post 子对象，上面 put(dh) 会把它们当头；
+    // 删掉方法名子对象，只保留扁平头
+    ['common','get','post','put','patch','delete','head','options']
+      .forEach(function(k){ if(out[k]&&typeof out[k]==='object') delete out[k]; });
+    var ch=(config&&config.headers)||{};
+    if(typeof ch.toJSON==='function') ch=ch.toJSON();
+    put(ch);
+    return out;
+  }
+  function bodyOf(config,headers){
+    var data=config.data;
+    if(data===undefined||data===null) return {body:'',bodyBase64:''};
+    if(typeof data==='string') return {body:data,bodyBase64:''};
+    if(data instanceof ArrayBuffer)
+      return {body:'',bodyBase64:bytesB64(Array.from(new Uint8Array(data)))};
+    if(ArrayBuffer.isView(data))
+      return {body:'',bodyBase64:bytesB64(Array.from(
+        new Uint8Array(data.buffer,data.byteOffset,data.byteLength)))};
+    if(data&&data._bytes) return {body:'',bodyBase64:bytesB64(data._bytes)};
+    if(typeof URLSearchParams!=='undefined'&&data instanceof URLSearchParams){
+      if(!headers['Content-Type']&&!headers['content-type'])
+        headers['Content-Type']='application/x-www-form-urlencoded;charset=utf-8';
+      return {body:data.toString(),bodyBase64:''}; }
+    var ct=headers['Content-Type']||headers['content-type']||'';
+    if(ct.indexOf('application/x-www-form-urlencoded')>=0)
+      return {body:qs.stringify(data),bodyBase64:''};
+    if(!ct) headers['Content-Type']='application/json';
+    return {body:JSON.stringify(data),bodyBase64:''};
+  }
+  function dispatchRequest(defaults,config){
     var method=(config.method||'get').toUpperCase();
     var url=config.url||'';
     if(config.baseURL&&!/^https?:\/\//i.test(url))
       url=config.baseURL.replace(/\/$/,'')+'/'+url.replace(/^\//,'');
     if(config.params){
-      var q=qs.stringify(config.params);
+      var q=typeof config.paramsSerializer==='function'
+        ? config.paramsSerializer(config.params)
+        : (config.paramsSerializer&&config.paramsSerializer.serialize
+            ? config.paramsSerializer.serialize(config.params)
+            : qs.stringify(config.params));
       if(q) url+=(url.indexOf('?')>=0?'&':'?')+q; }
-    var headers=Object.assign({},(defaults&&defaults.headers)||{},config.headers||{});
-    var body='';
-    if(config.data!==undefined&&config.data!==null&&method!=='GET'&&method!=='HEAD'){
-      if(typeof config.data==='string') body=config.data;
-      else if(headers['Content-Type']&&
-          headers['Content-Type'].indexOf('application/x-www-form-urlencoded')>=0)
-        body=qs.stringify(config.data);
-      else { body=JSON.stringify(config.data);
-        if(!headers['Content-Type']) headers['Content-Type']='application/json'; } }
-    var raw=__mfHttp(JSON.stringify({ url:url,
-      options:{ method:method, headers:headers, body:body,
-        timeout:config.timeout||0 } }));
-    var r; try{ r=JSON.parse(raw); }catch(e){ r={statusCode:0,body:'',error:String(e)}; }
-    var data=r.body||'';
-    if(config.responseType!=='text'&&config.responseType!=='arraybuffer'){
-      try{ data=JSON.parse(data); }catch(e){} }
-    var resp={ data:data, status:r.statusCode||0, statusText:'',
-      headers:r.headers||{}, config:config };
-    var validate=config.validateStatus||function(s){ return s>=200&&s<300; };
-    if(r.error||!validate(resp.status)){
-      var err=new Error(r.error||('Request failed with status code '+resp.status));
-      err.response=resp; err.config=config; err.isAxiosError=true;
-      return Promise.reject(err); }
-    return Promise.resolve(resp);
+    var headers=mergeHeaders(defaults,config,method);
+    var data=config.data;
+    if(config.transformRequest){
+      var trs=Array.isArray(config.transformRequest)
+        ? config.transformRequest : [config.transformRequest];
+      trs.forEach(function(fn){ data=fn(data,mfHeaders(headers)); });
+      config=Object.assign({},config,{data:data}); }
+    var b=(method==='GET'||method==='HEAD')
+      ? {body:'',bodyBase64:''} : bodyOf(config,headers);
+    return Promise.resolve(__mfHttp(JSON.stringify({ url:url,
+      options:{ method:method, headers:headers, body:b.body,
+        bodyBase64:b.bodyBase64, timeout:config.timeout||0,
+        maxRedirects:config.maxRedirects } }))).then(function(raw){
+      var r; try{ r=JSON.parse(raw); }
+      catch(e){ r={statusCode:0,body:'',error:String(e)}; }
+      var respData=r.body||'';
+      if(config.responseType==='arraybuffer'||config.responseType==='blob'){
+        respData=new Uint8Array(b64Bytes(r.bodyBase64||'')).buffer; }
+      else if(config.responseType!=='text'&&config.responseType!=='stream'){
+        try{ respData=JSON.parse(respData); }catch(e){} }
+      if(config.transformResponse){
+        var tps=Array.isArray(config.transformResponse)
+          ? config.transformResponse : [config.transformResponse];
+        tps.forEach(function(fn){ respData=fn(respData,mfHeaders(r.headers),r.statusCode); }); }
+      var resp={ data:respData, status:r.statusCode||0, statusText:'',
+        headers:mfHeaders(r.headers||{}), config:config,
+        request:{ responseURL:r.finalUrl||url,
+          res:{ responseUrl:r.finalUrl||url } } };
+      var validate=config.validateStatus||
+        function(s){ return s>=200&&s<300; };
+      if(r.error||!validate(resp.status)){
+        var err=new Error(r.error||
+          ('Request failed with status code '+resp.status));
+        err.response=r.error?undefined:resp;
+        err.config=config; err.isAxiosError=true;
+        err.code=r.error?(String(r.error).indexOf('超时')>=0
+          ? 'ECONNABORTED' : 'ERR_NETWORK')
+          : (resp.status>=500?'ERR_BAD_RESPONSE':'ERR_BAD_REQUEST');
+        err.request=resp.request;
+        err.toJSON=function(){ return { message:err.message,
+          name:err.name, code:err.code, status:resp.status }; };
+        throw err; }
+      return resp;
+    });
   }
-  function makeAxios(defaults){
-    var fn=function(config){
-      if(typeof config==='string') config={url:config};
-      return axiosRequest(defaults,config); };
+  function makeAxios(defaults,reqInterceptors,respInterceptors){
+    defaults=defaults||{};
+    reqInterceptors=reqInterceptors||[];
+    respInterceptors=respInterceptors||[];
+    function request(config){
+      if(typeof config==='string')
+        config=Object.assign({},arguments[1]||{},{url:config});
+      config=Object.assign({},defaults,config||{});
+      config.headers=mergeHeaders(defaults,config,
+        (config.method||'get').toUpperCase());
+      var chain=[function(cfg){ return dispatchRequest(defaults,cfg); },
+        undefined];
+      reqInterceptors.forEach(function(it){
+        chain.unshift(it.onFulfilled,it.onRejected); });
+      respInterceptors.forEach(function(it){
+        chain.push(it.onFulfilled,it.onRejected); });
+      var promise=Promise.resolve(config);
+      while(chain.length) promise=promise.then(chain.shift(),chain.shift());
+      return promise;
+    }
+    var fn=function(){ return request.apply(null,arguments); };
+    fn.request=request;
     ['get','delete','head','options'].forEach(function(m){
-      fn[m]=function(url,config){ return axiosRequest(defaults,
+      fn[m]=function(url,config){ return request(
         Object.assign({},config||{},{url:url,method:m})); }; });
     ['post','put','patch'].forEach(function(m){
-      fn[m]=function(url,data,config){ return axiosRequest(defaults,
+      fn[m]=function(url,data,config){ return request(
         Object.assign({},config||{},{url:url,method:m,data:data})); }; });
-    fn.create=function(d){ return makeAxios(Object.assign({},defaults||{},d||{})); };
-    fn.defaults=defaults||{ headers:{} };
-    fn.interceptors={ request:{ use:function(){ return 0; }, eject:function(){} },
-                      response:{ use:function(){ return 0; }, eject:function(){} } };
+    fn.create=function(d){
+      // 子实例以当前 defaults 为底（插件常先改 defaults 再 create）
+      var merged=Object.assign({},defaults,d||{});
+      merged.headers=Object.assign({},defaults.headers||{},
+        (d&&d.headers)||{});
+      return makeAxios(merged); };
+    fn.defaults=defaults;
+    if(!fn.defaults.headers) fn.defaults.headers={};
+    if(!fn.defaults.headers.common)
+      fn.defaults.headers.common={ Accept:'application/json, text/plain, */*' };
+    fn.interceptors={
+      request:{ use:function(f,r){ reqInterceptors.push(
+          {onFulfilled:f,onRejected:r}); return reqInterceptors.length; },
+        eject:function(id){ if(reqInterceptors[id-1])
+          reqInterceptors[id-1]={}; },
+        clear:function(){ reqInterceptors.length=0; } },
+      response:{ use:function(f,r){ respInterceptors.push(
+          {onFulfilled:f,onRejected:r}); return respInterceptors.length; },
+        eject:function(id){ if(respInterceptors[id-1])
+          respInterceptors[id-1]={}; },
+        clear:function(){ respInterceptors.length=0; } } };
     fn.all=function(p){ return Promise.all(p); };
     fn.spread=function(f){ return function(arr){ return f.apply(null,arr); }; };
     fn.isAxiosError=function(e){ return !!(e&&e.isAxiosError); };
-    fn.CancelToken={ source:function(){ return { token:{}, cancel:function(){} }; } };
+    fn.isCancel=function(e){ return !!(e&&e.__CANCEL__); };
+    fn.CancelToken=function(executor){
+      var self=this; this.promise=new Promise(function(res){ self._res=res; });
+      executor(function(msg){ self.reason={__CANCEL__:true,message:msg};
+        self._res(self.reason); }); };
+    fn.CancelToken.source=function(){ var cancel;
+      var token=new fn.CancelToken(function(c){ cancel=c; });
+      return { token:token, cancel:cancel }; };
+    fn.AxiosHeaders=mfHeaders;
+    fn.AxiosError=function(message,code,config,request,response){
+      var e=new Error(message); e.code=code; e.config=config;
+      e.request=request; e.response=response; e.isAxiosError=true;
+      return e; };
+    fn.getUri=function(config){ config=Object.assign({},defaults,config||{});
+      var url=config.url||'';
+      if(config.baseURL&&!/^https?:\/\//i.test(url))
+        url=config.baseURL.replace(/\/$/,'')+'/'+url.replace(/^\//,'');
+      if(config.params){ var q=qs.stringify(config.params);
+        if(q) url+=(url.indexOf('?')>=0?'&':'?')+q; }
+      return url; };
+    fn.default=fn;
     return fn;
   }
-  var axios=makeAxios({ headers:{} });
+  var axios=makeAxios({ timeout:2000, headers:{} });
 
 """.trimIndent() + PluginRequireCompat.JS + """
   // ---- require ----
@@ -1194,6 +1395,26 @@ object MusicFreeHost {
       randomBytes:function(n){ return new MFBuffer(b64Bytes(__mfRandomBytes(n))); }
     }
   };
+  // 官方宿主同款：require('x').default 补成指向自身（插件常这么写，
+  // 缺了就是 TypeError: not a function）
+  Object.keys(modules).forEach(function(k){ var m=modules[k];
+    if(m&&(typeof m==='object'||typeof m==='function')&&!m.default)
+      try{ m.default=m; }catch(e){} });
+  var __mfStorageData={};
+  var __mfStorage={
+    getItem:function(k){ return k in __mfStorageData?__mfStorageData[k]:null; },
+    setItem:function(k,v){ __mfStorageData[k]=String(v); },
+    removeItem:function(k){ delete __mfStorageData[k]; },
+    clear:function(){ __mfStorageData={}; },
+    get:function(k){ return __mfStorage.getItem(k); },
+    set:function(k,v){ __mfStorage.setItem(k,v); } };
+  modules['musicfree/storage']=__mfStorage;
+  modules['@musicfree/storage']=__mfStorage;
+  modules['@react-native-cookies/cookies']={
+    get:function(){ return Promise.resolve({}); },
+    set:function(){ return Promise.resolve(true); },
+    clearAll:function(){ return Promise.resolve(true); },
+    flush:function(){} };
   globalThis.__mfRequire=function(name){
     if(name in modules) return modules[name];
     throw new Error('MuMusic 不支持插件依赖: '+name+

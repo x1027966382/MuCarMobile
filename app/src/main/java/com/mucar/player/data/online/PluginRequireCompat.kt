@@ -885,14 +885,14 @@ internal object PluginRequireCompat {
             authType!==AuthType.None){
           headers['Authorization']='Basic '+utf8B64(username+':'+password);
         }
-        var raw=__mfHttp(JSON.stringify({url:urlFor(path),
+        return Promise.resolve(__mfHttp(JSON.stringify({url:urlFor(path),
           options:{method:method,headers:headers,
             body:opts.body||'',bodyBase64:opts.bodyBase64||'',
-            timeout:opts.timeout||0}}));
-        var r;
-        try{ r=JSON.parse(raw); }
-        catch(e){ r={statusCode:0,body:'',error:'WebDAV 响应解析失败'}; }
-        return r;
+            timeout:opts.timeout||0}}))).then(function(raw){
+          try{ return JSON.parse(raw); }
+          catch(e){ return {statusCode:0,body:'',
+            error:'WebDAV 响应解析失败'}; }
+        });
       }
       function digestHeader(challenge,method,path){
         var params={};
@@ -922,15 +922,16 @@ internal object PluginRequireCompat {
       }
       function request(method,path,opts){
         opts=opts||{};
-        return Promise.resolve().then(function(){
-          var r=rawRequest(method,path,opts,null);
+        return rawRequest(method,path,opts,null).then(function(r0){
+          var r=r0;
           var challenge=r.headers&&
             (r.headers['www-authenticate']||'');
-          if(r.statusCode===401&&username&&password&&
-              /digest/i.test(challenge)&&authType!==AuthType.None){
-            r=rawRequest(method,path,opts,
-              digestHeader(challenge,method,path));
-          }
+          var second=(r.statusCode===401&&username&&password&&
+              /digest/i.test(challenge)&&authType!==AuthType.None)
+            ? rawRequest(method,path,opts,
+                digestHeader(challenge,method,path))
+            : Promise.resolve(r);
+          return second.then(function(r){
           if(r.error||!r.statusCode){
             var netErr=new Error('WebDAV 网络请求失败 '+method+' '+
               normalizePath(path));
@@ -948,6 +949,7 @@ internal object PluginRequireCompat {
             throw err;
           }
           return r;
+          });
         });
       }
       function xmlText(block,tag){

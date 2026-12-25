@@ -161,4 +161,36 @@ class PluginCatalogTest {
         assertFalse(PluginCatalog.hasAction(meta, "importPlaylist"))
         assertTrue(PluginCatalog.hasAction(legacy, "search"))
     }
+
+    @Test
+    fun qqDissPageParseAndId() {
+        // QQ 插件分页某页被过滤不足 100 就停（929 首只回 298），
+        // 宿主补拉解析须产出插件同格式条目供原插件取链
+        val url = "https://i2.y.qq.com/n3/other/pages/details/playlist.html" +
+            "?platform=11&id=1238406065&ADTAG=wxfshare"
+        assertEquals("1238406065", PluginCatalog.qqDissId(url))
+        assertNull(PluginCatalog.qqDissId("https://music.163.com/playlist?id=1"))
+        val (total, items) = PluginCatalog.parseQqDissPage(
+            """{"req":{"data":{"dirinfo":{"songnum":929},"songlist":[
+                {"mid":"m1","name":"歌一","interval":200,
+                 "singer":[{"name":"甲"},{"name":"乙"}],
+                 "album":{"mid":"alb1","name":"专辑"},
+                 "file":{"media_mid":"mm1","size_128mp3":100,"size_flac":900},
+                 "pay":{"pay_play":0},"mv":{"vid":""}},
+                {"mid":"","name":"无mid跳过"}]}}}""",
+        )
+        assertEquals(929, total)
+        assertEquals(1, items.length())
+        val item = items.getJSONObject(0)
+        assertEquals("qq_m1", item.getString("id"))
+        assertEquals("甲、乙", item.getString("artist"))
+        assertEquals("mm1", item.getJSONObject("_src")
+            .getJSONObject("qq").getString("mediaMid"))
+        assertEquals(900L, item.getJSONObject("qualities")
+            .getJSONObject("flac").getLong("size"))
+        // 补拉条目可走 resultOf 成为可播放结果
+        val songs = PluginCatalog.parseImportedPlaylist(meta, items.toString())
+        assertEquals(1, songs.size)
+        assertEquals("歌一", songs[0].title)
+    }
 }

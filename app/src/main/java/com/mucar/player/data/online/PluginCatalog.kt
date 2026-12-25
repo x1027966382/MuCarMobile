@@ -1,9 +1,11 @@
 package com.mucar.player.data.online
 
 import com.mucar.player.data.AppLog
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -478,16 +480,177 @@ object PluginCatalog {
     /**
      * 导入收藏歌单：粘贴各平台分享链接/整段分享文本，抽链接并识别平台，
      * 对应平台插件优先调用 importPlaylist，首个非空返回。
+     * QQ 歌单插件内部按 100 首/页拉取、某页被平台过滤不足 100 就误判
+     * 末页停下（929 首实测只回 298），宿主再按官方接口分页补拉全量合并。
      */
     suspend fun importPlaylist(text: String): List<OnlineSearch.Result> {
         val recognized = PlaylistImportLink.recognize(text)
         val url = recognized?.url ?: text.trim()
-        for (meta in importCandidates("importPlaylist", recognized)) {
+        val candidates = importCandidates("importPlaylist", recognized)
+        for (meta in candidates) {
             val raw = call(meta, "importPlaylist", JSONArray().put(url))
                 ?: continue
             val songs = parseImportedPlaylist(meta, raw)
-            if (songs.isNotEmpty()) return songs
+            if (songs.isNotEmpty()) return supplementQqPlaylist(meta, url, songs)
         }
-        return emptyList()
+        // 插件全失败时 QQ 链接仍可由宿主直拉（归属排第一的候选插件取链）
+        val meta = candidates.firstOrNull() ?: return emptyList()
+        return supplementQqPlaylist(meta, url, emptyList())
+    }
+
+    /** QQ 分享链接里的歌单 id（id=1238406065）；非 QQ 链接返回 null。 */
+    internal fun qqDissId(url: String): String? {
+        if ("y.qq.com" !in url.lowercase()) return null
+        return Regex("""[?&]id=(\d+)""").find(url)?.groupValues?.get(1)
+    }
+
+    /**
+     * 解析 QQ CgiGetDiss 一页响应：返回 (歌单总首数, 插件格式 musicItem 数组)。
+     * 条目字段与 hebijunge QQ 插件返回一致（id=qq_<mid>、_src.qq.mid/
+     * mediaMid 等），补拉的歌曲后续仍由原插件 getMediaSource 取链。
+     */
+    internal fun parseQqDissPage(text: String): Pair<Int, JSONArray> {
+        val data = runCatching { JSONObject(text) }.getOrNull()
+            ?.optJSONObject("req")?.optJSONObject("data")
+            ?: return 0 to JSONArray()
+        val total = data.optJSONObject("dirinfo")?.optInt("songnum", 0) ?: 0
+        val list = data.optJSONArray("songlist") ?: return total to JSONArray()
+        val out = JSONArray()
+        for (i in 0 until list.length()) {
+            val s = list.optJSONObject(i) ?: continue
+            val mid = s.optString("mid")
+            val title = s.optString("name").ifBlank { s.optString("title") }
+            if (mid.isBlank() || title.isBlank()) continue
+            val singers = s.optJSONArray("singer")
+            val artist = (0 until (singers?.length() ?: 0)).mapNotNull { j ->
+                singers?.optJSONObject(j)?.optString("name")?.takeIf { it.isNotBlank() }
+            }.joinToString("、")
+            val album = s.optJSONObject("album")
+            val albumMid = album?.optString("mid").orEmpty()
+            val file = s.optJSONObject("file")
+            val item = JSONObject()
+                .put("id", "qq_$mid")
+                .put("platform", "qq")
+                .put("title", title)
+                .put("artist", artist)
+                .put("album", album?.optString("name").orEmpty())
+                .put("duration", s.optInt("interval", 0))
+                .put(
+                    "artwork",
+                    if (albumMid.isBlank()) "" else
+                        "https://y.gtimg.cn/music/photo_new/" +
+                            "T002R800x800M000$albumMid.jpg",
+                )
+                .put(
+                    "_src",
+                    JSONObject().put(
+                        "qq",
+                        JSONObject()
+                            .put("mid", mid)
+                            .put("mediaMid", file?.optString("media_mid").orEmpty())
+                            .put("vid", s.optJSONObject("mv")?.optString("vid").orEmpty())
+                            .put("vip", s.optJSONObject("pay")?.optInt("pay_play", 0) ?: 0),
+                    ),
+                )
+                .put("_srcOrder", JSONArray().put("qq"))
+                .put("songmid", mid)
+                .put("primaryKey", mid)
+            val qualities = JSONObject()
+            fun quality(key: String, size: Long) {
+                if (size > 0) qualities.put(key, JSONObject().put("size", size))
+            }
+            quality("128k", file?.optLong("size_128mp3", 0L) ?: 0L)
+            quality("320k", file?.optLong("size_320mp3", 0L) ?: 0L)
+            quality("flac", file?.optLong("size_flac", 0L) ?: 0L)
+            if (qualities.length() > 0) item.put("qualities", qualities)
+            out.put(item)
+        }
+        return total to out
+    }
+
+    /**
+     * QQ 歌单补拉全量：按 song_begin 每 100 首分页直到总首数（上限
+     * 5000 首防失控），与插件结果按 mid 合并——插件条目优先保留
+     * （字段更全），顺序以接口全量顺序为准。补拉失败/无增量时
+     * 原样返回插件结果，不影响导入主路径。
+     */
+    private suspend fun supplementQqPlaylist(
+        meta: PluginStore.Meta,
+        url: String,
+        pluginSongs: List<OnlineSearch.Result>,
+    ): List<OnlineSearch.Result> {
+        val dissId = qqDissId(url) ?: return pluginSongs
+        val full = withContext(Dispatchers.IO) {
+            val items = JSONArray()
+            var total = Int.MAX_VALUE
+            var begin = 0
+            while (begin < total && begin < 5_000) {
+                val body = JSONObject()
+                    .put("comm", JSONObject().put("ct", "24").put("cv", "0"))
+                    .put(
+                        "req",
+                        JSONObject()
+                            .put("module", "music.srfDissInfo.DissInfo")
+                            .put("method", "CgiGetDiss")
+                            .put(
+                                "param",
+                                JSONObject()
+                                    .put("disstid", dissId.toLongOrNull() ?: 0L)
+                                    .put("dirid", 0)
+                                    .put("tag", false)
+                                    .put("song_begin", begin)
+                                    .put("song_num", 100)
+                                    .put("userinfo", false)
+                                    .put("orderlist", false)
+                                    .put("onlysonglist", true),
+                            ),
+                    )
+                    .toString()
+                val reqJson = JSONObject()
+                    .put("url", "https://u.y.qq.com/cgi-bin/musicu.fcg")
+                    .put(
+                        "options",
+                        JSONObject()
+                            .put("method", "POST")
+                            .put(
+                                "headers",
+                                JSONObject()
+                                    .put("Content-Type", "application/json")
+                                    .put("Referer", "https://y.qq.com/")
+                                    .put(
+                                        "User-Agent",
+                                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                                    ),
+                            )
+                            .put("body", body)
+                            .put("timeout", 10_000),
+                    )
+                    .toString()
+                val resp = PluginStore.httpRequest(reqJson)
+                if (resp.statusCode != 200) break
+                val (pageTotal, pageItems) = parseQqDissPage(resp.body)
+                if (pageTotal > 0) total = pageTotal
+                if (pageItems.length() == 0) break
+                for (i in 0 until pageItems.length()) items.put(pageItems.opt(i))
+                begin += 100
+            }
+            items
+        }
+        if (full.length() <= pluginSongs.size) return pluginSongs
+        val byMid = pluginSongs.associateBy { song ->
+            song.mfItemJson.let { json ->
+                runCatching { JSONObject(json).optString("songmid") }
+                    .getOrDefault("")
+                    .ifBlank { song.songId.removePrefix("qq_") }
+            }
+        }
+        val merged = songsOf(meta, full).map { hostSong ->
+            byMid[hostSong.songId.removePrefix("qq_")] ?: hostSong
+        }
+        AppLog.i(
+            TAG,
+            "QQ 歌单补拉：插件 ${pluginSongs.size} 首 -> 全量 ${merged.size} 首",
+        )
+        return merged.ifEmpty { pluginSongs }
     }
 }

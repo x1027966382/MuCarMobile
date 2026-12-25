@@ -57,6 +57,7 @@ import com.mucar.player.setEqBand
 import com.mucar.player.setNormalizationEnabled
 import com.mucar.player.setDynamicColor
 import com.mucar.player.setEffectsEnabled
+import com.mucar.player.setBassMaxEnabled
 import com.mucar.player.setFavOnly
 import com.mucar.player.setFloatingLyrics
 import com.mucar.player.setLyricsColor

@@ -71,6 +71,7 @@ fun EffectsScreen(
     onCustom: (Int?, Int?, Int?, Int?) -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onToggleNormalization: (Boolean) -> Unit,
+    onToggleBassMax: (Boolean) -> Unit,
     onSaveCustom: (String) -> Unit,
     onDeleteCustom: (String) -> Unit,
     onImportJson: (String) -> Int,
@@ -141,6 +142,12 @@ fun EffectsScreen(
                 subtitle = if (state.available) "已挂载到当前播放会话" else "等待播放开始后自动挂载",
                 checked = state.enabled,
                 onCheckedChange = onToggleEnabled,
+            )
+            ToggleCard(
+                title = "重低音拉满",
+                subtitle = "低频拉满+限幅防破音，独立于上方开关；覆盖系统音效曲线",
+                checked = state.bassMaxEnabled,
+                onCheckedChange = onToggleBassMax,
             )
             ToggleCard(
                 title = "响度均衡",

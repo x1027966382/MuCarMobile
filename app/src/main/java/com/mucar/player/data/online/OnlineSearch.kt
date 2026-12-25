@@ -77,7 +77,10 @@ object OnlineSearch {
      */
     fun groupKey(title: String, artist: String): String =
         OnlineStore.normalize(OnlineStore.cleanTitle(title, artist)) + "|" +
-            OnlineStore.normalize(OnlineStore.cleanArtist(artist))
+            OnlineStore.normalize(OnlineStore.cleanArtist(artist)) + "|" +
+            // 版本标记进 key（1.4.36）：cleanTitle 剥掉 Live/DJ/伴奏后缀后
+            // 不同版本同名同歌手，时长未知时会被并成一组当备选播错版本
+            SongMatch.versionTags(title).sorted().joinToString(",") { it.name }
 
     /**
      * 聚合分组（纯函数，可单测）：同 groupKey(标题,歌手) 归一组，
@@ -350,6 +353,7 @@ object OnlineSearch {
                     MusicFreeHost.getMediaSource(
                         meta, attempt.mfItemJson,
                         result.title, result.artist, quality, priority,
+                        durationMs = result.durationMs, album = result.album,
                     )
                 }
                 if (one.text == null && "引擎繁忙" in one.note) {

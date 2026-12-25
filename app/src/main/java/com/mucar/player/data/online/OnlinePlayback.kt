@@ -57,6 +57,7 @@ object OnlinePlayback {
             val r = MusicFreeHost.getMediaSource(
                 meta, "", song.title, song.artist,
                 quality = Prefs.playQuality, priority = true,
+                durationMs = song.durationMs, album = song.album,
             )
             val url = extractUrl(r.text)
             if (url != null) {

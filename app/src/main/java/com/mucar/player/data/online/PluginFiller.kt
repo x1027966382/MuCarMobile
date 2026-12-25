@@ -74,10 +74,12 @@ object PluginFiller {
                         meta, "${song.title} ${song.artist}".trim(),
                     )
                 }.getOrDefault(emptyList<MusicFreeHost.Hit>() to "")
-                val best = hits.firstOrNull {
-                    OnlineStore.normalize(OnlineStore.cleanTitle(it.title, it.artist)) ==
-                        OnlineStore.normalize(OnlineStore.cleanTitle(song.title, song.artist))
-                }
+                val best = SongMatch.pickBest(
+                    hits, song.title, song.artist, song.durationMs,
+                    wantAlbum = song.album,
+                    titleOf = { it.title }, artistOf = { it.artist },
+                    durationOf = { it.durationMs }, albumOf = { it.album },
+                )
                 val url = best?.coverUrl?.takeIf { it.startsWith("http") }
                 if (url != null) {
                     cover = url

@@ -17,6 +17,8 @@ data class EffectState(
     val available: Boolean = false,
     val reverbAvailable: Boolean = false,
     val normalizationEnabled: Boolean = false,
+    /** 重低音拉满（PCM DSP，独立于上方音效开关与预设） */
+    val bassMaxEnabled: Boolean = false,
     val deviceKey: String = "",
     val deviceLabel: String = "",
 ) {
@@ -42,6 +44,12 @@ data class EffectState(
  * [persist]=false 用于智能混音次级播放器：只跟随主引擎参数，不落盘、不抢设备档案。
  */
 class AudioEffectEngine(private val persist: Boolean = true) {
+
+    /**
+     * 重低音拉满开关下发口：主引擎由 PlayerHolder 接到主链尾处理器，
+     * 次级引擎不接（次级处理器由 CrossfadeEngine 按主状态同步）。
+     */
+    var bassMaxListener: ((Boolean) -> Unit)? = null
 
     private var sessionId: Int = 0
     private var equalizer: Equalizer? = null
@@ -70,13 +78,13 @@ class AudioEffectEngine(private val persist: Boolean = true) {
         if (newSessionId == sessionId && equalizer != null) return
         releaseEffects()
         sessionId = newSessionId
-        equalizer = runCatching { Equalizer(0, newSessionId).apply { enabled = true } }.getOrNull()
-        bassBoost = runCatching { BassBoost(0, newSessionId) }.getOrNull()
-        virtualizer = runCatching { Virtualizer(0, newSessionId) }.getOrNull()
+        equalizer = runCatching { Equalizer(EFFECT_PRIORITY, newSessionId).apply { enabled = true } }.getOrNull()
+        bassBoost = runCatching { BassBoost(EFFECT_PRIORITY, newSessionId) }.getOrNull()
+        virtualizer = runCatching { Virtualizer(EFFECT_PRIORITY, newSessionId) }.getOrNull()
         loudness = runCatching { LoudnessEnhancer(newSessionId) }.getOrNull()
-        envReverb = runCatching { EnvironmentalReverb(0, newSessionId) }.getOrNull()
+        envReverb = runCatching { EnvironmentalReverb(EFFECT_PRIORITY, newSessionId) }.getOrNull()
         if (envReverb == null) {
-            presetReverb = runCatching { PresetReverb(0, newSessionId) }.getOrNull()
+            presetReverb = runCatching { PresetReverb(EFFECT_PRIORITY, newSessionId) }.getOrNull()
         }
         applyInternal(
             _state.value.copy(
@@ -142,6 +150,10 @@ class AudioEffectEngine(private val persist: Boolean = true) {
 
     fun setNormalizationEnabled(enabled: Boolean) {
         applyInternal(_state.value.copy(normalizationEnabled = enabled))
+    }
+
+    fun setBassMaxEnabled(enabled: Boolean) {
+        applyInternal(_state.value.copy(bassMaxEnabled = enabled))
     }
 
     // ---------- 自定义预设 ----------
@@ -260,6 +272,7 @@ class AudioEffectEngine(private val persist: Boolean = true) {
         }
         val profile = state.profile
         val on = state.enabled && profile.id != EffectPresets.OFF
+        bassMaxListener?.invoke(state.bassMaxEnabled)
 
         equalizer?.let { eq ->
             runCatching {
@@ -299,6 +312,16 @@ class AudioEffectEngine(private val persist: Boolean = true) {
         }
 
         applyReverb(on, profile.reverb)
+    }
+
+    companion object {
+        /**
+         * AudioEffect 优先级拉高：同一会话上与系统均衡器/其它 App 的同类效果
+         * 冲突时，高优先级者掌控参数，手机设置里的音效压不过来。
+         * （厂商输出混音层的全局音效不在会话内，任何 App 都关不掉；
+         * 重低音本体走 PCM DSP 在链尾塑形，不依赖这一层。）
+         */
+        const val EFFECT_PRIORITY = 1000
     }
 
     private fun applyReverb(on: Boolean, strength: Int) {

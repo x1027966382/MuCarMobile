@@ -168,6 +168,9 @@ object CrossfadeEngine {
     /** 次级播放器的 EQ 交接处理器，与 [PlayerHolder.eqProcessor] 配对（智能混音） */
     private var secondaryEq: EqHandoverProcessor? = null
 
+    /** 次级播放器的重低音拉满处理器，与主链尾配对，交接前后低频一致 */
+    private var secondaryBassMax: com.mucar.player.audio.BassMaxAudioProcessor? = null
+
     /** 智能混音：当前曲->下一首的对拍计划（分析完成才有；null=回退普通交叉） */
     @Volatile
     private var autoMixPlan: AutoMixPlan? = null
@@ -1502,6 +1505,9 @@ object CrossfadeEngine {
         val eq = EqHandoverProcessor()
         eq.snapToBypass()
         secondaryEq = eq
+        val bassMax = com.mucar.player.audio.BassMaxAudioProcessor()
+        bassMax.enabled = PlayerHolder.effects.state.value.bassMaxEnabled
+        secondaryBassMax = bassMax
         val renderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
                 context: Context,
@@ -1512,7 +1518,7 @@ object CrossfadeEngine {
                     .setEnableFloatOutput(floatOutput)
                     // float 输出会跳过用户处理器链；offload 也会整条绕过，两者都必须关
                     .setAudioOffloadSupportProvider(PlayerHolder.offloadDisabled)
-                    .setAudioProcessors(arrayOf(downsample, eq, gain))
+                    .setAudioProcessors(arrayOf(downsample, eq, gain, bassMax))
                     .build()
             }
         }.setEnableDecoderFallback(true)
@@ -1541,7 +1547,8 @@ object CrossfadeEngine {
         val src = PlayerHolder.effects.state.value
         // onEvents 很勤（每次状态变化都来），同一套参数只挂一次，
         // 反复下发会让系统效果器抖动。签名含完整 Profile，交接前后音色一致。
-        val sig = "${src.enabled}/${src.profile.signature()}"
+        val sig = "${src.enabled}/${src.bassMaxEnabled}/${src.profile.signature()}"
+        secondaryBassMax?.enabled = src.bassMaxEnabled
         if (sessionId == effectsSessionId && sig == effectsSignature) return
 
         // 次级引擎不落盘、不抢设备档案，只跟随主引擎

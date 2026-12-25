@@ -919,6 +919,8 @@ fun MainViewModel.setEffectCustom(
 
 fun MainViewModel.setEffectsEnabled(enabled: Boolean) = effects.setEnabled(enabled)
 
+fun MainViewModel.setBassMaxEnabled(enabled: Boolean) = effects.setBassMaxEnabled(enabled)
+
 fun MainViewModel.setNormalizationEnabled(enabled: Boolean) {
     effects.setNormalizationEnabled(enabled)
     currentSong.value?.let { applyNormalizationFor(it) }

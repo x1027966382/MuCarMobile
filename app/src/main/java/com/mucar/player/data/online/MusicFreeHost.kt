@@ -259,6 +259,8 @@ object MusicFreeHost {
         artist: String,
         quality: String,
         priority: Boolean = false,
+        durationMs: Long = 0L,
+        album: String? = null,
     ): PluginStore.FetchResult = withContext(Dispatchers.IO) {
         var item = itemJson
         val exactItem = item.isNotBlank()
@@ -277,16 +279,20 @@ object MusicFreeHost {
             val (hits, note) = searchWithNote(
                 meta, "$title $artist".trim(), priority = priority,
             )
-            val best = hits.firstOrNull {
-                OnlineStore.normalize(OnlineStore.cleanTitle(it.title, it.artist)) ==
-                    OnlineStore.normalize(OnlineStore.cleanTitle(title, artist))
-            } ?: hits.firstOrNull()
-                ?: return@withContext PluginStore.FetchResult(
-                    null,
-                    // 繁忙原样透传：上层重试且不计自动关闭
-                    if ("引擎繁忙" in note) "JS 引擎繁忙"
-                    else "MusicFree 插件自搜无结果",
-                )
+            // 严格匹配（1.4.36）：此前同名找不到就无条件取第一条，
+            // 翻唱/Live/DJ/伴奏甚至另一首歌都被播出来（货不对板）。
+            // 现在歌名+歌手+版本+时长打分，全不合格宁可失败换下一插件。
+            val best = SongMatch.pickBest(
+                hits, title, artist, durationMs, wantAlbum = album,
+                titleOf = { it.title }, artistOf = { it.artist },
+                durationOf = { it.durationMs }, albumOf = { it.album },
+            ) ?: return@withContext PluginStore.FetchResult(
+                null,
+                // 繁忙原样透传：上层重试且不计自动关闭；
+                // 无匹配是严格过滤结果，同样不计自动关闭（见 classify）
+                if ("引擎繁忙" in note) "JS 引擎繁忙"
+                else "MusicFree 插件自搜无匹配",
+            )
             item = best.itemJson
         }
         val itemObj = runCatching { JSONObject(item) }.getOrDefault(JSONObject())
@@ -323,10 +329,11 @@ object MusicFreeHost {
         album: String,
     ): PluginStore.FetchResult = withContext(Dispatchers.IO) {
         val (hits, note) = searchWithNote(meta, "$title $artist".trim())
-        val best = hits.firstOrNull {
-            OnlineStore.normalize(OnlineStore.cleanTitle(it.title, it.artist)) ==
-                OnlineStore.normalize(OnlineStore.cleanTitle(title, artist))
-        } ?: return@withContext PluginStore.FetchResult(
+        val best = SongMatch.pickBest(
+            hits, title, artist, wantAlbum = album,
+            titleOf = { it.title }, artistOf = { it.artist },
+            durationOf = { it.durationMs }, albumOf = { it.album },
+        ) ?: return@withContext PluginStore.FetchResult(
             null,
             if ("引擎繁忙" in note) "JS 引擎繁忙" else "MusicFree 插件自搜无匹配",
         )

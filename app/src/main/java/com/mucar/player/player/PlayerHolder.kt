@@ -44,6 +44,15 @@ object PlayerHolder {
      */
     val gainProcessor = GainAudioProcessor()
 
+    /** 重低音拉满 PCM 处理器（链尾，限幅兜底） */
+    val bassMaxProcessor = com.mucar.player.audio.BassMaxAudioProcessor()
+
+    init {
+        // 重低音拉满：引擎状态（含落盘恢复/设备档案切换）实时下发链尾处理器
+        bassMaxProcessor.enabled = effects.state.value.bassMaxEnabled
+        effects.bassMaxListener = { bassMaxProcessor.enabled = it }
+    }
+
     /** 智能混音 EQ 交接（低频先换/高频后换）；非混音时增益恒 1，严格直通 */
     val eqProcessor = EqHandoverProcessor()
 
@@ -162,7 +171,7 @@ object PlayerHolder {
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(floatOutput)
                     .setAudioOffloadSupportProvider(offloadDisabled)
-                    .setAudioProcessors(arrayOf(downsampleProcessor, convolutionProcessor, eqProcessor, gainProcessor))
+                    .setAudioProcessors(arrayOf(downsampleProcessor, convolutionProcessor, eqProcessor, gainProcessor, bassMaxProcessor))
                     .build()
             }
         }.setEnableDecoderFallback(true)

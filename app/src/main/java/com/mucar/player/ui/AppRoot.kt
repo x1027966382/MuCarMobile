@@ -1108,6 +1108,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                 },
                 onToggleEnabled = { vm.setEffectsEnabled(it) },
                 onToggleNormalization = { vm.setNormalizationEnabled(it) },
+                onToggleBassMax = { vm.setBassMaxEnabled(it) },
                 onSaveCustom = { vm.saveCustomEffect(it) },
                 onDeleteCustom = { vm.deleteCustomEffect(it) },
                 onImportJson = { vm.importEffectProfiles(it) },

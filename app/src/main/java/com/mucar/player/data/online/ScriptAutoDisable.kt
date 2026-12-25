@@ -61,6 +61,8 @@ object ScriptAutoDisable {
         "sslhandshake", "certpathvalidator",
         // JS 闸门繁忙是本机并发挤占，不是插件后端坏，绝不能计数误关
         "js 引擎繁忙", "js引擎繁忙",
+        // 自搜无匹配是宿主严格过滤（宁可失败不播错歌），插件本身正常，不计数
+        "自搜无匹配",
     )
 
     /** 纯函数：按失败原因文本分类。超时单独一类（调用方也可直接传 TIMEOUT）。 */

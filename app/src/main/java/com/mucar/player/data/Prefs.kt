@@ -500,6 +500,7 @@ object Prefs {
                 .put("presetId", state.presetId)
                 .put("enabled", state.enabled)
                 .put("normalizationEnabled", state.normalizationEnabled)
+                .put("bassMaxEnabled", state.bassMaxEnabled)
                 .put("profile", EffectProfileJson.encode(state.profile))
                 // 旧字段保留：回滚旧版本时设置不丢
                 .put("bass", state.bass)
@@ -534,6 +535,7 @@ object Prefs {
                 profile = profile,
                 enabled = json.optBoolean("enabled", true),
                 normalizationEnabled = json.optBoolean("normalizationEnabled", false),
+                bassMaxEnabled = json.optBoolean("bassMaxEnabled", false),
             )
         }.getOrNull()
     }
@@ -554,6 +556,7 @@ object Prefs {
                 .put("label", label)
                 .put("enabled", state.enabled)
                 .put("normalizationEnabled", state.normalizationEnabled)
+                .put("bassMaxEnabled", state.bassMaxEnabled)
                 .put("profile", EffectProfileJson.encode(state.profile)))
             sp.edit().putString("effectDevices", root.toString()).apply()
         }
@@ -570,6 +573,7 @@ object Prefs {
                 profile = profile,
                 enabled = obj.optBoolean("enabled", true),
                 normalizationEnabled = obj.optBoolean("normalizationEnabled", false),
+                bassMaxEnabled = obj.optBoolean("bassMaxEnabled", false),
                 deviceKey = key,
                 deviceLabel = obj.optString("label", ""),
             )

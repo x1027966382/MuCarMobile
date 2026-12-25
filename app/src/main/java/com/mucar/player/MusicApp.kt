@@ -36,6 +36,9 @@ class MusicApp : Application() {
 
     companion object {
         @Volatile private var app: Application? = null
+
+        /** Activity 是否在前台（MainActivity onStart/onStop 维护）：后台降轮询频率省电 */
+        @Volatile var foreground: Boolean = false
         fun ctx(): android.content.Context = app ?: error("MusicApp 未初始化")
     }
 }

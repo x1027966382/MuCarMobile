@@ -62,6 +62,8 @@ fun MainViewModel.loadSongs(force: Boolean = false) {
             repository.loadSongs().map { com.mucar.player.data.SongTagOverrides.apply(app, it) }
         }.getOrDefault(emptyList())
         _loading.value = false
+        // 播放器还在放（VM 重建接管时队列是元数据占位）：曲库到位后升级成真歌曲
+        syncPlaybackStateFromPlayer()
         // 曲库到位了才能把「上次播到哪儿」换成真正的歌曲
         restoreLastSessionIfPossible()
         refreshContinueSession()

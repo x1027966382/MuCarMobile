@@ -115,6 +115,16 @@ class GainAudioProcessor : BaseAudioProcessor() {
 
         val target = effectiveGain
         val out = replaceOutputBuffer(remaining)
+        // 直通快路径（1.4.30 省电）：增益恒 1 且已到位时原样拷贝，
+        // 不逐样本缩放。多数时间（无淡化、响度归一化未调增益）走这里，
+        // 音频线程少一轮全样本浮点运算。
+        if (target == 1f && appliedGain == 1f) {
+            out.put(inputBuffer)
+            out.flip()
+            statFrames.addAndGet((remaining / 2).toLong())
+            lastQueueAtMs = android.os.SystemClock.elapsedRealtime()
+            return
+        }
         // 输入/输出 buffer 均为 nativeOrder（Android 上是 little-endian）
         inputBuffer.order(ByteOrder.nativeOrder())
 

@@ -72,10 +72,8 @@ class ConvolutionAudioProcessor(
         inputBuffer.order(ByteOrder.nativeOrder())
         val t = taps
         if (!enabled || t == null) {
-            // 旁路：原样拷贝
-            val bytes = ByteArray(remaining)
-            inputBuffer.get(bytes)
-            out.put(bytes)
+            // 旁路：原样拷贝（不分配临时数组，1.4.30 省电）
+            out.put(inputBuffer)
             out.flip()
             return
         }

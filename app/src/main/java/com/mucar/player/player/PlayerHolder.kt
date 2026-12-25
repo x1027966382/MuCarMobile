@@ -177,9 +177,21 @@ object PlayerHolder {
             !com.mucar.player.data.Prefs.allowSimultaneousPlay,
         )
         exo.setHandleAudioBecomingNoisy(true)
-        exo.setWakeMode(C.WAKE_MODE_NETWORK)
+        // WakeLock 按曲目类型切（1.4.30 省电）：本地文件只需 WAKE_MODE_LOCAL
+        // （只防 CPU 睡眠），在线流才 WAKE_MODE_NETWORK（额外锁 WiFi，
+        // 耗电明显）。切歌时在下面监听里动态调整。
+        exo.setWakeMode(C.WAKE_MODE_LOCAL)
 
         exo.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                val scheme = mediaItem?.localConfiguration?.uri?.scheme?.lowercase()
+                val network = scheme == "http" || scheme == "https" ||
+                    scheme == "mumusic-online"
+                exo.setWakeMode(
+                    if (network) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL,
+                )
+            }
+
             override fun onEvents(player: Player, events: Player.Events) {
                 val sid = exo.audioSessionId
                 if (sid > 0) effects.attach(sid)

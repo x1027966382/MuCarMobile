@@ -458,6 +458,28 @@ object MusicFreeHost {
     }
 
     /**
+     * 闲置回收（1.4.30 省电）：关掉超过 [idleMs] 没被调用的常驻实例。
+     * 忙的跳过；下次调用 residentFor 懒重建，插件状态（axios defaults
+     * 等）重新注入，功能无损，只是首调多一次顶层求值。
+     */
+    fun evictIdleResidents(idleMs: Long = 5 * 60_000L) {
+        val now = System.currentTimeMillis()
+        synchronized(poolLock) {
+            var evicted = 0
+            for (r in residents.values.toList()) {
+                if (r.busy == 0 && now - r.lastUsedMs > idleMs) {
+                    residents.remove(r.id, r)
+                    retireLocked(r)
+                    evicted++
+                }
+            }
+            if (evicted > 0) {
+                AppLog.i(TAG, "常驻实例闲置回收 $evicted 个，剩余 ${residents.size}")
+            }
+        }
+    }
+
+    /**
      * 插件列表保存后同步常驻池：已删除/内容或变量变化的实例退役、
      * 源缓存清理；仅开关/优先级变化指纹不变，不动实例。
      */

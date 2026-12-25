@@ -90,6 +90,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     internal val _isPlaying = MutableStateFlow(false)
+    /** 会话恢复/接管单例播放器只做一次（须在 init 同步状态前声明，见 syncPlaybackStateFromPlayer） */
+    internal var restoredOnce = false
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
     /** 3.4.17：当前是否在线播放（http 直链）；在线时通知栏等走本地元数据 + http uri */
@@ -656,7 +658,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { player.setPlaybackSpeed(Prefs.playbackSpeedDefault) }
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                _isPlaying.value = isPlaying
+                // UI 判定含「已按播放正缓冲」，否则缓冲期首页误报暂停（见 SessionResume）
+                _isPlaying.value = com.mucar.player.data.SessionResume.isEffectivelyPlaying(
+                    isPlaying = isPlaying,
+                    playWhenReady = player.playWhenReady,
+                    endedOrIdle = player.playbackState == Player.STATE_ENDED ||
+                        player.playbackState == Player.STATE_IDLE,
+                )
                 // pauseAtEndOfMediaItems 在曲终暂停（不切歌）：待停时就此收尾
                 if (!isPlaying) handleSleepWaitPausedAtEnd()
                 // 睡眠定时默认：本次打开 App 首次出声时自动开启一次，
@@ -749,7 +757,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // 通知栏/耳机在后台按播放、或缓冲开始时，UI 状态也要跟上
+                _isPlaying.value = com.mucar.player.data.SessionResume.isEffectivelyPlaying(
+                    isPlaying = player.isPlaying,
+                    playWhenReady = playWhenReady,
+                    endedOrIdle = player.playbackState == Player.STATE_ENDED ||
+                        player.playbackState == Player.STATE_IDLE,
+                )
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
+                _isPlaying.value = com.mucar.player.data.SessionResume.isEffectivelyPlaying(
+                    isPlaying = player.isPlaying,
+                    playWhenReady = player.playWhenReady,
+                    endedOrIdle = playbackState == Player.STATE_ENDED ||
+                        playbackState == Player.STATE_IDLE,
+                )
                 _duration.value = player.duration.coerceAtLeast(0L)
                 if (playbackState == Player.STATE_ENDED) {
                     onScrobbleEnded()
@@ -787,6 +811,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         })
+
+        // VM 可能是退桌面被回收后新建的，而单例播放器还在放：立刻接管真实状态，
+        // 不能等监听器的下一次变化事件（见 syncPlaybackStateFromPlayer）。
+        syncPlaybackStateFromPlayer()
 
         // 诊断用：捕获音频管线内部事件（部分输出错误不会走 onPlayerError）
         player.addAnalyticsListener(object : androidx.media3.exoplayer.analytics.AnalyticsListener {
@@ -835,6 +863,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         viewModelScope.launch {
             var tick = 0
+            // 本轮间隔（毫秒）：前台播放 100ms 保进度/歌词跟手；后台或暂停
+            // 降频省电（1.4.30）。tick 仍按 100ms 为单位累计，下面的
+            // tick%N 家务节奏不变。
+            var loopIntervalMs = 100L
             while (isActive) {
                 // 进度 100ms 刷一次：歌词滚动和进度条才跟得上（以前 500ms 会慢半拍）
                 if (player.isPlaying) {
@@ -853,7 +885,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         pendingListenArtist = artist
                         pendingListenMs +=
-                            (100f * player.playbackParameters.speed).toLong()
+                            (loopIntervalMs * player.playbackParameters.speed).toLong()
                         if (tick % 300 == 0 && pendingListenMs > 0L) flushListening()
                     }
                 }
@@ -915,8 +947,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         runCatching { PlaybackService.ensureRunning(getApplication()) }
                     }
                 }
-                tick = (tick + 1) % 100_000
-                delay(100)
+                loopIntervalMs = when {
+                    MusicApp.foreground && player.isPlaying -> 100L
+                    MusicApp.foreground -> 250L
+                    _floatingLyrics.value -> 200L
+                    player.isPlaying -> 500L
+                    else -> 1_000L
+                }
+                tick = (tick + (loopIntervalMs / 100L).toInt().coerceAtLeast(1)) % 100_000
+                delay(loopIntervalMs)
             }
         }
     }
@@ -933,7 +972,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val subsonicServers: StateFlow<List<com.mucar.player.data.subsonic.SubsonicServer>> = _subsonicServers.asStateFlow()
     internal val _subsonicPageSize = MutableStateFlow(com.mucar.player.data.Prefs.subsonicPageSize)
     val subsonicPageSize: StateFlow<Int> = _subsonicPageSize.asStateFlow()
-    internal var restoredOnce = false
     internal var onlineJob: kotlinx.coroutines.Job? = null
     internal val _activeAccountId = MutableStateFlow(com.mucar.player.data.AccountStore.activeId)
     val activeAccountId: StateFlow<String> = _activeAccountId.asStateFlow()

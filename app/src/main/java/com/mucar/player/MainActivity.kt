@@ -75,6 +75,11 @@ class MainActivity : ComponentActivity() {
         if (nm?.areNotificationsEnabled() == false) openNotificationSettings()
     }
 
+    override fun onStop() {
+        MusicApp.foreground = false
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -83,6 +88,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        MusicApp.foreground = true
         // 回到前台：服务被回收过就拉起来，通知栏 / 锁屏 / 车机立刻恢复
         runCatching { vm.onAppForeground() }
     }

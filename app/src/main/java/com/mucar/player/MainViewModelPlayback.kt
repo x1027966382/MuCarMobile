@@ -188,9 +188,82 @@ fun MainViewModel.setRestoreLastSession(enabled: Boolean) {
  * 于是通知栏、锁屏两处一起变空。这里把服务重新拉起来，会话和通知随即恢复。
  */
 fun MainViewModel.onAppForeground() {
+    // 先把播放器真实状态同步回 UI 状态（见 syncPlaybackStateFromPlayer），
+    // 否则退桌面期间 Activity/VM 被回收重建后，首页会误报暂停。
+    syncPlaybackStateFromPlayer()
     if (player.mediaItemCount == 0) return
     SessionState.save(player, force = true)
+    refreshContinueSession()
     PlaybackService.ensureRunning(getApplication())
+}
+
+/**
+ * 把单例播放器（PlayerHolder）的真实状态同步回 ViewModel 的 UI 状态。
+ *
+ * 根因（1.4.29 修）：播放器是进程单例、靠前台服务在后台继续放；但退桌面后
+ * HyperOS 可能回收 Activity，连带 ViewModel 一起销毁。回前台时新建的 VM
+ * 队列为空、_isPlaying=false，监听器只能收到「之后」的变化事件，当前正在
+ * 播放这一事实永远补不回来——于是迷你条消失、首页「继续播放」卡冒出来
+ * 显示播放键，歌却明明在放。restoreLastSessionIfPossible 见播放器里有歌
+ * 就直接返回，也没做这次接管。
+ *
+ * 因此 VM 初始化、回前台、曲库到位三处都调用本函数对齐：播放/暂停、
+ * 队列（按 mediaId 从曲库/在线目录还原，曲库还没到位时先用 MediaItem
+ * 元数据占位，曲库到位后再升级成真歌曲）、下标、进度、随机/循环。
+ * 返回播放器里是否有歌。
+ */
+internal fun MainViewModel.syncPlaybackStateFromPlayer(): Boolean {
+    if (player.mediaItemCount == 0) return false
+    val idx = player.currentMediaItemIndex.coerceIn(0, player.mediaItemCount - 1)
+    val currentId = player.currentMediaItem?.mediaId?.toLongOrNull()
+    val queueCurrent = _queue.value.getOrNull(_index.value)
+    // 占位歌曲（元数据拼的、时长 0）若已能在曲库里找到真身，也要重建升级
+    val placeholders = _queue.value.filter { it.durationMs == 0L && it.path.isEmpty() }
+    val library by lazy {
+        (_rawSongs.value + _onlineSongs.value).distinctBy { it.id }.associateBy { it.id }
+    }
+    val needRebuild = _queue.value.size != player.mediaItemCount ||
+        queueCurrent?.id != currentId ||
+        placeholders.any { it.id in library }
+    if (needRebuild) {
+        _queue.value = (0 until player.mediaItemCount).map { i ->
+            val item = player.getMediaItemAt(i)
+            val id = item.mediaId.toLongOrNull()
+            library[id] ?: run {
+                val md = item.mediaMetadata
+                val artwork = md.artworkUri?.toString()
+                Song(
+                    id = id ?: -(i + 1).toLong(),
+                    uri = item.localConfiguration?.uri?.toString().orEmpty(),
+                    title = md.title?.toString()?.takeIf { it.isNotBlank() } ?: "未知歌曲",
+                    artist = md.artist?.toString().orEmpty(),
+                    album = md.albumTitle?.toString().orEmpty(),
+                    albumId = artwork?.substringAfterLast('/')?.toLongOrNull() ?: 0L,
+                    durationMs = if (i == idx) player.duration.coerceAtLeast(0L) else 0L,
+                    coverUrl = artwork?.takeIf { it.startsWith("http") },
+                )
+            }
+        }
+        record("接管单例播放器状态: 队列 ${_queue.value.size} 首，当前第 ${idx + 1} 首")
+    }
+    _index.value = idx
+    _isPlaying.value = com.mucar.player.data.SessionResume.isEffectivelyPlaying(
+        isPlaying = player.isPlaying,
+        playWhenReady = player.playWhenReady,
+        endedOrIdle = player.playbackState == Player.STATE_ENDED ||
+            player.playbackState == Player.STATE_IDLE,
+    )
+    _position.value = player.currentPosition.coerceAtLeast(0L)
+    _duration.value = player.duration.coerceAtLeast(0L)
+    _shuffle.value = player.shuffleModeEnabled
+    _repeat.value = player.repeatMode
+    // 占住当前 mediaId，避免接管后第一次元数据刷新被当成切歌重复计数
+    currentId?.let { lastTransitionMediaId = it.toString() }
+    _isOnlinePlay.value = _queue.value.getOrNull(idx)?.let {
+        com.mucar.player.data.online.OnlineTrack.isOnline(it)
+    } == true
+    restoredOnce = true
+    return true
 }
 
 

@@ -95,10 +95,15 @@ class PlaybackService : MediaLibraryService() {
     private var lastMissingRepostAt = 0L
 
     private val guardHandler = Handler(Looper.getMainLooper())
+    private var lastPluginEvictAt = 0L
+
     private val guardTick = object : Runnable {
         override fun run() {
             runCatching { guardOnce() }
-            guardHandler.postDelayed(this, 2000L)
+            // 自适应守护间隔（1.4.30 省电）：播放中 4s 查一次通知/会话；
+            // 暂停时通知不消失也无妨，15s 一次。原固定 2s 全天候空转。
+            val playing = PlayerHolder.playerOrNull?.isPlaying == true
+            guardHandler.postDelayed(this, if (playing) 4_000L else 15_000L)
         }
     }
 
@@ -205,7 +210,9 @@ class PlaybackService : MediaLibraryService() {
         lyricLoopJob?.cancel()
         lyricLoopJob = scope.launch {
             while (true) {
-                kotlinx.coroutines.delay(250L)
+                // 暂停时歌词行不变，1s 醒一次足够（1.4.30 省电）；播放中 250ms 保逐字进度
+                val playingNow = runCatching { session?.player?.isPlaying }.getOrNull() == true
+                kotlinx.coroutines.delay(if (playingNow) 250L else 1_000L)
                 val p = runCatching { session?.player }.getOrNull() ?: continue
                 if (p.mediaItemCount == 0) continue
                 // 三开关全关：清一次后直接跳过，不再每句 restore
@@ -257,6 +264,16 @@ class PlaybackService : MediaLibraryService() {
      * 会话没登记回来 → 登记；前台被摘 → 补；通知没了 → 重发。
      */
     private fun guardOnce() {
+        // 插件常驻实例闲置回收（1.4.30 省电）：每分钟扫一次，5 分钟没用
+        // 的 QuickJS 实例关掉释放内存/线程；下次用时懒重建（官方也是常驻，
+        // 但 24 个混淆插件实例全留着对内存和后台唤醒不友好）。
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        if (nowMs - lastPluginEvictAt > 60_000L) {
+            lastPluginEvictAt = nowMs
+            runCatching {
+                com.mucar.player.data.online.MusicFreeHost.evictIdleResidents()
+            }
+        }
         val player = PlayerHolder.playerOrNull ?: return
         if (player.mediaItemCount == 0) return
 

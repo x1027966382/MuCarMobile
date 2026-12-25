@@ -264,7 +264,7 @@ object CrossfadeEngine {
                 } catch (t: Throwable) {
                     AppLog.e(LOG_TAG, "轮询 tick 异常", t)
                 }
-                delay(POLL_MS)
+                delay(pollDelayMs())
             }
         }
         AppLog.i(
@@ -441,6 +441,22 @@ object CrossfadeEngine {
     }
 
     // ---------------- 轮询 ----------------
+
+    /**
+     * 自适应轮询间隔（1.4.30 省电）：衔接只发生在曲尾，离曲尾远/暂停时
+     * 没必要 80ms 空转主线程。曲尾 45s 内（分析窗+预载+淡化）保持 80ms
+     * 精度，自动切歌不卡顿的验收不受影响；暂停 500ms（恢复后最多晚半秒
+     * 察觉，曲尾衔接仍来得及）；播放中离曲尾远 400ms。
+     */
+    private fun pollDelayMs(): Long {
+        if (job?.isActive == true || isFading) return POLL_MS
+        val main = PlayerHolder.playerOrNull ?: return 1_000L
+        if (!main.isPlaying) return 500L
+        val dur = main.duration
+        if (dur <= 0L) return 400L
+        val remaining = dur - main.currentPosition
+        return if (remaining <= 45_000L) POLL_MS else 400L
+    }
 
     private fun tick() {
         if (emergencyHold) return

@@ -264,6 +264,7 @@ internal fun CatalogEntryRow(
                 entry.title,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -316,6 +317,7 @@ private fun TopListsTab(
                             group.title,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(
                                 start = 16.dp, top = 14.dp, bottom = 6.dp,
                             ),
@@ -389,6 +391,7 @@ private fun RecommendTab(
                                 group.title,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(
                                     start = 16.dp, top = 12.dp, bottom = 6.dp,
                                 ),
@@ -490,6 +493,7 @@ private fun CatalogSongRow(
                 result.title,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -872,6 +876,9 @@ fun DiscoverHomeCard(
                     "发现 · 插件榜单推荐",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
+                    // 必须显式给色：根 Surface 透明、默认内容色是黑，
+                    // 纯黑底上不给色就是黑字深底看不见（1.4.29 修）
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
                     if (hasPlugin) "榜单 / 推荐歌单 / 链接导入"
@@ -920,6 +927,7 @@ fun DiscoverHomeCard(
                         Text(
                             entry.title,
                             style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )

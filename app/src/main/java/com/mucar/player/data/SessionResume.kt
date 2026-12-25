@@ -51,6 +51,17 @@ object SessionResume {
     fun shouldShowContinue(hasResume: Boolean, isPlaying: Boolean): Boolean =
         hasResume && !isPlaying
 
+    /**
+     * UI 层「正在播放」判定：真出声，或已按下播放正缓冲（playWhenReady）。
+     * 只看 ExoPlayer.isPlaying 时，缓冲期 UI 会误报暂停（继续播放卡冒出来、
+     * 迷你条显示播放键）；播完/未准备时 playWhenReady 可能仍为 true，必须排除。
+     */
+    fun isEffectivelyPlaying(
+        isPlaying: Boolean,
+        playWhenReady: Boolean,
+        endedOrIdle: Boolean,
+    ): Boolean = isPlaying || (playWhenReady && !endedOrIdle)
+
     private const val LEGACY_TRUNCATED_QUEUE = 600
 }
 

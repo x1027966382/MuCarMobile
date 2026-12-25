@@ -24,10 +24,12 @@ import java.util.concurrent.atomic.AtomicLong
  * CrossfadeEngine 的 setAudioOffloadSupportProvider）。
  *
  * ## 增益平滑
- * 目标 gain 由主线程每 16ms 更新一次，音频线程按 buffer 读取。每个 buffer 内从上一个
- * buffer 的实际增益线性过渡到目标值，既消除阶跃造成的咔哒声，又能在块尾精确到位。
- * gain 是 @Volatile；appliedGain 只在音频线程写（snapTo / onConfigure 的重置发生在
- * 播放启动前，Float 赋值原子，无可见性风险）。
+ * 淡化 gain 由主线程每 16ms 更新，块内线性过渡、块尾到位（交接要跟手）。
+ * 响度 baseGain 不能这么干：未缓存曲先以 1f 播放、后台分析几秒后才下发增益
+ * （常见 -4~-8dB），块内到位等于几十毫秒内音量骤降，听感就是「播几秒突然变小」。
+ * 所以 baseGain 单独按 [BaseGainSlew] 限速（dB/秒）在多个 buffer 间渐变到目标，
+ * 分析完成只是开始缓慢靠拢，不再突变。切歌/seek 的 flush 仍直接对齐目标
+ * （新曲从正确音量起播，不从上一首的增益慢慢爬）。
  */
 @UnstableApi
 class GainAudioProcessor : BaseAudioProcessor() {
@@ -63,15 +65,21 @@ class GainAudioProcessor : BaseAudioProcessor() {
     var lastQueueAtMs: Long = 0L
         private set
 
-    /** 音频线程私有：上一帧实际应用的增益 */
-    private var appliedGain = 1f
+    /** 音频线程私有：上一帧实际应用的淡化增益 */
+    private var appliedFadeGain = 1f
 
+    /** 音频线程私有：上一帧实际应用的响度基础增益（限速渐变中） */
+    private var appliedBaseGain = 1f
+
+    private var sampleRate = 0
+    private var channelCount = 0
     private var encoding = C.ENCODING_INVALID
 
     /** 立即生效（静音 / 复位 / 启动前调用），跳过块内平滑 */
     fun snapTo(value: Float) {
         gain = value.coerceIn(0f, 1f)
-        appliedGain = effectiveGain
+        appliedFadeGain = gain
+        appliedBaseGain = baseGain
     }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -79,8 +87,11 @@ class GainAudioProcessor : BaseAudioProcessor() {
         lastConfig = inputAudioFormat.sampleRate.toString() + "Hz " +
             inputAudioFormat.channelCount + "ch " + encodingName(encoding)
         statConfigured.incrementAndGet()
+        sampleRate = inputAudioFormat.sampleRate
+        channelCount = inputAudioFormat.channelCount
         // 新格式开始时就对齐到当前目标，避免配置后第一帧沿用旧增益。
-        appliedGain = effectiveGain
+        appliedFadeGain = gain
+        appliedBaseGain = baseGain
         // 必须返回「新对象」：isActive() 判定的是
         // pendingOutputAudioFormat != AudioFormat.NOT_SET，返回同值新对象才会被
         // 判定为活跃；值保持不变表示只改数据、不改音频格式。
@@ -93,12 +104,15 @@ class GainAudioProcessor : BaseAudioProcessor() {
 
     override fun onFlush() {
         // seek / 换轨会触发 flush。这里必须同步到当前目标，不能回到 1f，
-        // 否则静音中的次级会漏出约一个 buffer 的声音。
-        appliedGain = effectiveGain
+        // 否则静音中的次级会漏出约一个 buffer 的声音。响度增益也直接对齐：
+        // 新曲/新位置从目标音量起播，限速渐变只用于曲中分析完成那一次下发。
+        appliedFadeGain = gain
+        appliedBaseGain = baseGain
     }
 
     override fun onReset() {
-        appliedGain = effectiveGain
+        appliedFadeGain = gain
+        appliedBaseGain = baseGain
         encoding = C.ENCODING_INVALID
         lastConfig = "未配置"
         statFrames.set(0)
@@ -113,12 +127,13 @@ class GainAudioProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining <= 0) return
 
-        val target = effectiveGain
+        val fadeTarget = gain
+        val baseTarget = baseGain
         val out = replaceOutputBuffer(remaining)
         // 直通快路径（1.4.30 省电）：增益恒 1 且已到位时原样拷贝，
         // 不逐样本缩放。多数时间（无淡化、响度归一化未调增益）走这里，
         // 音频线程少一轮全样本浮点运算。
-        if (target == 1f && appliedGain == 1f) {
+        if (fadeTarget == 1f && baseTarget == 1f && appliedFadeGain == 1f && appliedBaseGain == 1f) {
             out.put(inputBuffer)
             out.flip()
             statFrames.addAndGet((remaining / 2).toLong())
@@ -145,12 +160,19 @@ class GainAudioProcessor : BaseAudioProcessor() {
         }
 
         val samples = remaining / bytesPerSample
-        val startGain = appliedGain
-        val delta = target - startGain
+        // 本块时长决定响度增益最多能走多少 dB；淡化增益仍块内到位。
+        val frames = if (channelCount > 0) samples / channelCount else samples
+        val bufferSeconds = if (sampleRate > 0) frames.toDouble() / sampleRate else 0.0
+        val startFade = appliedFadeGain
+        val startBase = appliedBaseGain
+        val endBase = BaseGainSlew.advance(startBase, baseTarget, bufferSeconds)
+        val fadeDelta = fadeTarget - startFade
+        val baseDelta = endBase - startBase
         val denom = if (samples > 1) (samples - 1).toFloat() else 1f
 
         for (i in 0 until samples) {
-            val g = if (samples > 1) startGain + delta * (i.toFloat() / denom) else target
+            val t = if (samples > 1) i.toFloat() / denom else 1f
+            val g = ((startFade + fadeDelta * t) * (startBase + baseDelta * t)).coerceIn(0f, 2.5f)
             when (encoding) {
                 C.ENCODING_PCM_8BIT -> {
                     val v = inputBuffer.get().toInt() and 0xFF
@@ -186,7 +208,8 @@ class GainAudioProcessor : BaseAudioProcessor() {
         // 尾部不足一个样本的字节原样带走（正常链路不会出现，保险起见）
         val tail = remaining - samples * bytesPerSample
         for (i in 0 until tail) out.put(inputBuffer.get())
-        appliedGain = target
+        appliedFadeGain = fadeTarget
+        appliedBaseGain = endBase
         out.flip()
         statFrames.addAndGet(samples.toLong())
         lastQueueAtMs = android.os.SystemClock.elapsedRealtime()
@@ -202,5 +225,27 @@ class GainAudioProcessor : BaseAudioProcessor() {
         C.ENCODING_PCM_24BIT_BIG_ENDIAN -> "24bit-be(直通)"
         C.ENCODING_PCM_32BIT_BIG_ENDIAN -> "32bit-be(直通)"
         else -> "enc=$e(直通)"
+    }
+}
+
+/**
+ * 响度基础增益限速渐变（纯逻辑，可单测）：在 dB 域按固定速率靠拢目标。
+ * 2dB/秒：-6dB 的分析结果约 3 秒平滑到位，听不出台阶；
+ * 淡化增益不走这里，交接仍块内到位。
+ */
+object BaseGainSlew {
+    const val MAX_DB_PER_SECOND = 2.0
+
+    fun advance(current: Float, target: Float, bufferSeconds: Double): Float {
+        if (current == target || bufferSeconds <= 0.0) return if (bufferSeconds <= 0.0) current else target
+        val curDb = 20.0 * kotlin.math.log10(current.coerceAtLeast(1e-4f).toDouble())
+        val tgtDb = 20.0 * kotlin.math.log10(target.coerceAtLeast(1e-4f).toDouble())
+        val maxStep = MAX_DB_PER_SECOND * bufferSeconds
+        val nextDb = when {
+            tgtDb > curDb + maxStep -> curDb + maxStep
+            tgtDb < curDb - maxStep -> curDb - maxStep
+            else -> tgtDb
+        }
+        return Math.pow(10.0, nextDb / 20.0).toFloat()
     }
 }

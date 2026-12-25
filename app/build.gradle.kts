@@ -15,8 +15,8 @@ android {
         applicationId = "com.mucar.player.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = 56
-        versionName = "1.4.31"
+        versionCode = 59
+        versionName = "1.4.34"
     }
 
     // 固定签名：密钥文件由 CI 从 ci-keystore.p12.b64（加密的 PKCS12，可公开）

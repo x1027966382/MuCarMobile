@@ -56,6 +56,7 @@ import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -279,6 +280,9 @@ internal fun PluginsSection(cardColor: Color) {
     var busy by remember { mutableStateOf(false) }
     val importScope = rememberCoroutineScope()
     // 逐插件测试：同一时间只测一个，结果按插件 id 存
+    var selecting by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
     var testingScriptId by remember { mutableStateOf<String?>(null) }
     var scriptTestResults by remember {
         mutableStateOf<Map<String, List<com.mucar.player.data.online.OnlineSearch.SourceStatus>>>(emptyMap())
@@ -360,6 +364,24 @@ internal fun PluginsSection(cardColor: Color) {
         scripts = next
         com.mucar.player.data.Prefs.pluginEnabled = true
         enabled = true
+    }
+
+    /** 删除插件（单个/批量共用）：save 同步退役常驻实例并清源缓存，
+     *  另清 Cookie jar 与自动关闭失败计数，测试结果一并移除。 */
+    fun deletePlugins(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val next = scripts.filterNot { it.id in ids }
+            .mapIndexed { i, m -> m.copy(priority = i) }
+        scripts = next
+        com.mucar.player.data.online.PluginStore.save(next)
+        ids.forEach { id ->
+            com.mucar.player.data.online.PluginStore.clearCookies(id)
+            com.mucar.player.data.online.ScriptAutoDisableStore.clearStreak(id)
+        }
+        scriptTestResults = scriptTestResults - ids
+        if (testingScriptId in ids) testingScriptId = null
+        selectedIds = emptySet()
+        selecting = false
     }
 
     fun displayNameOf(uri: android.net.Uri): String {
@@ -493,6 +515,32 @@ internal fun PluginsSection(cardColor: Color) {
         }
     }
 
+    if (confirmBatchDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmBatchDelete = false },
+            title = { Text("批量删除插件") },
+            text = {
+                Text(
+                    "确定删除所选 ${selectedIds.size} 个插件？删除后需重新导入，" +
+                        "其常驻实例与播放源缓存会一并清理。",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmBatchDelete = false
+                    deletePlugins(selectedIds)
+                }) {
+                    Text("删除", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBatchDelete = false }) {
+                    Text("取消")
+                }
+            },
+        )
+    }
+
     SectionHeader("插件")
 
     SettingsCard(cardColor = cardColor) {
@@ -508,12 +556,80 @@ internal fun PluginsSection(cardColor: Color) {
         )
         Divider()
 
+        if (scripts.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (selecting) {
+                    TextButton(onClick = {
+                        selectedIds = if (selectedIds.size == scripts.size) {
+                            emptySet()
+                        } else {
+                            scripts.map { it.id }.toSet()
+                        }
+                    }) {
+                        Text(
+                            if (selectedIds.size == scripts.size) "取消全选"
+                            else "全选（${scripts.size}）",
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = {
+                        selecting = false
+                        selectedIds = emptySet()
+                    }) { Text("取消") }
+                    TextButton(
+                        enabled = selectedIds.isNotEmpty(),
+                        onClick = { confirmBatchDelete = true },
+                    ) {
+                        Text(
+                            "删除所选（${selectedIds.size}）",
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { selecting = true }) {
+                        Text("批量删除")
+                    }
+                }
+            }
+            Divider()
+        }
+
         scripts.forEachIndexed { index, meta ->
             Row(
                 modifier = Modifier.fillMaxWidth()
+                    .then(
+                        if (selecting) {
+                            Modifier.clickable {
+                                selectedIds = if (meta.id in selectedIds) {
+                                    selectedIds - meta.id
+                                } else {
+                                    selectedIds + meta.id
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (selecting) {
+                    Checkbox(
+                        checked = meta.id in selectedIds,
+                        onCheckedChange = { on ->
+                            selectedIds = if (on) {
+                                selectedIds + meta.id
+                            } else {
+                                selectedIds - meta.id
+                            }
+                        },
+                    )
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         "${index + 1}. " + meta.name + if (meta.version.isNotBlank()) " · ${meta.version}" else "",
@@ -575,6 +691,7 @@ internal fun PluginsSection(cardColor: Color) {
                         }
                     }
                 }
+                if (!selecting) {
                 IconButton(enabled = index > 0, onClick = {
                     val next = scripts.toMutableList()
                     val p = next.removeAt(index)
@@ -611,11 +728,7 @@ internal fun PluginsSection(cardColor: Color) {
                 ) {
                     Icon(Icons.Rounded.Science, contentDescription = "测试插件", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                IconButton(onClick = {
-                    val next = scripts.filterNot { it.id == meta.id }
-                    scripts = next
-                    com.mucar.player.data.online.PluginStore.save(next)
-                }) {
+                IconButton(onClick = { deletePlugins(setOf(meta.id)) }) {
                     Icon(Icons.Rounded.Delete, contentDescription = "删除插件", tint = MaterialTheme.colorScheme.error)
                 }
                 // 插件整体开关：手动开启恢复自动关闭的平台并清失败计数
@@ -637,10 +750,11 @@ internal fun PluginsSection(cardColor: Color) {
                         com.mucar.player.data.online.PluginStore.save(next)
                     },
                 )
+                }
             }
             // 平台开关：每个声明平台独立开关；连续解析失败达阈值自动关闭并标注，
             // 手动重新开启清该平台失败计数
-            if (meta.supported && meta.sources.isNotEmpty()) {
+            if (!selecting && meta.supported && meta.sources.isNotEmpty()) {
                 Column(
                     modifier = Modifier.fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp),

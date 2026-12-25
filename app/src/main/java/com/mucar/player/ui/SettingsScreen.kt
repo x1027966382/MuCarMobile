@@ -61,6 +61,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     initialPage: SettingsPage? = null,
     initialPageTick: Int = 0,
+    resetTick: Int = 0,
 ) {
     // 栈以逗号拼接的页面名保存；sanitize 清掉旧版本已删除的页面名。
     var stackNames by rememberSaveable {
@@ -72,17 +73,26 @@ fun SettingsScreen(
     val updateStack: (List<String>) -> Unit = {
         stackNames = SettingsNav.sanitize(it).joinToString(",")
     }
-    // 首页「下载管理」等外部直达：tick 变化时跳到目标页（带自然返回栈）
+    // 外部直达页（首页下载管理等）：返回直接回进入处，不经设置中间页。
+    // handled tick 跨重组保存，避免离开设置再回来时旧 tick 再次触发跳页。
+    var directPageName by rememberSaveable { mutableStateOf<String?>(null) }
+    var handledInitialTick by rememberSaveable { mutableStateOf(0) }
+    var handledResetTick by rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(initialPageTick) {
-        if (initialPageTick > 0 && initialPage != null) {
-            var next = SettingsNav.initial()
-            if (initialPage == SettingsPage.Downloads) {
-                next = SettingsNav.push(next, SettingsPage.Network)
-            }
-            if (initialPage == SettingsPage.Plugins) {
-                next = SettingsNav.push(next, SettingsPage.Library)
-            }
-            updateStack(SettingsNav.push(next, initialPage))
+        if (initialPageTick > 0 && initialPage != null &&
+            initialPageTick != handledInitialTick
+        ) {
+            handledInitialTick = initialPageTick
+            directPageName = initialPage.name
+            updateStack(SettingsNav.push(SettingsNav.initial(), initialPage))
+        }
+    }
+    // 普通入口（底栏/曲库/播放页）每次从设置根页开始，不残留上次深层页
+    LaunchedEffect(resetTick) {
+        if (resetTick > 0 && resetTick != handledResetTick) {
+            handledResetTick = resetTick
+            directPageName = null
+            updateStack(SettingsNav.initial())
         }
     }
     val page = SettingsNav.current(stack)
@@ -101,6 +111,7 @@ fun SettingsScreen(
 
     // 搜索跳转：MusicFree 插件先经媒体库入栈，返回路径才自然。
     val navigateToEntry: (SettingsSearch.Entry) -> Unit = { entry ->
+        directPageName = null
         highlightAnchor = entry.anchor
         searchQuery = ""
         var next = stack
@@ -120,8 +131,15 @@ fun SettingsScreen(
         }
     }
 
+    val isDirectPage = directPageName != null &&
+        SettingsNav.current(stack).name == directPageName
     BackHandler(enabled = SettingsNav.canPop(stack)) {
-        updateStack(SettingsNav.pop(stack))
+        if (isDirectPage) {
+            directPageName = null
+            onBack()
+        } else {
+            updateStack(SettingsNav.pop(stack))
+        }
     }
 
     CompositionLocalProvider(LocalSettingsHighlight provides highlightAnchor) {
@@ -139,10 +157,14 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = {
-                    if (SettingsNav.canPop(stack)) {
-                        updateStack(SettingsNav.pop(stack))
-                    } else {
-                        onBack()
+                    when {
+                        isDirectPage -> {
+                            directPageName = null
+                            onBack()
+                        }
+                        SettingsNav.canPop(stack) ->
+                            updateStack(SettingsNav.pop(stack))
+                        else -> onBack()
                     }
                 }) {
                     Icon(Icons.Rounded.ArrowBack, contentDescription = "返回")

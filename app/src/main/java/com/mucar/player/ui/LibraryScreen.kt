@@ -1,5 +1,6 @@
 package com.mucar.player.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -165,6 +166,27 @@ fun LibraryScreen(
             artistFilter = artistRequest.first
             albumFilter = null
             folderFilter = null
+        }
+    }
+    // 系统返回先退曲库内层级（歌单详情/文件夹/筛选），不直接退出 App
+    BackHandler(
+        enabled = openPlaylist != null || folderBrowsePath != null ||
+            albumFilter != null || artistFilter != null || folderFilter != null,
+    ) {
+        when {
+            openPlaylist != null -> openPlaylist = null
+            folderBrowsePath != null -> {
+                val root = com.mucar.player.data.FolderBrowse
+                    .rootDir(songs.filter { it.path.startsWith("/") }.map { it.path })
+                folderBrowsePath = if (folderBrowsePath == root) null
+                else com.mucar.player.data.FolderBrowse.parentOf(folderBrowsePath!!)
+                    .takeIf { it == root || it.startsWith("$root/") }
+            }
+            else -> {
+                albumFilter = null
+                artistFilter = null
+                folderFilter = null
+            }
         }
     }
     var sortMenuOpen by remember { mutableStateOf(false) }

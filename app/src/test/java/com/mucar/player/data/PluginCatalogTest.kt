@@ -142,4 +142,23 @@ class PluginCatalogTest {
         )
         assertEquals(1, wrapped.size)
     }
+
+    @Test
+    fun legacyAliasActionsFromContent() {
+        // hebijunge 等插件只导出官方旧名，存量 actions 新旧名都没有
+        val legacy = meta.copy(
+            id = "legacy1", sha256 = "s1",
+            content = "module.exports={importMusicSheet:async()=>[]," +
+                "getMusicSheetInfo:async()=>({})," +
+                "getRecommendSheetTags:async()=>({})," +
+                "getRecommendSheetsByTag:async()=>({})}",
+            actions = listOf("search", "musicUrl"),
+        )
+        assertTrue(PluginCatalog.hasAction(legacy, "importPlaylist"))
+        assertTrue(PluginCatalog.hasAction(legacy, "getPlaylistInfo"))
+        assertTrue(PluginCatalog.hasAction(legacy, "getRecommendPlaylistTags"))
+        assertTrue(PluginCatalog.hasAction(legacy, "getRecommendPlaylistsByTag"))
+        assertFalse(PluginCatalog.hasAction(meta, "importPlaylist"))
+        assertTrue(PluginCatalog.hasAction(legacy, "search"))
+    }
 }

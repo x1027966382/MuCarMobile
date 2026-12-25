@@ -330,6 +330,11 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     // 播放页可从首页/曲库/搜索展开，返回目标单独记；mainTab 只记首页/曲库，
     // 否则搜索页把 mainTab 覆盖成 Search 后，系统返回会回到搜索页自己、退不出去
     var playerReturn by remember { mutableStateOf(Route.Home) }
+    // 搜索/发现可从多个 tab 进入，返回目标单独记（从哪进回哪）
+    var searchReturn by remember { mutableStateOf(Route.Home) }
+    var discoverReturn by remember { mutableStateOf(Route.Home) }
+    // 设置普通入口（底栏/曲库/播放页）每次重置到设置根页；直达入口走 initialPage
+    var settingsResetTick by remember { mutableIntStateOf(0) }
     var showQueue by remember { mutableStateOf(false) }
     var detailSong by remember { mutableStateOf<com.mucar.player.data.Song?>(null) }
     // Navidrome 浏览器：服务器 id + 层级 path + 当前条目 + 加载态
@@ -475,10 +480,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
             Route.Effects -> route = effectsReturn
             Route.Search -> {
                 dockCollapsed = false
-                route = if (mainTab == Route.Library) Route.Library else Route.Home
+                route = searchReturn
             }
             Route.Player -> route = playerReturn
-            Route.Discover -> route = Route.Home
+            Route.Discover -> route = discoverReturn
             Route.SubsonicBrowse -> {
                 val parent = subParentPathOf(sbBrowsePath)
                 sbBrowseReqId += 1 // 让正在飞行的 browse 回调失效
@@ -598,12 +603,14 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                             },
                             onOpenDiscover = { entry ->
                                 discoverInitialEntry = entry
+                                discoverReturn = Route.Home
                                 route = Route.Discover
                             },
                             onImportFavoritePlaylist = {
                                 discoverInitialEntry = null
                                 discoverInitialTab = 2
                                 discoverInitialTabTick++
+                                discoverReturn = Route.Home
                                 route = Route.Discover
                             },
                             onOpenDownloads = {
@@ -628,7 +635,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                         Route.Search -> SearchScreen(
                             onBack = {
                                 dockCollapsed = false
-                                route = if (mainTab == Route.Library) Route.Library else Route.Home
+                                route = searchReturn
                             },
                             query = query,
                             onQueryChange = { query = it },
@@ -648,6 +655,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                             onSearchNavidrome = { q, done -> vm.searchNavidromeAll(q, done) },
                             onOpenCatalogEntry = { entry ->
                                 discoverInitialEntry = entry
+                                discoverReturn = Route.Search
                                 route = Route.Discover
                             },
                             searchHistory = searchHistory,
@@ -690,6 +698,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 },
                                 onOpenSettings = {
                                     overlayReturn = route
+                                    settingsResetTick++
                                     route = Route.Settings
                                 },
                                 onToggleFavOnly = { vm.setFavOnly(!favOnly) },
@@ -817,9 +826,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                             },
                             initialPage = settingsInitialPage,
                             initialPageTick = settingsInitialPageTick,
+                            resetTick = settingsResetTick,
                         )
                         Route.Discover -> DiscoverScreen(
-                            onBack = { route = Route.Home },
+                            onBack = { route = discoverReturn },
                             initialTab = discoverInitialTab,
                             initialTabTick = discoverInitialTabTick,
                             initialEntry = discoverInitialEntry,
@@ -964,7 +974,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                         }
                         SearchGlassButton(
                             selected = route == Route.Search,
-                            onSearch = { route = Route.Search },
+                            onSearch = {
+                                if (route != Route.Search) searchReturn = route
+                                route = Route.Search
+                            },
                         )
                     }
                 } else {
@@ -988,15 +1001,27 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                         AppBottomBar(
                             current = route,
                             onHome = { mainTab = Route.Home; route = Route.Home },
-                            onSearch = { route = Route.Search },
+                            onSearch = {
+                                if (route != Route.Search) searchReturn = route
+                                route = Route.Search
+                            },
                             onLibrary = { mainTab = Route.Library; route = Route.Library },
-                            onDiscover = { mainTab = Route.Discover; route = Route.Discover },
+                            onDiscover = {
+                                mainTab = Route.Discover
+                                discoverReturn = Route.Home
+                                route = Route.Discover
+                            },
                             onSettings = {
-                                overlayReturn = when (route) {
-                                    Route.Home, Route.Library, Route.Search, Route.Discover -> route
-                                    else -> mainTab
+                                // 已在设置页再点设置：不覆盖返回目标、不重置栈
+                                if (route != Route.Settings) {
+                                    overlayReturn = when (route) {
+                                        Route.Home, Route.Library, Route.Search,
+                                        Route.Discover, Route.SubsonicBrowse -> route
+                                        else -> mainTab
+                                    }
+                                    settingsResetTick++
+                                    route = Route.Settings
                                 }
-                                route = Route.Settings
                             },
                         )
                     }
@@ -1062,6 +1087,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                 onDismissMatch = { vm.dismissOnlineMatch() },
                 onOpenOnlineSettings = {
                     overlayReturn = Route.Player
+                    settingsResetTick++
                     route = Route.Settings
                 },
                 commentsUi = commentsUi,

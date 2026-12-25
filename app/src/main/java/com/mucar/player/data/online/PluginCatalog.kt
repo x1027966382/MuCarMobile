@@ -63,11 +63,36 @@ object PluginCatalog {
         val isEnd: Boolean = true,
     )
 
+    /**
+     * 官方旧名别名（新名 -> 旧名）：hebijunge 等插件只导出旧名，
+     * 宿主 bootstrap 调用时回退旧名（见 MusicFreeHost）。
+     */
+    private val ACTION_ALIASES = mapOf(
+        "importPlaylist" to "importMusicSheet",
+        "getPlaylistInfo" to "getMusicSheetInfo",
+        "getRecommendPlaylistTags" to "getRecommendSheetTags",
+        "getRecommendPlaylistsByTag" to "getRecommendSheetsByTag",
+    )
+
+    // 存量插件 actions 是别名支持前导入时记录的，新旧名都不在里面；
+    // 导出键名在插件源码里是字面量（混淆也不改导出键），按内容
+    // 兜底识别，免得用户重导入全部插件。结果按 id+sha 缓存。
+    private val aliasScanCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    internal fun hasAction(meta: PluginStore.Meta, action: String): Boolean {
+        if (action in meta.actions) return true
+        val alias = ACTION_ALIASES[action] ?: return false
+        val key = meta.id + "|" + meta.sha256 + "|" + action
+        return aliasScanCache.getOrPut(key) {
+            alias in meta.content || action in meta.content
+        }
+    }
+
     /** 启用且声明了 [action] 的插件（按优先级）。 */
     fun pluginsWith(action: String): List<PluginStore.Meta> =
         if (!com.mucar.player.data.Prefs.pluginEnabled) emptyList()
         else PluginStore.usablePlugins().filter {
-            action in it.actions &&
+            hasAction(it, action) &&
                 it.sources.any { key -> key !in it.disabledPlatforms }
         }
 

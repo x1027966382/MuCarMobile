@@ -846,7 +846,7 @@ private fun ImportTab(
                 } else if (!canPlaylist) {
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "当前插件没有声明 importPlaylist 歌单导入能力，" +
+                        "当前插件没有歌单导入能力，" +
                             "请导入支持歌单导入的 MusicFree 插件。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

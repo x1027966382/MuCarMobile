@@ -1444,6 +1444,21 @@ object MusicFreeHost {
   };
   globalThis.__mfModule={ exports:{} };
 
+  // 官方旧名别名：hebijunge 等插件只导出旧名（importMusicSheet 等），
+  // 官方宿主新旧都认；只认新名会误判「没有插件能解析歌单」，
+  // 推荐歌单/歌单详情同理。meta 上报新名，call 时回退旧名。
+  var __mfAliases={
+    importPlaylist:'importMusicSheet',
+    getPlaylistInfo:'getMusicSheetInfo',
+    getRecommendPlaylistTags:'getRecommendSheetTags',
+    getRecommendPlaylistsByTag:'getRecommendSheetsByTag'
+  };
+  function __mfFn(p,method){
+    if(typeof p[method]==='function') return p[method];
+    var alias=__mfAliases[method];
+    return alias&&typeof p[alias]==='function'?p[alias]:null;
+  }
+
   globalThis.__mfMeta=async function(){
     var p=globalThis.__mfModule.exports||{};
     if(p && !p.platform && p.default) p=p.default;
@@ -1451,7 +1466,7 @@ object MusicFreeHost {
       'getArtistWorks','getPlaylistInfo','getTopLists','getTopListDetail',
       'getRecommendPlaylistTags','getRecommendPlaylistsByTag','getMusicComments',
       'importMusicItem','importPlaylist']
-      .filter(function(m){ return typeof p[m]==='function'; });
+      .filter(function(m){ return !!__mfFn(p,m); });
     var uv=[];
     if(Array.isArray(p.userVariables)) uv=p.userVariables.map(function(v){
       return typeof v==='string'?{key:v,name:'',hint:''}:
@@ -1467,10 +1482,11 @@ object MusicFreeHost {
     if(method==='__mfMeta') return await globalThis.__mfMeta();
     var p=globalThis.__mfModule.exports||{};
     if(p && !p.platform && p.default) p=p.default;
-    if(typeof p[method]!=='function')
+    var fn=__mfFn(p,method);
+    if(!fn)
       throw new Error('插件未实现方法: '+method);
     var args=JSON.parse(argsJson||'[]');
-    var r=await p[method].apply(p,args);
+    var r=await fn.apply(p,args);
     return r===undefined?'null':JSON.stringify(r);
   };
 })();

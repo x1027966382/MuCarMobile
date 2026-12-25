@@ -281,8 +281,8 @@ fun SongDetailSheet(
                         },
                     )
                 }
-                if (!net.lyricSource.isNullOrBlank()) DetailRow("歌词来源", net.lyricSource)
-                if (!net.metaSource.isNullOrBlank()) DetailRow("封面来源", net.metaSource)
+                net.lyricSource?.takeIf { it.isNotBlank() }?.let { DetailRow("歌词来源", it) }
+                net.metaSource?.takeIf { it.isNotBlank() }?.let { DetailRow("封面来源", it) }
                 if (net.checkedAt > 0L) {
                     DetailRow(
                         "匹配时间",

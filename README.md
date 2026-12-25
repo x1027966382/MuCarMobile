@@ -4,8 +4,8 @@
 支持蓝牙耳机与手环控制，带音效面板，按小米 15 适配。
 （原名 MuCarMobile，1.4.4 起更名为 MuMusic；包名与签名不变，可覆盖升级。）
 
-当前版本：**1.4.39**（versionCode 64）。
-1.4.39 拆模块（功能不变）：单模块拆为 :core（模型/AppLog/纯逻辑）← :audio（DSP/音效/响度/节拍）← :data（曲库/Prefs/歌词/Subsonic/MusicFree 插件宿主）← :player（Media3 服务/混音/通知/小部件）← :app（UI+ViewModel），包名不变；循环依赖解开（音效落盘改 EffectStore 接口由 app 注入、主 Activity Intent 按类名、应用上下文下沉 core）。本地提交未推送，CI/真机未验。
+当前版本：**1.4.40**（versionCode 65）。
+1.4.39 拆模块（功能不变）：单模块拆为 :core（模型/AppLog/纯逻辑）← :audio（DSP/音效/响度/节拍）← :data（曲库/Prefs/歌词/Subsonic/MusicFree 插件宿主）← :player（Media3 服务/混音/通知/小部件）← :app（UI+ViewModel），包名不变；循环依赖解开（音效落盘改 EffectStore 接口由 app 注入、主 Activity Intent 按类名、应用上下文下沉 core）。已推送 main 自动构建，真机未验。
 1.4.38 修播放几秒后声音突然变小：响度均衡未缓存曲先以原音量播放、后台分析完成下发增益（常见 -4~-8dB）时此前在一个音频块内（几十毫秒）到位，听感骤降；现响度基础增益单独按 2dB/秒限速渐变（-6dB 约 3 秒平滑到位），淡化/交接增益仍块内跟手，切歌/seek 仍直接对齐目标音量。
 1.4.37 修 1.4.36 构建失败：AppRoot 缺 setBassMaxEnabled 扩展导入。
 1.4.36 修在线解析货不对板：兜底自搜此前同名取第一条、无同名无条件取搜索第一条，翻唱/Live/DJ/伴奏版甚至另一首歌都会播出来；现新增严格匹配（歌名+歌手+版本标记+时长打分，任一硬伤拒绝，宁可失败换下一插件），歌词/封面自搜与聚合分组同规则（版本标记进分组 key）。用用户订阅 QQ 插件真实复现：「葡萄成熟时」首条为 Live 专辑版、「晴天」混演唱会版与 116 秒残版，现均跳过选录音室版。自搜无匹配不计插件自动关闭。
@@ -42,17 +42,19 @@
 
 ## 架构
 
-单模块 `:app`，Kotlin + Compose，依赖克制（无 Retrofit/Room，网络与持久化手写）。
+Kotlin + Compose，依赖克制（无 Retrofit/Room，网络与持久化手写）。
+1.4.39 起拆为 4 个库模块 + `:app`，依赖单向、包名不变（`com.mucar.player`）：
 
 ```
-app/src/main/java/com/mucar/player/
-├── MainViewModel*.kt   # 状态与业务（按域拆分：Library/Playback/Lyrics/Online/Subsonic）
-├── ui/                 # Compose 界面
-├── data/               # 曲库与持久化，online/ 为四平台补全与 MusicFree 插件宿主/目录
-├── player/             # 播放服务与 crossfade 引擎
-├── audio/              # 音效处理器
-└── widget/             # 桌面小部件
+:core    # 模型（Song 等）、AppLog/日志脱敏/崩溃报告、拼音/歌单排序/播放模式纯逻辑、AppContext
+:audio   # DSP/音效/响度/节拍分析（依赖 :core + Media3）
+:data    # 曲库与持久化（Prefs/歌词/Subsonic），data/online/ 为四平台补全与 MusicFree 插件宿主/目录（依赖 :core + :audio，quickjs 只在此模块）
+:player  # Media3 播放服务、crossfade 引擎、通知、桌面小部件（依赖 :core + :audio + :data）
+:app     # Compose 界面（ui/）、MainViewModel*（状态与业务，按域拆分：Library/Playback/Lyrics/Online/Subsonic）、悬浮歌词
 ```
+
+各模块源码在 `<模块>/src/main/java/com/mucar/player/` 下，单测随模块走
+（core/audio/data/player/app 各有 `src/test`）。
 
 工具链：AGP 9.1.1、Kotlin 2.2.10、compile/target SDK 37、minSdk 26、Gradle 9.3.1。
 

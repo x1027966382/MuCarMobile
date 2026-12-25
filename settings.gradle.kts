@@ -21,4 +21,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "MuMusic"
-include(":app")
+include(":app", ":core", ":audio", ":data", ":player")

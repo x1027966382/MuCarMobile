@@ -15,7 +15,25 @@ class MusicApp : Application() {
         AppLog.init(this)
         CrashReporter.logLastExit(this)
         app = this
+        AppContext.init(this)
         Prefs.init(this)
+        // :audio 音效落盘注入（audio 不反向依赖 data/Prefs）
+        com.mucar.player.audio.AudioEffectEngine.store =
+            object : com.mucar.player.audio.EffectStore {
+                override fun loadEffect() = Prefs.loadEffect()
+                override fun saveEffect(state: com.mucar.player.audio.EffectState) =
+                    Prefs.saveEffect(state)
+                override fun loadCustomEffectProfiles() = Prefs.loadCustomEffectProfiles()
+                override fun saveCustomEffectProfiles(
+                    profiles: List<com.mucar.player.audio.EffectProfile>,
+                ) = Prefs.saveCustomEffectProfiles(profiles)
+                override fun loadDeviceEffect(key: String) = Prefs.loadDeviceEffect(key)
+                override fun saveDeviceEffect(
+                    key: String,
+                    label: String,
+                    state: com.mucar.player.audio.EffectState,
+                ) = Prefs.saveDeviceEffect(key, label, state)
+            }
         PlaylistStore.init(this)
         AccountStore.init(this)
         // 插件启动自动更新（设置页开关，默认关）：延迟数秒避开启动

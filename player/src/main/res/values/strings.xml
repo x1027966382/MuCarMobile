@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_desc">播放控制小组件</string>
+    <string name="notif_channel_name">正在播放</string>
+    <string name="notif_channel_desc">显示当前播放的歌曲，可在通知栏和锁屏上控制</string>
+    <string name="notif_play">播放</string>
+    <string name="notif_pause">暂停</string>
+    <string name="notif_prev">上一首</string>
+    <string name="notif_next">下一首</string>
+</resources>

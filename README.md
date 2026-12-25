@@ -1,6 +1,6 @@
 # MuMusic
 
-安卓手机本地音乐播放器，以本地曲库为主，联网可选补全歌词/封面，不联网也能完整播放。原名 MuCarMobile，包名与签名不变，可覆盖升级。
+面向 Android 的本地音乐播放器，基于 Kotlin、Jetpack Compose 与 Media3 构建。以本地曲库为核心，离线可完整播放；联网时可选补全歌词与封面，并通过用户导入的 MusicFree 插件、Navidrome/Subsonic 扩展在线与自建媒体库能力。原名 MuCarMobile，包名与签名保持不变，支持覆盖升级。
 
 当前版本：**1.4.40**（versionCode 65），版本线 1.4.x。开发日志见 [docs/DEVLOG.md](docs/DEVLOG.md)。
 

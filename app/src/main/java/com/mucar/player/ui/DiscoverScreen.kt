@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import com.mucar.player.data.Song
 import com.mucar.player.data.online.OnlineSearch
 import com.mucar.player.data.online.OnlineTrackRef
+import com.mucar.player.data.online.PlaylistImportLink
 import com.mucar.player.data.online.PluginCatalog
 import com.mucar.player.data.online.PluginStore
 import com.mucar.player.ui.hig.GlassStyle.glassCard
@@ -73,6 +75,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun DiscoverScreen(
     onBack: () -> Unit,
+    initialTab: Int = 0,
+    initialTabTick: Int = 0,
     initialEntry: PluginCatalog.Entry? = null,
     onConsumeInitial: () -> Unit = {},
     favorites: Set<Long> = emptySet(),
@@ -84,6 +88,13 @@ fun DiscoverScreen(
     var tab by remember { mutableIntStateOf(0) } // 0 榜单 1 推荐歌单 2 导入
     var detailEntry by remember { mutableStateOf<PluginCatalog.Entry?>(null) }
 
+    // 首页「导入收藏歌单」直达链接导入 tab（tick 变化才跳，不抢用户手动切 tab）
+    LaunchedEffect(initialTabTick) {
+        if (initialTabTick > 0) {
+            tab = initialTab.coerceIn(0, 2)
+            detailEntry = null
+        }
+    }
     LaunchedEffect(initialEntry) {
         if (initialEntry != null) {
             detailEntry = initialEntry
@@ -717,14 +728,16 @@ private fun ImportTab(
     onSavePlaylist: (String, List<OnlineSearch.Result>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val ctx = LocalContext.current
-    var url by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var songs by remember { mutableStateOf<List<OnlineSearch.Result>>(emptyList()) }
     var note by remember { mutableStateOf("") }
+    var importedPlatform by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
     val canMusic = remember { PluginCatalog.pluginsWith("importMusicItem").isNotEmpty() }
     val canPlaylist = remember { PluginCatalog.pluginsWith("importPlaylist").isNotEmpty() }
+    val recognized = remember(text) { PlaylistImportLink.recognize(text) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -733,59 +746,108 @@ private fun ImportTab(
         item {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Text(
-                    "粘贴分享链接，由插件解析成歌曲/歌单（importMusicItem / importPlaylist）",
+                    "导入收藏歌单",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "在 QQ音乐 / 网易云 / 酷狗 / 酷我 / 哔哩哔哩 / 汽水等平台" +
+                        "打开收藏歌单，点分享复制链接，把整段分享文本粘贴到这里。" +
+                        "自动识别平台，由对应 MusicFree 插件解析，保存为本地歌单。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    placeholder = { Text("https://…") },
-                    singleLine = true,
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = { Text("粘贴分享链接或整段分享文本…") },
+                    minLines = 3,
+                    maxLines = 5,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (text.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (recognized != null) {
+                            "已识别：${recognized.platformLabel} · ${recognized.url}"
+                        } else {
+                            "还没有识别到链接，请确认粘贴的是分享链接/分享文本"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (recognized != null) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
                 Row {
                     Button(
-                        enabled = !busy && url.isNotBlank() && canMusic,
-                        onClick = {
-                            busy = true; note = ""
-                            scope.launch {
-                                val r = runCatching {
-                                    PluginCatalog.importMusic(url)
-                                }.getOrNull()
-                                songs = listOfNotNull(r)
-                                note = if (r == null) {
-                                    "没有插件能解析这个链接（单曲）"
-                                } else ""
-                                busy = false
-                            }
-                        },
-                    ) { Text("导入单曲") }
-                    Spacer(Modifier.width(8.dp))
-                    Button(
-                        enabled = !busy && url.isNotBlank() && canPlaylist,
+                        enabled = !busy && recognized != null && canPlaylist,
                         onClick = {
                             busy = true; note = ""
                             scope.launch {
                                 val list = runCatching {
-                                    PluginCatalog.importPlaylist(url)
+                                    PluginCatalog.importPlaylist(text)
                                 }.getOrDefault(emptyList())
                                 songs = list
+                                importedPlatform = recognized?.platformLabel ?: ""
                                 note = if (list.isEmpty()) {
-                                    "没有插件能解析这个链接（歌单）"
-                                } else ""
+                                    "没有插件能解析这个歌单链接。确认歌单是公开/可分享的，" +
+                                        "且已导入对应平台的 MusicFree 插件后重试。"
+                                } else {
+                                    "已解析 ${list.size} 首，点「保存为歌单」导入为本地歌单。"
+                                }
                                 busy = false
                             }
                         },
-                    ) { Text("导入歌单") }
+                    ) { Text("导入收藏歌单") }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        enabled = !busy,
+                        onClick = {
+                            clipboard.getText()?.text?.takeIf { it.isNotBlank() }
+                                ?.let { text = it }
+                        },
+                    ) { Text("粘贴") }
                 }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    enabled = !busy && recognized != null && canMusic,
+                    onClick = {
+                        busy = true; note = ""
+                        scope.launch {
+                            val r = runCatching {
+                                PluginCatalog.importMusic(text)
+                            }.getOrNull()
+                            songs = listOfNotNull(r)
+                            importedPlatform = recognized?.platformLabel ?: ""
+                            note = if (r == null) {
+                                "没有插件能解析这个链接（单曲）"
+                            } else ""
+                            busy = false
+                        }
+                    },
+                ) { Text("导入单曲") }
                 if (!canMusic && !canPlaylist) {
                     Spacer(Modifier.height(10.dp))
                     Text(
                         "还没有声明链接导入能力的 MusicFree 插件。" +
                             "到 设置 → 媒体库 → 插件 导入插件后再来。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else if (!canPlaylist) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "当前插件没有声明 importPlaylist 歌单导入能力，" +
+                            "请导入支持歌单导入的 MusicFree 插件。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -799,7 +861,11 @@ private fun ImportTab(
                     Text(
                         note,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                        color = if (songs.isEmpty()) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
                 }
                 if (songs.isNotEmpty()) {
@@ -815,7 +881,17 @@ private fun ImportTab(
                             Text("播放全部（${songs.size}）")
                         }
                         Spacer(Modifier.width(8.dp))
-                        SavePlaylistButton("导入歌单", songs, onSavePlaylist)
+                        SavePlaylistButton(
+                            if (importedPlatform.isNotBlank() &&
+                                importedPlatform != "未知平台"
+                            ) {
+                                "${importedPlatform}收藏歌单"
+                            } else {
+                                "导入歌单"
+                            },
+                            songs,
+                            onSavePlaylist,
+                        )
                     }
                 }
             }

@@ -424,22 +424,43 @@ object PluginCatalog {
         JSONArray().put(itemArg(itemJson)).put(page),
     )?.let { parseComments(meta, it) } ?: CommentPage()
 
-    /** 导入单曲：依次试声明 importMusicItem 的插件，首个成功返回。 */
-    suspend fun importMusic(url: String): OnlineSearch.Result? {
-        for (meta in pluginsWith("importMusicItem")) {
-            val text = call(meta, "importMusicItem", JSONArray().put(url.trim()))
+    /**
+     * 导入候选插件排序：先按分享链接识别平台，对应平台插件优先，
+     * 其余插件随后兜底（聚合插件常能跨平台解析）。
+     */
+    private fun importCandidates(
+        action: String,
+        recognized: PlaylistImportLink.Recognized?,
+    ): List<PluginStore.Meta> =
+        pluginsWith(action).sortedByDescending { meta ->
+            PlaylistImportLink.pluginScore(
+                meta.name, meta.sources, recognized?.pluginKeywords ?: emptyList(),
+            )
+        }
+
+    /** 导入单曲：分享文本先抽链接/识别平台，再依次试插件，首个成功返回。 */
+    suspend fun importMusic(text: String): OnlineSearch.Result? {
+        val recognized = PlaylistImportLink.recognize(text)
+        val url = recognized?.url ?: text.trim()
+        for (meta in importCandidates("importMusicItem", recognized)) {
+            val raw = call(meta, "importMusicItem", JSONArray().put(url))
                 ?: continue
-            parseImportedMusic(meta, text)?.let { return it }
+            parseImportedMusic(meta, raw)?.let { return it }
         }
         return null
     }
 
-    /** 导入歌单：依次试声明 importPlaylist 的插件，首个非空返回。 */
-    suspend fun importPlaylist(url: String): List<OnlineSearch.Result> {
-        for (meta in pluginsWith("importPlaylist")) {
-            val text = call(meta, "importPlaylist", JSONArray().put(url.trim()))
+    /**
+     * 导入收藏歌单：粘贴各平台分享链接/整段分享文本，抽链接并识别平台，
+     * 对应平台插件优先调用 importPlaylist，首个非空返回。
+     */
+    suspend fun importPlaylist(text: String): List<OnlineSearch.Result> {
+        val recognized = PlaylistImportLink.recognize(text)
+        val url = recognized?.url ?: text.trim()
+        for (meta in importCandidates("importPlaylist", recognized)) {
+            val raw = call(meta, "importPlaylist", JSONArray().put(url))
                 ?: continue
-            val songs = parseImportedPlaylist(meta, text)
+            val songs = parseImportedPlaylist(meta, raw)
             if (songs.isNotEmpty()) return songs
         }
         return emptyList()

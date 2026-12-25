@@ -42,6 +42,8 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -164,6 +166,8 @@ fun HomeScreen(
     subsonicServers: List<com.mucar.player.data.subsonic.SubsonicServer> = emptyList(),
     onOpenSubsonic: (Long) -> Unit = { _ -> },
     onOpenDiscover: (com.mucar.player.data.online.PluginCatalog.Entry?) -> Unit = {},
+    onImportFavoritePlaylist: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
     favorites: Set<Long> = emptySet(),
     onPlayNext: (Song) -> Unit = {},
     onToggleFavorite: (Song) -> Unit = {},
@@ -198,10 +202,14 @@ fun HomeScreen(
     val blocks: List<HomeBlock> = buildList {
         add(HomeBlock.Fixed("greeting"))
         when {
-            !hasPermission -> add(HomeBlock.Fixed("permission"))
+            !hasPermission -> {
+                add(HomeBlock.Fixed("permission"))
+                add(HomeBlock.Fixed("quickActions"))
+            }
             loading && !hasSongs -> add(HomeBlock.Fixed("skeleton"))
             !hasSongs -> {
                 add(HomeBlock.Fixed("empty"))
+                add(HomeBlock.Fixed("quickActions"))
                 add(HomeBlock.Fixed("discover"))
             }
             else -> {
@@ -209,6 +217,7 @@ fun HomeScreen(
                     add(HomeBlock.Fixed("continue"))
                 }
                 add(HomeBlock.Fixed("categories"))
+                add(HomeBlock.Fixed("quickActions"))
                 add(HomeBlock.Fixed("discover"))
                 if (subsonicServers.isNotEmpty()) add(HomeBlock.Fixed("subsonic"))
                 add(HomeBlock.Fixed("edit"))
@@ -291,6 +300,13 @@ fun HomeScreen(
                             SubsonicHomeCard(
                                 servers = subsonicServers,
                                 onClick = { onOpenSubsonic(it) },
+                            )
+                        }
+                        "quickActions" -> Column {
+                            Spacer(Modifier.height(16.dp))
+                            HomeQuickActions(
+                                onImportFavoritePlaylist = onImportFavoritePlaylist,
+                                onOpenDownloads = onOpenDownloads,
                             )
                         }
                         "discover" -> Column {
@@ -969,6 +985,73 @@ private fun StatItem(label: String, value: String, accent: Color, modifier: Modi
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+/**
+ * 首页独立可见双入口：导入各平台收藏歌单 / 下载管理。
+ * 不藏菜单、不依赖曲库有歌，空库与未授权时也显示。
+ */
+@Composable
+private fun HomeQuickActions(
+    onImportFavoritePlaylist: () -> Unit,
+    onOpenDownloads: () -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        HomeQuickActionCard(
+            icon = Icons.Rounded.PlaylistAdd,
+            title = "导入收藏歌单",
+            subtitle = "QQ/网易/酷狗等分享链接",
+            onClick = onImportFavoritePlaylist,
+            modifier = Modifier.weight(1f),
+        )
+        HomeQuickActionCard(
+            icon = Icons.Rounded.CloudDownload,
+            title = "下载管理",
+            subtitle = "队列 / 暂停 / 已下载",
+            onClick = onOpenDownloads,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun HomeQuickActionCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .glassCard(shape = RoundedCornerShape(Dimens.RadiusLarge))
+            .clip(RoundedCornerShape(Dimens.RadiusLarge))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+    ) {
+        Icon(
+            icon,
+            contentDescription = title,
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(26.dp),
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

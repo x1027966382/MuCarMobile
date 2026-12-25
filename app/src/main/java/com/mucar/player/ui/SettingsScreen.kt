@@ -59,6 +59,8 @@ fun SettingsScreen(
     events: SettingsEvents,
     onOpenEffects: () -> Unit,
     onBack: () -> Unit,
+    initialPage: SettingsPage? = null,
+    initialPageTick: Int = 0,
 ) {
     // 栈以逗号拼接的页面名保存；sanitize 清掉旧版本已删除的页面名。
     var stackNames by rememberSaveable {
@@ -69,6 +71,19 @@ fun SettingsScreen(
     )
     val updateStack: (List<String>) -> Unit = {
         stackNames = SettingsNav.sanitize(it).joinToString(",")
+    }
+    // 首页「下载管理」等外部直达：tick 变化时跳到目标页（带自然返回栈）
+    LaunchedEffect(initialPageTick) {
+        if (initialPageTick > 0 && initialPage != null) {
+            var next = SettingsNav.initial()
+            if (initialPage == SettingsPage.Downloads) {
+                next = SettingsNav.push(next, SettingsPage.Network)
+            }
+            if (initialPage == SettingsPage.Plugins) {
+                next = SettingsNav.push(next, SettingsPage.Library)
+            }
+            updateStack(SettingsNav.push(next, initialPage))
+        }
     }
     val page = SettingsNav.current(stack)
     val card = MaterialTheme.colorScheme.surface

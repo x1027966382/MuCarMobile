@@ -301,6 +301,10 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     var discoverInitialEntry by remember {
         mutableStateOf<com.mucar.player.data.online.PluginCatalog.Entry?>(null)
     }
+    var discoverInitialTab by remember { mutableIntStateOf(0) }
+    var discoverInitialTabTick by remember { mutableIntStateOf(0) }
+    var settingsInitialPage by remember { mutableStateOf<SettingsPage?>(null) }
+    var settingsInitialPageTick by remember { mutableIntStateOf(0) }
     // iOS 26+：滚动时标签栏收起，迷你条与搜索合并成一行；回滚/到顶展开
     var dockCollapsed by remember { mutableStateOf(false) }
     val dockScrollConnection = remember {
@@ -596,6 +600,18 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 discoverInitialEntry = entry
                                 route = Route.Discover
                             },
+                            onImportFavoritePlaylist = {
+                                discoverInitialEntry = null
+                                discoverInitialTab = 2
+                                discoverInitialTabTick++
+                                route = Route.Discover
+                            },
+                            onOpenDownloads = {
+                                overlayReturn = Route.Home
+                                settingsInitialPage = SettingsPage.Downloads
+                                settingsInitialPageTick++
+                                route = Route.Settings
+                            },
                             favorites = favorites,
                             onPlayNext = { song -> vm.playNext(song) },
                             onToggleFavorite = { song -> vm.toggleFavorite(song) },
@@ -799,9 +815,13 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                     mainTab = overlayReturn
                                 }
                             },
+                            initialPage = settingsInitialPage,
+                            initialPageTick = settingsInitialPageTick,
                         )
                         Route.Discover -> DiscoverScreen(
                             onBack = { route = Route.Home },
+                            initialTab = discoverInitialTab,
+                            initialTabTick = discoverInitialTabTick,
                             initialEntry = discoverInitialEntry,
                             onConsumeInitial = { discoverInitialEntry = null },
                             favorites = favorites,

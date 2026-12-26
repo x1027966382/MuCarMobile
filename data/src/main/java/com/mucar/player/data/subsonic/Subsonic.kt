@@ -2,6 +2,7 @@ package com.mucar.player.data.subsonic
 
 import com.mucar.player.data.AppLog
 import com.mucar.player.data.Prefs
+import com.mucar.player.data.SecretBox
 import com.mucar.player.data.Song
 import org.json.JSONArray
 import org.json.JSONObject
@@ -72,6 +73,11 @@ data class SubsonicServer(
         val token = md5(password + salt)
         return "u=${enc(username)}&t=$token&s=$salt&v=$API_VERSION&c=$CLIENT_NAME&f=json"
     }
+
+    /** 密码绝不进日志：toString 只露非敏感字段。 */
+    override fun toString(): String =
+        "SubsonicServer(id=$id, name=$name, baseUrl=$baseUrl, username=$username, " +
+            "enabled=$enabled, lossless=$lossless)"
 }
 
 /** 浏览条目：artist / album / song / allartists（入口） */
@@ -102,37 +108,90 @@ data class SubsonicBrowsePage(
     val error: String,
 )
 
+/**
+ * 服务器列表的落盘序列化（纯逻辑，加解密注入，可单测）。
+ *
+ * 密码只以 [SecretBox] 密文存 `passwordEnc` 字段，`password` 明文字段不再写入；
+ * 读到旧版明文 `password` 时照常可用，并标记 [Decoded.hasLegacyPlaintext]，
+ * 由 [SubsonicStore.load] 立即回写一次完成迁移、明文消失。
+ * 备份导出不带任何密码字段（见 BackupCore），恢复出的 `password:""` 在此读为空密码。
+ */
+internal object SubsonicServerJson {
+
+    data class Decoded(
+        val servers: List<SubsonicServer>,
+        /** 任一服务器仍带旧明文 password 字段（非空），需要回写迁移。 */
+        val hasLegacyPlaintext: Boolean,
+    )
+
+    /**
+     * 序列化；任一非空密码加密失败（encrypt 返回空串）时返回 null，
+     * 调用方不得落盘——宁可保留旧数据，也不能把密码抹掉或退回明文。
+     */
+    fun encode(
+        list: List<SubsonicServer>,
+        encrypt: (String) -> String,
+    ): String? {
+        val arr = JSONArray()
+        for (s in list) {
+            val enc = encrypt(s.password)
+            if (s.password.isNotEmpty() && enc.isEmpty()) return null
+            arr.put(JSONObject().apply {
+                put("id", s.id); put("name", s.name); put("baseUrl", s.baseUrl)
+                put("username", s.username); put("passwordEnc", enc)
+                put("enabled", s.enabled); put("lossless", s.lossless)
+            })
+        }
+        return arr.toString()
+    }
+
+    fun decode(raw: String, decrypt: (String) -> String): Decoded {
+        val arr = JSONArray(raw)
+        var legacy = false
+        val servers = (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            val plain = o.optString("password")
+            if (plain.isNotEmpty()) legacy = true
+            // 密文优先；密文解不出（密钥丢失等）时退回旧明文，避免无谓丢密码
+            val password = decrypt(o.optString("passwordEnc")).ifEmpty { plain }
+            SubsonicServer(
+                id = o.getLong("id"),
+                name = o.getString("name"),
+                baseUrl = o.getString("baseUrl"),
+                username = o.optString("username"),
+                password = password,
+                enabled = o.optBoolean("enabled", true),
+                lossless = o.optBoolean("lossless", true),
+            )
+        }
+        return Decoded(servers, legacy)
+    }
+}
+
 object SubsonicStore {
     private const val PREF = "subsonic_servers"
 
     fun load(): List<SubsonicServer> {
         val raw = Prefs.rawString(PREF) ?: return emptyList()
-        return runCatching {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).map { i ->
-                val o = arr.getJSONObject(i)
-                SubsonicServer(
-                    id = o.getLong("id"),
-                    name = o.getString("name"),
-                    baseUrl = o.getString("baseUrl"),
-                    username = o.optString("username"),
-                    password = o.optString("password"),
-                    enabled = o.optBoolean("enabled", true),
-                    lossless = o.optBoolean("lossless", true),
-                )
-            }
-        }.getOrDefault(emptyList())
+        val decoded = runCatching {
+            SubsonicServerJson.decode(raw, SecretBox::decrypt)
+        }.getOrNull() ?: return emptyList()
+        if (decoded.hasLegacyPlaintext) {
+            // 一次性迁移回写：save 不回调 load，无递归；迁移成功后明文消失，
+            // 后续 load 不再回写。加密失败时 save 拒绝落盘（保留旧明文待下次重试，
+            // 每次 load 只多一次廉价的加密尝试，不写盘）。
+            save(decoded.servers)
+        }
+        return decoded.servers
     }
 
     fun save(list: List<SubsonicServer>) {
-        val arr = JSONArray()
-        for (s in list) {
-            arr.put(JSONObject().apply {
-                put("id", s.id); put("name", s.name); put("baseUrl", s.baseUrl)
-                put("username", s.username); put("password", s.password); put("enabled", s.enabled); put("lossless", s.lossless)
-            })
+        val encoded = SubsonicServerJson.encode(list, SecretBox::encrypt)
+        if (encoded == null) {
+            AppLog.w(TAG, "服务器密码加密失败，未落盘（保留原数据）")
+            return
         }
-        Prefs.setRawString(PREF, arr.toString())
+        Prefs.setRawString(PREF, encoded)
     }
 
     fun upsert(server: SubsonicServer) {

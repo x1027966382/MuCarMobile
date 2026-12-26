@@ -124,6 +124,9 @@ internal fun SettingsLyricsSection(state: SettingsState, events: SettingsEvents)
             }
         }
         Divider()
+        ToggleRow("显示歌词译文", "在线歌词带译文时（网易云/QQ/插件），原文下方小字显示译文",
+            state.showLyricTranslation, anchor = "lyrics.translation", onChange = events.onShowLyricTranslation)
+        Divider()
         ToggleRow(
             title = "悬浮歌词",
             subtitle = "在桌面/其他应用上方显示当前歌词，形态与样式在下方调",

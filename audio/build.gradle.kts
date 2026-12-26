@@ -1,5 +1,5 @@
 plugins {
-    id("com.android.library")
+    alias(libs.plugins.android.library)
 }
 
 android {
@@ -24,8 +24,8 @@ android {
 
 dependencies {
     api(project(":core"))
-    api("androidx.media3:media3-exoplayer:1.5.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
+    api(libs.androidx.media3.exoplayer)
+    implementation(libs.kotlinx.coroutines.android)
+    testImplementation(libs.junit)
+    testImplementation(libs.org.json)
 }

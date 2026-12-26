@@ -282,16 +282,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _weeklyReport.asStateFlow()
 
     /** 待落盘的实际听歌时长（ms）与其歌手；只在主线程 ticker/回调里改。 */
-    internal var pendingListenMs = 0L
-    internal var pendingListenArtist = ""
 
     /** 把累计的实际听歌时长写入日志并刷新周报；无累计时只刷新周报（跨周/切档案）。 */
     internal fun flushListening() {
-        val ms = pendingListenMs
-        val artist = pendingListenArtist
-        pendingListenMs = 0L
-        _weeklyReport.value =
-            com.mucar.player.data.ListeningStore.record(artist, ms)
+        com.mucar.player.player.PlayStatsTracker.flush()
+        _weeklyReport.value = com.mucar.player.data.ListeningStore.report()
+        _playCounts.value = PlaylistStore.loadCounts()
+        _recentIds.value = PlaylistStore.loadRecent()
+        _playHistory.value = PlaylistStore.loadHistory()
     }
 
     /** 首页天气开关 / 睡眠定时默认 / 倍速默认（设置页） */
@@ -443,6 +441,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---------- 系统播放界面歌词 ----------
+
+    internal val _showLyricTranslation = MutableStateFlow(Prefs.showLyricTranslation)
+    val showLyricTranslation: StateFlow<Boolean> = _showLyricTranslation.asStateFlow()
+
+    fun setShowLyricTranslation(enabled: Boolean) {
+        Prefs.showLyricTranslation = enabled
+        _showLyricTranslation.value = enabled
+    }
 
     internal val _lyricInNotification = MutableStateFlow(Prefs.lyricInNotification)
     val lyricInNotification: StateFlow<Boolean> = _lyricInNotification.asStateFlow()
@@ -652,6 +658,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _lyrics.collect { com.mucar.player.player.LyricHolder.lyrics = it }
         }
         viewModelScope.launch {
+            com.mucar.player.player.PlayStatsTracker.revision.collect {
+                _playCounts.value = PlaylistStore.loadCounts()
+                _recentIds.value = PlaylistStore.loadRecent()
+                _playHistory.value = PlaylistStore.loadHistory()
+                _weeklyReport.value = com.mucar.player.data.ListeningStore.report()
+            }
+        }
+        viewModelScope.launch {
             _lyricOffset.collect { com.mucar.player.player.LyricHolder.offsetMs = it }
         }
         // 倍速默认值（设置 · 播放）：启动即应用，默认 1.0x 与旧行为一致。
@@ -744,14 +758,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (deferMs > 0) delay(deferMs)
                     if (lastTransitionMediaId != id) return@launch // 期间又切走了，作废
                     song?.let { loadCurrentArtwork(it) }
-                    song?.let {
-                        _playCounts.value = PlaylistStore.bumpCount(it.id)
-                        _recentIds.value = PlaylistStore.pushRecent(it.id)
-                        _playHistory.value = PlaylistStore.pushHistory(
-                            it.id, System.currentTimeMillis(),
-                        )
-                        MuCarWidgetProvider.push(getApplication())
-                    }
+                    // 次数/最近/历史由 PlayStatsTracker 记；这里只刷小部件
+                    if (song != null) MuCarWidgetProvider.push(getApplication())
                     SessionState.save(player, force = true)
                     refreshContinueSession()
                 }
@@ -874,20 +882,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val d = player.duration
                     if (d > 0L) _duration.value = d
                     onScrobbleTick(player.currentPosition, d)
-                    // 本周听歌报告：实际出声时长累计（按倍速折算），
-                    // 换歌手先落盘上一段；每 30 秒落盘一次，不逐帧写盘。
-                    val artist = _queue.value.getOrNull(_index.value)?.artist.orEmpty()
-                    if (artist.isNotEmpty()) {
-                        if (pendingListenArtist.isNotEmpty() &&
-                            artist != pendingListenArtist && pendingListenMs > 0L
-                        ) {
-                            flushListening()
-                        }
-                        pendingListenArtist = artist
-                        pendingListenMs +=
-                            (loopIntervalMs * player.playbackParameters.speed).toLong()
-                        if (tick % 300 == 0 && pendingListenMs > 0L) flushListening()
-                    }
+                    // 听歌统计由进程级 PlayStatsTracker 记（VM 回收不漏记）
                 }
                 val heavy = tick % 5 == 0
 
@@ -954,7 +949,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     player.isPlaying -> 500L
                     else -> 1_000L
                 }
-                tick = (tick + (loopIntervalMs / 100L).toInt().coerceAtLeast(1)) % 100_000
+                tick = (tick + ((loopIntervalMs + 50L) / 100L).toInt().coerceAtLeast(1)) % 100_000
                 delay(loopIntervalMs)
             }
         }

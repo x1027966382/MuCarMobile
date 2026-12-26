@@ -226,7 +226,10 @@ object QqStore {
             o.optString(key).takeIf { it.isNotBlank() }
         val lrcB64 = text("lyric") ?: return null
         val lrc = runCatching { String(java.util.Base64.getDecoder().decode(lrcB64), Charsets.UTF_8) }.getOrNull() ?: return null
-        return LyricResult(lrc)
+        val trans = text("trans")?.let {
+            runCatching { String(java.util.Base64.getDecoder().decode(it), Charsets.UTF_8) }.getOrNull()
+        }
+        return LyricResult(com.mucar.player.data.mergeLyricTranslation(lrc, trans))
     }
 
     /**

@@ -122,6 +122,7 @@ fun NowPlayingScreen(
     isFavorite: Boolean,
     lyricsColor: Int,
     lyrics: Lyrics?,
+    showLyricTranslation: Boolean = true,
     sleepRemainSec: Int?,
     sleepDefaultMinutes: Int = 0,
     sleepWaitTrackEnd: Boolean = false,
@@ -336,6 +337,7 @@ fun NowPlayingScreen(
             ) {
                 LyricsView(
                     lyrics = lyrics,
+                    showTranslation = showLyricTranslation,
                     positionMs = position,
                     isPlaying = isPlaying,
                     colorIndex = lyricsColor,

@@ -1,5 +1,5 @@
 plugins {
-    id("com.android.library")
+    alias(libs.plugins.android.library)
 }
 
 android {
@@ -25,11 +25,11 @@ android {
 dependencies {
     api(project(":core"))
     api(project(":audio"))
-    implementation("androidx.core:core-ktx:1.15.0")
-    api("androidx.media3:media3-common:1.5.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation(libs.androidx.core.ktx)
+    api(libs.androidx.media3.common)
+    implementation(libs.kotlinx.coroutines.android)
     // MusicFree 插件宿主 QuickJS（版本锁定理由见 app/build.gradle.kts 历史注释：1.0.5 元数据可读）
-    implementation("io.github.dokar3:quickjs-kt:1.0.5")
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
+    implementation(libs.quickjs.kt)
+    testImplementation(libs.junit)
+    testImplementation(libs.org.json)
 }

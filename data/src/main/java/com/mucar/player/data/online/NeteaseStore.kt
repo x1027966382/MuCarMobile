@@ -188,7 +188,8 @@ object NeteaseStore {
         val o = runCatching { JSONObject(body) }.getOrNull() ?: return null
         fun text(key: String): String? =
             o.optJSONObject(key)?.optString("lyric", "")?.takeIf { it.isNotBlank() }
-        return LyricResult(text("lrc"))
+        val lrc = text("lrc") ?: return LyricResult(null)
+        return LyricResult(com.mucar.player.data.mergeLyricTranslation(lrc, text("tlyric")))
     }
 
     /**

@@ -72,6 +72,14 @@ class MuCarNotificationProvider(private val context: Context) : MediaNotificatio
     override fun handleCustomCommand(session: MediaSession, action: String, extras: Bundle): Boolean =
         false
 
+    // Media3 1.11 起 Provider 新增抽象方法：会话服务靠它知道通知渠道，
+    // 必须与 ensureChannel() 实际创建的渠道一致。
+    override fun getNotificationChannelInfo(): MediaNotification.Provider.NotificationChannelInfo =
+        MediaNotification.Provider.NotificationChannelInfo(
+            CHANNEL_ID,
+            context.getString(R.string.notif_channel_name),
+        )
+
     /**
      * 不依赖 media3 内部机制的通知构建，供服务自己 startForeground 用。
      *

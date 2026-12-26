@@ -118,7 +118,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -182,7 +182,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     val context = LocalContext.current
     // 下载统一走队列（并发/暂停/重试/持久化，管理页在设置 → 网络与存储 → 下载管理）
     val downloadTasks by com.mucar.player.data.online.DownloadQueueManager.tasks
-        .collectAsState()
+        .collectAsStateWithLifecycle()
     val downloadingIds = remember(downloadTasks) {
         mutableStateOf(
             downloadTasks.filter { it.isActive }.map { it.key }.toSet(),
@@ -381,7 +381,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     }
     // 外部打开音频（VIEW intent，含 m4b）：收到就播
     val externalPending by com.mucar.player.data.ExternalOpenBus.pending
-        .collectAsState()
+        .collectAsStateWithLifecycle()
     LaunchedEffect(externalPending) {
         val req = externalPending ?: return@LaunchedEffect
         com.mucar.player.data.ExternalOpenBus.consume()
@@ -391,73 +391,74 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
         vm.playExternal(req.uri, req.mimeType)
     }
 
-    val songs by vm.songs.collectAsState()
-    val loading by vm.loading.collectAsState()
-    val current by vm.currentSong.collectAsState()
-    val isPlaying by vm.isPlaying.collectAsState()
-    val position by vm.position.collectAsState()
-    val duration by vm.duration.collectAsState()
-    val shuffle by vm.shuffle.collectAsState()
-    val repeatMode by vm.repeatMode.collectAsState()
-    val effectState by vm.effectState.collectAsState()
-    val customEffectProfiles by vm.customEffectProfiles.collectAsState()
-    val favorites by vm.favorites.collectAsState()
-    val onlineSongs by vm.onlineSongs.collectAsState()
-    val favOnly by vm.favOnly.collectAsState()
-    val sortMode by vm.sortMode.collectAsState()
-    val playlistSortMode by vm.playlistSortMode.collectAsState()
-    val queue by vm.queue.collectAsState()
-    val currentIndex by vm.currentIndex.collectAsState()
-    val lyrics by vm.lyrics.collectAsState()
-    val lyricOffset by vm.lyricOffset.collectAsState()
-    val sleepRemainSec by vm.sleepRemainSec.collectAsState()
-    val dynamicColor by vm.dynamicColor.collectAsState()
-    val lyricsColor by vm.lyricsColor.collectAsState()
-    val playlists by vm.playlists.collectAsState()
-    val playlistImportStatus by vm.playlistImportStatus.collectAsState()
-    val playCounts by vm.playCounts.collectAsState()
-    val recentIds by vm.recentIds.collectAsState()
-    val searchHistory by vm.searchHistory.collectAsState()
-    val playHistory by vm.playHistory.collectAsState()
-    val floatingLyrics by vm.floatingLyrics.collectAsState()
-    val focusNotification by vm.focusNotification.collectAsState()
-    val lyricInNotification by vm.lyricInNotification.collectAsState()
-    val lyricReplaceArtist by vm.lyricReplaceArtist.collectAsState()
-    val lyricToBluetooth by vm.lyricToBluetooth.collectAsState()
-    val lyricLockscreenPriorityOnBluetooth by vm.lyricLockscreenPriorityOnBluetooth.collectAsState()
-    val restoreLastSession by vm.restoreLastSession.collectAsState()
-    val crossfadeSeconds by vm.crossfadeSeconds.collectAsState()
-    val transitionMode by vm.transitionMode.collectAsState()
-    val albumGapless by vm.albumGapless.collectAsState()
-    val autoMix by vm.autoMix.collectAsState()
-    val autoMixStrength by vm.autoMixStrength.collectAsState()
-    val weatherEnabled by vm.weatherEnabled.collectAsState()
-    val sleepTimerDefault by vm.sleepTimerDefault.collectAsState()
-    val sleepWaitTrackEnd by vm.sleepWaitTrackEnd.collectAsState()
-    val sleepWaitPending by vm.sleepWaitPending.collectAsState()
-    val allowSimultaneousPlay by vm.allowSimultaneousPlay.collectAsState()
-    val cellularPlayAllowed by vm.cellularPlayAllowed.collectAsState()
-    val cellularDownloadAllowed by vm.cellularDownloadAllowed.collectAsState()
-    val playbackSpeedDefault by vm.playbackSpeedDefault.collectAsState()
-    val libraryHealth by vm.libraryHealth.collectAsState()
-    val batchFill by vm.batchFill.collectAsState()
-    val headsetButtons by vm.headsetButtons.collectAsState()
-    val onlineEnabled by vm.onlineEnabled.collectAsState()
-    val onlineAutoLyrics by vm.onlineAutoLyrics.collectAsState()
-    val onlineAutoCover by vm.onlineAutoCover.collectAsState()
-    val onlineDetail by vm.onlineDetail.collectAsState()
-    val onlineMatchUi by vm.onlineMatch.collectAsState()
-    val pauseOnBtDisconnect by vm.pauseOnBtDisconnect.collectAsState()
-    val resumeOnBtReconnect by vm.resumeOnBtReconnect.collectAsState()
-    val playError by vm.playError.collectAsState()
-    val commentsUi by vm.comments.collectAsState()
-    val scrapeStatus by vm.scrapeStatus.collectAsState()
-    val subsonicServers by vm.subsonicServers.collectAsState()
-    val subsonicPlayLoading by vm.subsonicPlayLoading.collectAsState()
-    val subsonicPageSizeState by vm.subsonicPageSize.collectAsState()
-    val homeRecommendations by vm.homeRecommendations.collectAsState()
-    val continueSession by vm.continueSession.collectAsState()
-    val weeklyReport by vm.weeklyReport.collectAsState()
+    val songs by vm.songs.collectAsStateWithLifecycle()
+    val loading by vm.loading.collectAsStateWithLifecycle()
+    val current by vm.currentSong.collectAsStateWithLifecycle()
+    val isPlaying by vm.isPlaying.collectAsStateWithLifecycle()
+    val position by vm.position.collectAsStateWithLifecycle()
+    val duration by vm.duration.collectAsStateWithLifecycle()
+    val shuffle by vm.shuffle.collectAsStateWithLifecycle()
+    val repeatMode by vm.repeatMode.collectAsStateWithLifecycle()
+    val effectState by vm.effectState.collectAsStateWithLifecycle()
+    val customEffectProfiles by vm.customEffectProfiles.collectAsStateWithLifecycle()
+    val favorites by vm.favorites.collectAsStateWithLifecycle()
+    val onlineSongs by vm.onlineSongs.collectAsStateWithLifecycle()
+    val favOnly by vm.favOnly.collectAsStateWithLifecycle()
+    val sortMode by vm.sortMode.collectAsStateWithLifecycle()
+    val playlistSortMode by vm.playlistSortMode.collectAsStateWithLifecycle()
+    val queue by vm.queue.collectAsStateWithLifecycle()
+    val currentIndex by vm.currentIndex.collectAsStateWithLifecycle()
+    val lyrics by vm.lyrics.collectAsStateWithLifecycle()
+    val lyricOffset by vm.lyricOffset.collectAsStateWithLifecycle()
+    val sleepRemainSec by vm.sleepRemainSec.collectAsStateWithLifecycle()
+    val dynamicColor by vm.dynamicColor.collectAsStateWithLifecycle()
+    val lyricsColor by vm.lyricsColor.collectAsStateWithLifecycle()
+    val playlists by vm.playlists.collectAsStateWithLifecycle()
+    val playlistImportStatus by vm.playlistImportStatus.collectAsStateWithLifecycle()
+    val playCounts by vm.playCounts.collectAsStateWithLifecycle()
+    val recentIds by vm.recentIds.collectAsStateWithLifecycle()
+    val searchHistory by vm.searchHistory.collectAsStateWithLifecycle()
+    val playHistory by vm.playHistory.collectAsStateWithLifecycle()
+    val floatingLyrics by vm.floatingLyrics.collectAsStateWithLifecycle()
+    val focusNotification by vm.focusNotification.collectAsStateWithLifecycle()
+    val showLyricTranslation by vm.showLyricTranslation.collectAsStateWithLifecycle()
+    val lyricInNotification by vm.lyricInNotification.collectAsStateWithLifecycle()
+    val lyricReplaceArtist by vm.lyricReplaceArtist.collectAsStateWithLifecycle()
+    val lyricToBluetooth by vm.lyricToBluetooth.collectAsStateWithLifecycle()
+    val lyricLockscreenPriorityOnBluetooth by vm.lyricLockscreenPriorityOnBluetooth.collectAsStateWithLifecycle()
+    val restoreLastSession by vm.restoreLastSession.collectAsStateWithLifecycle()
+    val crossfadeSeconds by vm.crossfadeSeconds.collectAsStateWithLifecycle()
+    val transitionMode by vm.transitionMode.collectAsStateWithLifecycle()
+    val albumGapless by vm.albumGapless.collectAsStateWithLifecycle()
+    val autoMix by vm.autoMix.collectAsStateWithLifecycle()
+    val autoMixStrength by vm.autoMixStrength.collectAsStateWithLifecycle()
+    val weatherEnabled by vm.weatherEnabled.collectAsStateWithLifecycle()
+    val sleepTimerDefault by vm.sleepTimerDefault.collectAsStateWithLifecycle()
+    val sleepWaitTrackEnd by vm.sleepWaitTrackEnd.collectAsStateWithLifecycle()
+    val sleepWaitPending by vm.sleepWaitPending.collectAsStateWithLifecycle()
+    val allowSimultaneousPlay by vm.allowSimultaneousPlay.collectAsStateWithLifecycle()
+    val cellularPlayAllowed by vm.cellularPlayAllowed.collectAsStateWithLifecycle()
+    val cellularDownloadAllowed by vm.cellularDownloadAllowed.collectAsStateWithLifecycle()
+    val playbackSpeedDefault by vm.playbackSpeedDefault.collectAsStateWithLifecycle()
+    val libraryHealth by vm.libraryHealth.collectAsStateWithLifecycle()
+    val batchFill by vm.batchFill.collectAsStateWithLifecycle()
+    val headsetButtons by vm.headsetButtons.collectAsStateWithLifecycle()
+    val onlineEnabled by vm.onlineEnabled.collectAsStateWithLifecycle()
+    val onlineAutoLyrics by vm.onlineAutoLyrics.collectAsStateWithLifecycle()
+    val onlineAutoCover by vm.onlineAutoCover.collectAsStateWithLifecycle()
+    val onlineDetail by vm.onlineDetail.collectAsStateWithLifecycle()
+    val onlineMatchUi by vm.onlineMatch.collectAsStateWithLifecycle()
+    val pauseOnBtDisconnect by vm.pauseOnBtDisconnect.collectAsStateWithLifecycle()
+    val resumeOnBtReconnect by vm.resumeOnBtReconnect.collectAsStateWithLifecycle()
+    val playError by vm.playError.collectAsStateWithLifecycle()
+    val commentsUi by vm.comments.collectAsStateWithLifecycle()
+    val scrapeStatus by vm.scrapeStatus.collectAsStateWithLifecycle()
+    val subsonicServers by vm.subsonicServers.collectAsStateWithLifecycle()
+    val subsonicPlayLoading by vm.subsonicPlayLoading.collectAsStateWithLifecycle()
+    val subsonicPageSizeState by vm.subsonicPageSize.collectAsStateWithLifecycle()
+    val homeRecommendations by vm.homeRecommendations.collectAsStateWithLifecycle()
+    val continueSession by vm.continueSession.collectAsStateWithLifecycle()
+    val weeklyReport by vm.weeklyReport.collectAsStateWithLifecycle()
     // 首页分类跳曲库指定页（歌单 tab / 歌曲 tab）的请求计数，曲库据此切换
     var libraryTabRequest by remember { mutableStateOf(0 to 0) }
     var libraryAlbumRequest by remember { mutableStateOf(0L to 0) }
@@ -728,6 +729,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 dynamicColor = dynamicColor,
                                 lyricsColor = lyricsColor,
                                 floatingLyrics = floatingLyrics,
+                                showLyricTranslation = showLyricTranslation,
                                 lyricInNotification = lyricInNotification,
                                 lyricReplaceArtist = lyricReplaceArtist,
                                 lyricToBluetooth = lyricToBluetooth,
@@ -766,6 +768,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                                 onDynamicColor = { vm.setDynamicColor(it) },
                                 onLyricsColor = { vm.setLyricsColor(it) },
                                 onFloatingLyrics = { vm.setFloatingLyrics(it) },
+                                onShowLyricTranslation = { vm.setShowLyricTranslation(it) },
                                 onLyricInNotification = { vm.setLyricInNotification(it) },
                                 onLyricReplaceArtist = { vm.setLyricReplaceArtist(it) },
                                 onLyricToBluetooth = { vm.setLyricToBluetooth(it) },
@@ -1049,6 +1052,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                 isFavorite = currentId != null && currentId in favorites,
                 lyricsColor = lyricsColor,
                 lyrics = lyrics,
+                showLyricTranslation = showLyricTranslation,
                 sleepRemainSec = sleepRemainSec,
                 sleepDefaultMinutes = sleepTimerDefault,
                 sleepWaitTrackEnd = sleepWaitTrackEnd,

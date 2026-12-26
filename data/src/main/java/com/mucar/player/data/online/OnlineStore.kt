@@ -94,6 +94,8 @@ object OnlineStore {
         val lyricsCheckedAt: Long = 0L,
         /** 上次真正为封面/详情联网的时间（负缓存按项计时，见 FillNeeds） */
         val metaCheckedAt: Long = 0L,
+        /** 已为译文联网查过（旧缓存无译文时只补查一次） */
+        val translationCheckedAt: Long = 0L,
     ) {
         val hasLyrics: Boolean get() = !lyricsLrc.isNullOrBlank()
         val hasMeta: Boolean get() = coverUrl != null || album != null || year != null || genre != null
@@ -165,7 +167,10 @@ object OnlineStore {
                 cached = old?.toFillCached(),
                 now = now,
             )
-            if (old != null && !needs.any) {
+            val needTranslation = wantLyrics && Prefs.showLyricTranslation &&
+                !old?.lyricsLrc.isNullOrBlank() && "[lang:" !in old?.lyricsLrc.orEmpty() &&
+                (old?.translationCheckedAt ?: 0L) == 0L
+            if (old != null && !needs.any && !needTranslation) {
                 return@withContext old
             }
             if (old == null && !needs.any) {
@@ -261,7 +266,11 @@ object OnlineStore {
             cached = prev?.toFillCached(),
             now = now,
         )
-        val needLyrics = force && wantLyrics || needs.lyrics
+        // 旧缓存歌词无译文且没查过译文：补查一次（查过无译文不再重复联网）
+        val needTranslation = wantLyrics && Prefs.showLyricTranslation &&
+            !lyricsLrc.isNullOrBlank() && "[lang:" !in lyricsLrc.orEmpty() &&
+            (prev?.translationCheckedAt ?: 0L) == 0L
+        val needLyrics = force && wantLyrics || needs.lyrics || needTranslation
         val needCover = force && wantCover || needs.cover
         // 详情只搭便车（FillNeeds.meta）或手动 force 时才单独查；
         // 自动补全不为年份/专辑单独跑四源。
@@ -324,7 +333,8 @@ object OnlineStore {
         }
         // force 重新匹配时仍可四源升级歌词质量，但已是逐字(质量3)就不再跑
         val stillNeedLyrics = needLyrics &&
-            (lyricsLrc.isNullOrBlank() || (force && lyricQuality(lyricsLrc.orEmpty()) < 3))
+            (lyricsLrc.isNullOrBlank() || needTranslation ||
+                (force && lyricQuality(lyricsLrc.orEmpty()) < 3))
         val stillNeedMeta = !lrcApiCoverDone &&
             ((needCover && (coverUrl == null || prev?.hasStaleCoverUrl == true)) ||
                 (force && wantMeta && (year == null || genre == null)))
@@ -431,7 +441,9 @@ object OnlineStore {
                             .thenBy { -LYRIC_ORDER.indexOf(it.key).let { i -> if (i < 0) 99 else i } }
                     )?.let { it.key to it.value }
                 if (picked != null && (lyricsLrc.isNullOrBlank() ||
-                        lyricQuality(picked.second) > lyricQuality(lyricsLrc.orEmpty()))
+                        lyricQuality(picked.second) > lyricQuality(lyricsLrc.orEmpty()) ||
+                        ("[lang:" in picked.second && "[lang:" !in lyricsLrc.orEmpty() &&
+                            lyricQuality(picked.second) >= lyricQuality(lyricsLrc.orEmpty())))
                 ) {
                     val (sid, text) = picked
                     val lines = LrcParser.parse(text).orEmpty()
@@ -502,6 +514,7 @@ object OnlineStore {
             metaChecked = needMeta || prevChecked,
             lyricsCheckedAt = if (needLyrics) now else prev?.lyricsCheckedAt ?: 0L,
             metaCheckedAt = if (needMeta) now else prev?.metaCheckedAt ?: 0L,
+            translationCheckedAt = if (needLyrics) now else prev?.translationCheckedAt ?: 0L,
             note = listOfNotNull(
                 lyricNote.takeIf { it.isNotBlank() },
                 metaNote.takeIf { it.isNotBlank() },
@@ -747,6 +760,7 @@ object OnlineStore {
                 metaChecked = o.optBoolean("mc", o.optLong("ts", 0L) > 0L),
                 lyricsCheckedAt = o.optLong("lts", 0L),
                 metaCheckedAt = o.optLong("mts", 0L),
+                translationCheckedAt = o.optLong("tts", 0L),
                 genre = o.optStringOrNull("genre"),
                 durationMs = o.optLong("dur", 0L),
                 lyricSource = o.optStringOrNull("lsrc"),
@@ -794,6 +808,7 @@ object OnlineStore {
                 put("mc", r.metaChecked)
                 put("lts", r.lyricsCheckedAt)
                 put("mts", r.metaCheckedAt)
+                put("tts", r.translationCheckedAt)
                 put("genre", r.genre)
                 put("dur", r.durationMs)
                 put("lsrc", r.lyricSource)

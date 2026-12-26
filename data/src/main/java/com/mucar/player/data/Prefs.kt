@@ -183,6 +183,11 @@ object Prefs {
     // ---------- 系统播放界面歌词（通知栏 / 锁屏 / 蓝牙） ----------
 
     /** 通知栏卡片第二行显示当前歌词，并把歌词写进副标题 */
+    /** 歌词译文行显示（在线源译文，默认开） */
+    var showLyricTranslation: Boolean
+        get() = if (ready) sp.getBoolean("showLyricTranslation", true) else true
+        set(value) { if (ready) sp.edit().putBoolean("showLyricTranslation", value).apply() }
+
     var lyricInNotification: Boolean
         get() = if (ready) sp.getBoolean("lyricInNotification", true) else true
         set(value) { if (ready) sp.edit().putBoolean("lyricInNotification", value).apply() }

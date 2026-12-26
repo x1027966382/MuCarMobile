@@ -142,6 +142,8 @@ fun MainViewModel.accounts(): List<com.mucar.player.data.AccountStore.Account> =
     com.mucar.player.data.AccountStore.accounts()
 
 fun MainViewModel.switchAccount(id: String, pin: String?): Boolean {
+    // 待落盘听歌段属于旧档案，切档前先落盘防串档
+    com.mucar.player.player.PlayStatsTracker.flush()
     if (!com.mucar.player.data.AccountStore.switchTo(id, pin)) return false
     _activeAccountId.value = com.mucar.player.data.AccountStore.activeId
     // 切换后重载收藏 / 歌单 / 历史，实现数据隔离
@@ -150,9 +152,7 @@ fun MainViewModel.switchAccount(id: String, pin: String?): Boolean {
     _recentIds.value = com.mucar.player.data.PlaylistStore.loadRecent()
     _searchHistory.value = com.mucar.player.data.Prefs.searchHistory()
     _playHistory.value = com.mucar.player.data.PlaylistStore.loadHistory()
-    // 周报按档案隔离：切档后立刻换成新档的听歌日志（待落盘段属于旧档，先丢弃防串档）
-    pendingListenMs = 0L
-    pendingListenArtist = ""
+    // 周报按档案隔离：切档后立刻换成新档的听歌日志
     _weeklyReport.value = com.mucar.player.data.ListeningStore.report()
     viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
         _playlists.value = com.mucar.player.data.PlaylistStore.loadPlaylists()

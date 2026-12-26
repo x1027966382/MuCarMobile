@@ -9,6 +9,12 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.StandaloneDatabaseProvider
+import java.io.File
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.audio.AudioOffloadSupport
@@ -137,7 +143,52 @@ object PlayerHolder {
                 else dataSpec.buildUpon().setHttpRequestHeaders(headers).build()
             }
         }
-        return DefaultMediaSourceFactory(resolving)
+        // 在线流缓存（512MB LRU）：重播/拖进度走本地缓存省流量少缓冲。
+        // 只缓存 http(s)/mumusic-online，本地文件直读不复制一份。
+        val cache = mediaCache(context)
+        val cacheFactory = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(resolving)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val localFactory = DefaultDataSource.Factory(context.applicationContext)
+        val routing = DataSource.Factory {
+            // 按 open 时的 uri 选路需要 DataSource 层判断，这里用 Resolving 包一层不可行，
+            // 故返回组合 DataSource：见 RoutingDataSource
+            RoutingDataSource(cacheFactory, localFactory)
+        }
+        return DefaultMediaSourceFactory(routing)
+    }
+
+    @Volatile private var cacheInstance: SimpleCache? = null
+    private fun mediaCache(context: Context): SimpleCache =
+        cacheInstance ?: synchronized(this) {
+            cacheInstance ?: SimpleCache(
+                File(context.applicationContext.cacheDir, "media_cache"),
+                LeastRecentlyUsedCacheEvictor(512L * 1024 * 1024),
+                StandaloneDatabaseProvider(context.applicationContext),
+            ).also { cacheInstance = it }
+        }
+
+    /** http(s)/mumusic-online 走缓存，其余（本地文件/content）直读。 */
+    private class RoutingDataSource(
+        private val cacheFactory: DataSource.Factory,
+        private val localFactory: DataSource.Factory,
+    ) : DataSource {
+        private var delegate: DataSource? = null
+        override fun open(dataSpec: DataSpec): Long {
+            val scheme = dataSpec.uri.scheme?.lowercase()
+            val d = if (scheme == "http" || scheme == "https" || scheme == "mumusic-online")
+                cacheFactory.createDataSource() else localFactory.createDataSource()
+            delegate = d
+            return d.open(dataSpec)
+        }
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+            delegate?.read(buffer, offset, length) ?: -1
+        override fun getUri(): android.net.Uri? = delegate?.uri
+        override fun close() { delegate?.close(); delegate = null }
+        override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
+            delegate?.addTransferListener(transferListener)
+        }
     }
 
     fun init(context: Context): ExoPlayer {
@@ -208,6 +259,7 @@ object PlayerHolder {
         })
 
         instance = exo
+        PlayStatsTracker.attach(exo)
         return exo
     }
 

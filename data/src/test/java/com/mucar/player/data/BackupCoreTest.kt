@@ -21,16 +21,16 @@ class BackupCoreTest {
             .put("jsSources", JSONArray().put(JSONObject()
                 .put("id", "p1").put("name", "插件A")
                 .put("userVars", JSONObject().put("key", "MY-SECRET")))
-                .toString()))
+                .toString())
+            // 服务器真实存储：mucar 文件的 subsonic_servers 键，密码为密文字段
+            .put("subsonic_servers", JSONArray().put(JSONObject()
+                .put("id", 7L).put("name", "NAS").put("baseUrl", "http://nas:4533")
+                .put("username", "u").put("passwordEnc", "cipher-pw")).toString()))
         .put("mucar_playlists", JSONObject()
             .put("playlists", JSONArray().put(JSONObject()
                 .put("name", "喜欢").put("ids", JSONArray(listOf(1L, 2L)))).toString())
             .put("playCounts", JSONObject().put("1", 3).toString())
             .put("recent", JSONArray(listOf(5L)).toString()))
-        .put("subsonic_servers", JSONObject()
-            .put("servers", JSONArray().put(JSONObject()
-                .put("name", "NAS").put("baseUrl", "http://nas:4533")
-                .put("username", "u").put("password", "pw-secret")).toString()))
 
     @Test fun `导出剔除密钥与会话插件变量值服务器密码`() {
         val json = BackupCore.buildBackup(
@@ -38,7 +38,8 @@ class BackupCoreTest {
         )
         assertFalse(json.contains("cipher-secret"))
         assertFalse(json.contains("MY-SECRET"))
-        assertFalse(json.contains("pw-secret"))
+        assertFalse(json.contains("cipher-pw"))
+        assertFalse(json.contains("passwordEnc"))
         assertFalse(json.contains("lastSessionIds"))
         assertTrue(json.contains("插件A"))
         assertTrue(json.contains("http://nas:4533"))
@@ -129,6 +130,128 @@ class BackupCoreTest {
             current, setOf(BackupCore.Category.Settings),
         )
         assertEquals(setOf("sortMode", "onlyLocal"), managed["mucar"])
+    }
+
+    private fun serversJson(vararg entries: JSONObject): String =
+        JSONArray().apply { entries.forEach { put(it) } }.toString()
+
+    private fun serverEntry(
+        baseUrl: String, username: String, extra: JSONObject.() -> Unit = {},
+    ): JSONObject = JSONObject()
+        .put("id", 1L).put("name", "S").put("baseUrl", baseUrl)
+        .put("username", username).apply(extra)
+
+    private fun backupWithServers(servers: String): String = JSONObject()
+        .put("_meta", JSONObject().put("version", 2).put("exportedAt", "t"))
+        .put("prefs", JSONObject().put("mucar", JSONObject()
+            .put("subsonic_servers", servers)))
+        .toString()
+
+    @Test fun `服务器归Servers分类且只选设置不导出`() {
+        val onlySettings = BackupCore.buildBackup(
+            snapshot(), setOf(BackupCore.Category.Settings), "t",
+        )
+        assertFalse(onlySettings.contains("http://nas:4533"))
+        val onlyServers = BackupCore.buildBackup(
+            snapshot(), setOf(BackupCore.Category.Servers), "t",
+        )
+        assertTrue(onlyServers.contains("http://nas:4533"))
+        assertFalse(onlyServers.contains("cipher-pw"))
+        val preview = BackupCore.preview(onlyServers)!!
+        assertEquals(1, preview.categories
+            .first { it.category == BackupCore.Category.Servers }.itemCount)
+    }
+
+    @Test fun `追加恢复保留当前密文且备份新服务器剥密码`() {
+        val current = JSONObject().put("mucar", JSONObject().put(
+            "subsonic_servers",
+            serversJson(serverEntry("http://nas:4533", "u") {
+                put("passwordEnc", "cipher-current")
+            }),
+        ))
+        // 旧备份残留明文 password、新备份残留 passwordEnc，都不得导入
+        val backup = backupWithServers(serversJson(
+            serverEntry("http://nas:4533", "u") { put("password", "pw-old") },
+            serverEntry("http://nas2:4533", "v") { put("passwordEnc", "cipher-bak") },
+        ))
+        val merged = BackupCore.merge(
+            current, backup, setOf(BackupCore.Category.Servers),
+            BackupCore.RestoreMode.Append,
+        )!!
+        val raw = merged.getJSONObject("mucar").getString("subsonic_servers")
+        assertFalse(raw.contains("pw-old"))
+        assertFalse(raw.contains("cipher-bak"))
+        val arr = JSONArray(raw)
+        assertEquals(2, arr.length())
+        val kept = arr.getJSONObject(0)
+        assertEquals("cipher-current", kept.getString("passwordEnc"))
+        val added = arr.getJSONObject(1)
+        assertEquals("", added.getString("password"))
+        assertFalse(added.has("passwordEnc"))
+    }
+
+    @Test fun `追加恢复备份无服务器时当前密文原样保留`() {
+        val current = JSONObject().put("mucar", JSONObject().put(
+            "subsonic_servers",
+            serversJson(serverEntry("http://nas:4533", "u") {
+                put("passwordEnc", "cipher-current")
+            }),
+        ))
+        val backup = backupWithServers("[]")
+        val merged = BackupCore.merge(
+            current, backup, setOf(BackupCore.Category.Servers),
+            BackupCore.RestoreMode.Append,
+        )!!
+        val raw = merged.getJSONObject("mucar").getString("subsonic_servers")
+        assertTrue(raw.contains("cipher-current"))
+    }
+
+    @Test fun `替换恢复剥密码需重填且旧备份空密码不崩`() {
+        val current = JSONObject().put("mucar", JSONObject().put(
+            "subsonic_servers",
+            serversJson(serverEntry("http://nas:4533", "u") {
+                put("passwordEnc", "cipher-current")
+            }),
+        ))
+        val backup = backupWithServers(serversJson(
+            serverEntry("http://nas:4533", "u") { put("password", "") },
+        ))
+        val merged = BackupCore.merge(
+            current, backup, setOf(BackupCore.Category.Servers),
+            BackupCore.RestoreMode.Replace,
+        )!!
+        val o = JSONArray(
+            merged.getJSONObject("mucar").getString("subsonic_servers"),
+        ).getJSONObject(0)
+        assertEquals("", o.getString("password"))
+        assertFalse(o.has("passwordEnc"))
+    }
+
+    @Test fun `旧备份独立文件形状折叠恢复且剥明文`() {
+        val backup = JSONObject()
+            .put("_meta", JSONObject().put("version", 2).put("exportedAt", "t"))
+            .put("prefs", JSONObject().put("subsonic_servers", JSONObject()
+                .put("servers", serversJson(
+                    serverEntry("http://nas:4533", "u") {
+                        put("password", "pw-secret")
+                    },
+                ))))
+            .toString()
+        val merged = BackupCore.merge(
+            JSONObject(), backup, setOf(BackupCore.Category.Servers),
+            BackupCore.RestoreMode.Append,
+        )!!
+        val raw = merged.getJSONObject("mucar").getString("subsonic_servers")
+        assertFalse(raw.contains("pw-secret"))
+        assertEquals(1, JSONArray(raw).length())
+        assertFalse(merged.has("subsonic_servers"))
+    }
+
+    @Test fun `服务器值解析失败时剥离不带原文`() {
+        val out = BackupCore.sanitizeValue(
+            "mucar", "subsonic_servers", "not-json-pw-secret",
+        )
+        assertEquals("[]", out)
     }
 
     @Test fun `WebDAV地址解析与校验`() {

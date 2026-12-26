@@ -9,7 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mucar.player.ui.AppRoot
@@ -31,8 +31,8 @@ class MainActivity : ComponentActivity() {
         // 通知栏 / 锁屏 / 小米焦点通知都依赖这个权限，启动就问，别等第一次播放
         ensureNotificationPermission()
         setContent {
-            val dynamicColor by vm.dynamicColor.collectAsState()
-            val currentSong by vm.currentSong.collectAsState()
+            val dynamicColor by vm.dynamicColor.collectAsStateWithLifecycle()
+            val currentSong by vm.currentSong.collectAsStateWithLifecycle()
             val coverSwatch = rememberCoverSwatch(currentSong)
             // 「封面动态取色」开关关闭时回退到默认暖珊瑚，主题不再随封面变化
             val swatch = if (dynamicColor) coverSwatch else com.mucar.player.ui.hig.CoverPalette.Default

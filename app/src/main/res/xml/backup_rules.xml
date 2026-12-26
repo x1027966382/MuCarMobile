@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 系统备份排除含密钥密文/账号的 prefs（mucar 含 LrcAPI/Navidrome/WebDAV 密文与插件变量） -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="mucar.xml" />
+    <exclude domain="sharedpref" path="mucar_accounts.xml" />
+</full-backup-content>

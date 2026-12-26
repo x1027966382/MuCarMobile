@@ -21,6 +21,8 @@ data class LrcLine(
     val timeMs: Long,
     val text: String,
     val words: List<LyricWord> = emptyList(),
+    /** 译文行（在线源 tlyric/trans 或 [lang:] 行按时间戳对齐）；无译文为空 */
+    val translation: String = "",
 )
 
 data class Lyrics(
@@ -36,7 +38,7 @@ data class Lyrics(
  * - 行级：[mm:ss.xx]歌词，支持一行多个时间戳
  * - 逐字：A2 扩展，[00:12.00]<00:12.00>你<00:12.50>好<00:13.00>
  * - 全局偏移：[offset:+500]，正值表示歌词整体提前 500ms（LRC 规范）
- * - `[lang:xx]` 标记行是译文行，App 已取消翻译功能，解析时直接丢弃
+ * - `[lang:xx]` 标记行是译文行，按时间戳对齐到原文行（显示开关控制）
  */
 object LrcParser {
 
@@ -89,6 +91,7 @@ object LrcParser {
             ?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
 
         val out = ArrayList<RawLine>()
+        val translations = ArrayList<Pair<Long, String>>()
         var sawLineTag = false
 
         raw.lineSequence().forEach { src ->
@@ -96,8 +99,14 @@ object LrcParser {
             if (lineMatches.isEmpty()) return@forEach
             sawLineTag = true
             val tagged = lineTagRegex.replace(src, "")
-            // `[lang:xx]` 译文行直接丢弃（翻译功能已取消）
-            if (langTagRegex.containsMatchIn(tagged)) return@forEach
+            // `[lang:xx]` 译文行：收起来按时间戳对齐原文，不单独成行
+            if (langTagRegex.containsMatchIn(tagged)) {
+                val t = langTagRegex.replace(wordTagRegex.replace(tagged, ""), "").trim()
+                if (t.isNotEmpty() && !watermarkRegex.containsMatchIn(t)) {
+                    for (m in lineMatches) translations += tagToMs(m) to t
+                }
+                return@forEach
+            }
             val body = tagged
             val wm = wordTagRegex.findAll(body).toList()
             val plainText = wordTagRegex.replace(body, "").trim()
@@ -137,10 +146,15 @@ object LrcParser {
 
         val merged = sorted
 
+        // 译文按时间戳对齐（±1 秒内最近原文行）；shift 与原文同口径
+        val transByTime = translations.map { (it.first - shift).coerceAtLeast(0L) to it.second }
+        fun translationFor(timeMs: Long): String =
+            transByTime.minByOrNull { kotlin.math.abs(it.first - timeMs) }
+                ?.takeIf { kotlin.math.abs(it.first - timeMs) <= 1000L }?.second.orEmpty()
         // 最后一个逐字的结束时间：用下一行起点封顶，避免拖尾
         return merged.mapIndexed { i, line ->
             if (line.words.isEmpty()) {
-                LrcLine(line.timeMs, line.text)
+                LrcLine(line.timeMs, line.text, translation = translationFor(line.timeMs))
             } else {
                 val nextStart = merged.getOrNull(i + 1)?.timeMs ?: (line.timeMs + 10000L)
                 val ws = line.words.map { w ->
@@ -149,10 +163,22 @@ object LrcParser {
                     val cap = minOf(shiftedEnd, nextStart)
                     LyricWord(w.text, shiftedStart, cap)
                 }
-                LrcLine(line.timeMs, line.text, ws)
+                LrcLine(line.timeMs, line.text, ws, translationFor(line.timeMs))
             }
         }
     }
+}
+
+/** 把独立译文 LRC（网易 tlyric / QQ trans / 插件 translation）并入原文行。 */
+fun mergeLyricTranslation(lrc: String, translationLrc: String?): String {
+    if (translationLrc.isNullOrBlank()) return lrc
+    val tagged = translationLrc.lineSequence().mapNotNull { line ->
+        val m = Regex("""^(\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])(.*)$""").find(line.trim())
+            ?: return@mapNotNull null
+        val text = m.groupValues[2].trim()
+        if (text.isEmpty()) null else "${m.groupValues[1]}[lang:zh]$text"
+    }.joinToString("\n")
+    return if (tagged.isBlank()) lrc else lrc + "\n" + tagged
 }
 
 /**

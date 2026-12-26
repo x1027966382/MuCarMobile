@@ -73,6 +73,7 @@ fun LyricsView(
     colorIndex: Int,
     offsetMs: Long = 0L,
     playbackSpeed: Float = 1f,
+    showTranslation: Boolean = true,
     onSeek: (Long) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -131,6 +132,14 @@ fun LyricsView(
                         textAlign = TextAlign.Start,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (showTranslation && line.translation.isNotBlank()) {
+                        Text(
+                            text = line.translation,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = dim,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
         }
@@ -203,6 +212,7 @@ fun LyricsView(
                 animationSpec = tween(320),
                 label = "lyrBlur",
             )
+            Column(modifier = Modifier.fillMaxWidth()) {
             KaraokeLine(
                 line = line,
                 nextStartMs = nextStart,
@@ -220,6 +230,15 @@ fun LyricsView(
                     .blur(blurDp.dp)
                     .clickable { onSeek((line.timeMs - offsetMs).coerceAtLeast(0L)) },
             )
+            if (showTranslation && line.translation.isNotBlank()) {
+                Text(
+                    text = line.translation,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = dim.copy(alpha = alpha),
+                    modifier = Modifier.padding(bottom = 10.dp),
+                )
+            }
+            }
         }
     }
 }

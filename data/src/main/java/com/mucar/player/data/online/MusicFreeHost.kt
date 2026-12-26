@@ -353,7 +353,11 @@ object MusicFreeHost {
         val text = raw.text ?: return@withContext raw
         val lrc = runCatching {
             val o = JSONObject(text)
-            o.optString("rawLrc").ifBlank { o.optString("lyric") }
+            val base = o.optString("rawLrc").ifBlank { o.optString("lyric") }
+            com.mucar.player.data.mergeLyricTranslation(
+                base,
+                o.optString("translation").ifBlank { o.optString("tlyric") },
+            )
         }.getOrDefault(text.takeIf { it.contains("[") }.orEmpty())
         if (lrc.isBlank()) PluginStore.FetchResult(null, "MusicFree 插件无歌词")
         else PluginStore.FetchResult(lrc, "MusicFree 插件")

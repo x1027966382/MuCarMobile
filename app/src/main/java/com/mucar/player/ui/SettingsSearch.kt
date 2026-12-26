@@ -37,6 +37,7 @@ object SettingsSearch {
         // 歌词与通知
         Entry("lyrics.status", "歌词状态", "歌词 检查 来源", SettingsPage.Lyrics),
         Entry("lyrics.allFiles", "所有文件访问", "lrc 同目录 权限 所有文件", SettingsPage.Lyrics),
+        Entry("lyrics.translation", "显示歌词译文", "译文 翻译 双语 在线歌词", SettingsPage.Lyrics),
         Entry("lyrics.floating", "悬浮歌词", "悬浮 浮动歌词 桌面 状态栏", SettingsPage.Lyrics),
         Entry("lyrics.floatingMode", "悬浮歌词形态", "悬浮 桌面卡 状态栏条 形态", SettingsPage.Lyrics),
         Entry("lyrics.floatingLock", "悬浮歌词锁定位置", "悬浮 锁定 拖动 位置 穿透", SettingsPage.Lyrics),

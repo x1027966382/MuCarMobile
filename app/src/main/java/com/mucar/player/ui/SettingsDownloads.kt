@@ -20,7 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,7 +50,7 @@ internal fun SettingsDownloadsSection(events: SettingsEvents) {
     val ctx = LocalContext.current
     val card = MaterialTheme.colorScheme.surface
     val scope = rememberCoroutineScope()
-    val tasks by DownloadQueueManager.tasks.collectAsState()
+    val tasks by DownloadQueueManager.tasks.collectAsStateWithLifecycle()
     var concurrency by remember { mutableStateOf(DownloadQueueManager.concurrency) }
     var downloaded by remember {
         mutableStateOf<List<OnlineDownloader.DownloadedEntry>?>(null)

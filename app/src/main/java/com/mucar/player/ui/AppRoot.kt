@@ -299,6 +299,12 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
     var hasPermission by remember { mutableStateOf(hasAudioPermission(context)) }
     var query by remember { mutableStateOf("") }
     var route by remember { mutableStateOf(Route.Home) }
+    // 刷新率投票（小米 15 120Hz LTPO）：列表/滚动页投最高，播放页等静态页投 60 省电
+    LaunchedEffect(route) {
+        val highRefresh = route == Route.Home || route == Route.Library ||
+            route == Route.Search || route == Route.Discover || route == Route.SubsonicBrowse
+        context.applyRefreshRateVote(highRefresh)
+    }
     var discoverInitialEntry by remember {
         mutableStateOf<com.mucar.player.data.online.PluginCatalog.Entry?>(null)
     }

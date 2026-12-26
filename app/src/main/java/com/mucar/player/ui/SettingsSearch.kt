@@ -52,6 +52,9 @@ object SettingsSearch {
         Entry("notification.test", "发一条测试通知", "测试通知", SettingsPage.Lyrics),
         Entry("notification.system", "打开系统的通知设置", "系统通知设置 锁屏通知", SettingsPage.Lyrics),
         Entry("notification.focus", "小米焦点通知 / 超级岛", "超级岛 焦点通知 小米 hyperos", SettingsPage.Lyrics),
+        Entry("notification.batteryWhitelist", "加入电池优化白名单", "电池优化 白名单 后台 保活 省电", SettingsPage.Lyrics),
+        Entry("notification.autoStart", "自启动管理（小米）", "自启动 小米 hyperos 后台 保活", SettingsPage.Lyrics),
+        Entry("notification.powerPolicy", "省电策略 / 后台运行（小米）", "省电策略 后台运行 无限制 小米 hyperos", SettingsPage.Lyrics),
         // 媒体库与在线
         Entry("library.rescan", "重新扫描音乐", "扫描 曲库 刷新", SettingsPage.Library),
         Entry("library.scanDirs", "扫描目录", "扫描 目录 文件夹 白名单 黑名单 排除", SettingsPage.Library),

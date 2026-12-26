@@ -70,6 +70,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -207,6 +210,21 @@ internal fun SettingsNotificationSection(state: SettingsState, events: SettingsE
     val ctx = LocalContext.current
     val card = MaterialTheme.colorScheme.surface
     var notifStatus by remember { mutableStateOf<String?>(null) }
+    // 后台保障/超级岛状态：从系统设置返回（ON_RESUME）时刷新，别显示过期状态
+    var guardStatus by remember { mutableStateOf("") }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, ctx) {
+        fun refresh() {
+            guardStatus = com.mucar.player.data.BackgroundGuard.statusLine(ctx) +
+                "\n" + com.mucar.player.data.XiaomiFocus.statusLine(ctx)
+        }
+        refresh()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refresh()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     SectionHeader("通知与超级岛")
     SettingsCard(cardColor = card) {
         ActionRow(Icons.Rounded.Info, "通知自检",
@@ -230,6 +248,28 @@ internal fun SettingsNotificationSection(state: SettingsState, events: SettingsE
         ToggleRow("小米焦点通知 / 超级岛",
             "默认关闭：没有焦点通知权限时带上该参数，部分系统会吞掉整条通知。确认已授权再打开",
             state.focusNotification, anchor = "notification.focus", onChange = events.onFocusNotification)
+        Divider()
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Text("后台播放保障", style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onBackground)
+            Text(guardStatus, style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Divider()
+        ActionRow(Icons.Rounded.Info, "加入电池优化白名单",
+            "不受系统省电限制，后台连播不被杀", anchor = "notification.batteryWhitelist") {
+            com.mucar.player.data.BackgroundGuard.openBatteryWhitelist(ctx)
+        }
+        Divider()
+        ActionRow(Icons.Rounded.Refresh, "自启动管理（小米）",
+            "在 HyperOS 里允许 MuMusic 自启动；非小米跳应用详情", anchor = "notification.autoStart") {
+            com.mucar.player.data.BackgroundGuard.openAutoStart(ctx)
+        }
+        Divider()
+        ActionRow(Icons.Rounded.Info, "省电策略 / 后台运行（小米）",
+            "设为无限制，避免切后台被回收；非小米跳应用详情", anchor = "notification.powerPolicy") {
+            com.mucar.player.data.BackgroundGuard.openPowerPolicy(ctx)
+        }
     }
 
     notifStatus?.let { text ->

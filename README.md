@@ -2,7 +2,7 @@
 
 面向 Android 的本地音乐播放器，基于 Kotlin、Jetpack Compose 与 Media3 构建。以本地曲库为核心，离线可完整播放；联网时可选补全歌词与封面，并通过用户导入的 MusicFree 插件、Navidrome/Subsonic 扩展在线与自建媒体库能力。原名 MuCarMobile，包名与签名保持不变，支持覆盖升级。
 
-当前版本：**1.4.44**（versionCode 69），版本线 1.4.x。开发日志见 [docs/DEVLOG.md](docs/DEVLOG.md)。
+当前版本：**1.4.45**（versionCode 70），版本线 1.4.x。开发日志见 [docs/DEVLOG.md](docs/DEVLOG.md)。
 
 ## 功能
 
@@ -13,7 +13,7 @@
 - **Navidrome/Subsonic**：多服务器浏览、搜索、封面、播放回传；服务器密码加密存储（AndroidKeyStore），备份不含密码、恢复后需重填
 - **音效**：豪华座舱预设、10 段 EQ、低音/环绕/混响/响度、重低音拉满；自有音效插件 `.mueffect.json`，示例见 [`effects/`](effects/README.md)
 - **其它**：下载管理、备份恢复（含 WebDAV）、听歌识曲、云同步、APP 内检查更新并安装
-- **UI**：Compose + Material 3，纯黑底、液态玻璃、黑胶唱片页
+- **UI**：Compose + Material 3，纯黑底、液态玻璃、黑胶唱片页；B 版启动动画（黑底 Logo + 应用名，系统启动屏衔接，不拖慢启动）
 
 ## 架构
 

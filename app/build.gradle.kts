@@ -15,8 +15,8 @@ android {
         applicationId = "com.mucar.player.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = 69
-        versionName = "1.4.44"
+        versionCode = 70
+        versionName = "1.4.45"
     }
 
     // 固定签名：密钥文件由 CI 从 ci-keystore.p12.b64（加密的 PKCS12，可公开）
@@ -110,6 +110,12 @@ dependencies {
 
     // 液态玻璃（真 AGSL 折射/色散/边缘高光），Apache-2.0，AndroidX Compose，AGSL 需 API 33+
     implementation(libs.liquid)
+
+    // Baseline Profile 运行时安装：让 Compose/Media3 等库自带的 baseline profile
+    // 在 Android 13 以下也能在安装后生效（冷启动/首屏滚动）。本项目自己的 profile
+    // 需真机/模拟器采集生成（baselineprofile 模块），生成前先把运行时就位，
+    // 库自带 profile 已能覆盖大部分启动路径。
+    implementation(libs.androidx.profileinstaller)
 
 
     testImplementation(libs.junit)

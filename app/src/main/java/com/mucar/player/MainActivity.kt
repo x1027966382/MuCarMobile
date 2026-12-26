@@ -10,9 +10,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mucar.player.ui.AppRoot
+import com.mucar.player.ui.SplashOverlay
 import com.mucar.player.ui.hig.rememberCoverSwatch
 import com.mucar.player.ui.theme.MusicTheme
 
@@ -27,6 +34,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // 启动屏主题的 windowBackground 带居中 Logo，只服务冷启动第一帧；
+        // 进来后换纯黑，避免 Compose 透明区域透出 Logo 残影。
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
+        val coldStart = savedInstanceState == null
         com.mucar.player.data.ExternalOpenBus.offer(intent)
         // 通知栏 / 锁屏 / 小米焦点通知都依赖这个权限，启动就问，别等第一次播放
         ensureNotificationPermission()
@@ -37,7 +48,12 @@ class MainActivity : ComponentActivity() {
             // 「封面动态取色」开关关闭时回退到默认暖珊瑚，主题不再随封面变化
             val swatch = if (dynamicColor) coverSwatch else com.mucar.player.ui.hig.CoverPalette.Default
             MusicTheme(themeMode = 2, dynamicColor = dynamicColor, accent = swatch) {
-                AppRoot(vm)
+                Box(Modifier.fillMaxSize()) {
+                    AppRoot(vm)
+                    // B 版启动动画：仅冷启动，内容在本层下方同步加载，不拖慢启动
+                    var showSplash by remember { mutableStateOf(coldStart) }
+                    if (showSplash) SplashOverlay { showSplash = false }
+                }
             }
         }
     }

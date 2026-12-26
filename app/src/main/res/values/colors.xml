@@ -2,4 +2,5 @@
 <resources>
     <color name="window_bg">#08080B</color>
     <color name="icon_bg">#FFFFFF</color>
+    <color name="splash_bg">#000000</color>
 </resources>
